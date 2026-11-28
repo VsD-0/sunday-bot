@@ -17,10 +17,12 @@ import os
 import uuid
 import tempfile
 import edge_tts
-from datetime import datetime, timedelta, date
+from datetime import datetime, timedelta, date, timezone
 from aiogram import Bot, Dispatcher, types, F
 from aiogram.filters import CommandStart, StateFilter
-from aiogram.types import FSInputFile, ReplyKeyboardMarkup, KeyboardButton
+from aiogram.types import (
+    FSInputFile, ReplyKeyboardMarkup, KeyboardButton,
+    InlineKeyboardMarkup, InlineKeyboardButton, WebAppInfo)
 from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import State, StatesGroup
 from aiogram.exceptions import TelegramBadRequest
@@ -42,6 +44,7 @@ logging.basicConfig(level=logging.INFO)
 BOT_TOKEN = os.getenv("BOT_TOKEN")
 GROQ_API_KEY = os.getenv("GROQ_API_KEY")
 MODEL_NAME = "openai/gpt-oss-120b"
+MINI_APP_URL = os.getenv("MINI_APP_URL", "")
 
 bot = Bot(token=BOT_TOKEN)
 dp = Dispatcher()
@@ -64,7 +67,7 @@ db_pool = None
 
 
 async def init_db():
-    """Инициализация пула подключений к Supabase."""
+    """Пул подключений к Supabase + таблица настроек уведомлений."""
     global db_pool
     database_url = os.getenv("DATABASE_URL")
     db_pool = await asyncpg.create_pool(
@@ -73,6 +76,21 @@ async def init_db():
         max_size=10,
         server_settings={'jit': 'off'}
     )
+    async with db_pool.acquire() as conn:
+        await conn.execute("""
+            CREATE TABLE IF NOT EXISTS user_settings (
+                user_id BIGINT PRIMARY KEY,
+                reminders_enabled BOOLEAN NOT NULL DEFAULT TRUE,
+                reminder_hour INTEGER NOT NULL DEFAULT 19,
+                tz_offset INTEGER NOT NULL DEFAULT 3,
+                last_notified DATE
+            )
+        """)
+        await conn.execute("""
+            INSERT INTO user_settings (user_id)
+            SELECT DISTINCT user_id FROM vocabulary
+            ON CONFLICT (user_id) DO NOTHING
+        """)
     logging.info("Подключение к Supabase установлено.")
 
 
@@ -424,14 +442,15 @@ class BotStates(StatesGroup):
 # 9. КЛАВИАТУРА
 # ============================================
 def get_main_keyboard():
-    return ReplyKeyboardMarkup(
-        keyboard=[
-            [KeyboardButton(text="📖 Перевод слова"), KeyboardButton(text="🗣 Объясни грамматику")],
-            [KeyboardButton(text="💬 Режим диалога"), KeyboardButton(text="🎲 Случайное слово")],
-            [KeyboardButton(text="📚 Мои слова"), KeyboardButton(text="🔄 Повторить слова")]
-        ],
-        resize_keyboard=True
-    )
+    rows = [
+        [KeyboardButton(text="📖 Перевод слова"), KeyboardButton(text="🗣 Объясни грамматику")],
+        [KeyboardButton(text="💬 Режим диалога"), KeyboardButton(text="🎲 Случайное слово")],
+        [KeyboardButton(text="📚 Мои слова"), KeyboardButton(text="🔄 Повторить слова")],
+        [KeyboardButton(text="🔔 Напоминания")],
+    ]
+    if MINI_APP_URL:
+        rows[-1].append(KeyboardButton(text="📱 Приложение", web_app=WebAppInfo(url=MINI_APP_URL)))
+    return ReplyKeyboardMarkup(keyboard=rows, resize_keyboard=True)
 
 
 # ============================================
@@ -440,9 +459,11 @@ def get_main_keyboard():
 @dp.message(CommandStart())
 async def command_start_handler(message: types.Message, state: FSMContext) -> None:
     await state.clear()
+    await get_settings(message.from_user.id)
     await message.answer(
         f"Привет, {message.from_user.full_name}! 👋\n"
-        "Теперь я умею <b>понимать твою речь</b>! Нажми на микрофон и скажи что-нибудь по-корейски или по-русски.",
+        "Я понимаю твою речь 🎤, веду словарь 📚 и напоминаю о повторении 🔔\n"
+        "Настрой время напоминаний кнопкой «🔔 Напоминания».",
         parse_mode="HTML",
         reply_markup=get_main_keyboard()
     )
@@ -538,6 +559,87 @@ async def chat_handler(message: types.Message, state: FSMContext) -> None:
 
     await process_and_reply(message, user_id, user_text)
 
+# ============================================
+# 10b. НАСТРОЙКИ УВЕДОМЛЕНИЙ
+# ============================================
+async def get_settings(user_id: int) -> dict:
+    async with db_pool.acquire() as conn:
+        await conn.execute(
+            "INSERT INTO user_settings (user_id) VALUES ($1) ON CONFLICT (user_id) DO NOTHING",
+            user_id
+        )
+        row = await conn.fetchrow("SELECT * FROM user_settings WHERE user_id = $1", user_id)
+        return dict(row)
+
+
+def settings_text(s: dict) -> str:
+    sign = '+' if s['tz_offset'] >= 0 else ''
+    return (
+        "🔔 <b>Напоминания</b>\n\n"
+        f"Статус: {'включены ✅' if s['reminders_enabled'] else 'выключены 🔕'}\n"
+        f"Время: {s['reminder_hour']}:00 (UTC{sign}{s['tz_offset']})\n\n"
+        "Бот напишет, если есть слова для повторения или не пройден челлендж."
+    )
+
+
+def settings_keyboard(s: dict) -> InlineKeyboardMarkup:
+    hours = [9, 12, 15, 19, 21]
+    sign = '+' if s['tz_offset'] >= 0 else ''
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(
+            text="🔔 Включены" if s['reminders_enabled'] else "🔕 Выключены",
+            callback_data="rem:toggle"
+        )],
+        [InlineKeyboardButton(
+            text=(f"• {h}:00 •" if h == s['reminder_hour'] else f"{h}:00"),
+            callback_data=f"rem:hour:{h}"
+        ) for h in hours],
+        [InlineKeyboardButton(text="◀", callback_data="rem:tz:-1"),
+         InlineKeyboardButton(text=f"UTC{sign}{s['tz_offset']}", callback_data="rem:noop"),
+         InlineKeyboardButton(text="▶", callback_data="rem:tz:1")],
+    ])
+
+
+@dp.message(lambda msg: msg.text == "🔔 Напоминания")
+async def reminders_menu(message: types.Message, state: FSMContext):
+    await state.clear()
+    s = await get_settings(message.from_user.id)
+    await message.answer(settings_text(s), parse_mode="HTML", reply_markup=settings_keyboard(s))
+
+
+@dp.callback_query(F.data.startswith("rem:"))
+async def reminders_callback(cb: types.CallbackQuery):
+    user_id = cb.from_user.id
+    parts = cb.data.split(":")
+    action = parts[1]
+
+    async with db_pool.acquire() as conn:
+        await conn.execute(
+            "INSERT INTO user_settings (user_id) VALUES ($1) ON CONFLICT (user_id) DO NOTHING",
+            user_id
+        )
+        if action == "toggle":
+            await conn.execute(
+                "UPDATE user_settings SET reminders_enabled = NOT reminders_enabled WHERE user_id = $1",
+                user_id
+            )
+        elif action == "hour":
+            await conn.execute(
+                "UPDATE user_settings SET reminder_hour = $1, last_notified = NULL WHERE user_id = $2",
+                int(parts[2]), user_id
+            )
+        elif action == "tz":
+            await conn.execute(
+                "UPDATE user_settings SET tz_offset = GREATEST(-12, LEAST(14, tz_offset + $1)) WHERE user_id = $2",
+                int(parts[2]), user_id
+            )
+
+    s = await get_settings(user_id)
+    await cb.answer("Сохранено")
+    try:
+        await cb.message.edit_text(settings_text(s), parse_mode="HTML", reply_markup=settings_keyboard(s))
+    except TelegramBadRequest:
+        pass
 
 # ============================================
 # 11. ГОЛОСОВЫЕ СООБЩЕНИЯ
@@ -621,19 +723,52 @@ async def voice_message_handler(message: types.Message, state: FSMContext):
 # 12. НАПОМИНАНИЯ
 # ============================================
 async def send_daily_reminders():
-    """Отправляет напоминания о повторении слов."""
+    """Проверяется каждый час; отправляет в личный час пользователя."""
+    now_utc = datetime.now(timezone.utc).replace(tzinfo=None)
     async with db_pool.acquire() as conn:
-        rows = await conn.fetch("SELECT DISTINCT user_id FROM vocabulary WHERE next_review <= now()")
-        users = [r['user_id'] for r in rows]
+        rows = await conn.fetch("SELECT * FROM user_settings WHERE reminders_enabled = TRUE")
 
-    for user_id in users:
+    for s in rows:
+        user_id = s['user_id']
         try:
-            due_words = await get_due_words(user_id)
-            if due_words:
-                await bot.send_message(user_id, f"🔔 <b>Пора повторить корейский!</b>\nНажми «🔄 Повторить слова».",
-                                       parse_mode="HTML")
+            local = now_utc + timedelta(hours=s['tz_offset'])
+            if local.hour != s['reminder_hour']:
+                continue
+            if s['last_notified'] == local.date():
+                continue
+
+            async with db_pool.acquire() as conn:
+                due = await conn.fetchval(
+                    "SELECT COUNT(*) FROM vocabulary WHERE user_id = $1 AND next_review <= now()",
+                    user_id
+                ) or 0
+
+            if due:
+                text = (
+                    f"🔔 <b>Пора повторить корейский!</b>\n"
+                    f"Ждут {due} слов(а). Нажми «🔄 Повторить слова» или открой карточки в приложении."
+                )
+            else:
+                text = (
+                    "🌱 <b>Слов на повторение нет!</b>\n"
+                    "Но ежедневный челлендж ещё ждёт — загляни в приложение 🏆"
+                )
+
+            kb = None
+            if MINI_APP_URL:
+                kb = InlineKeyboardMarkup(inline_keyboard=[[
+                    InlineKeyboardButton(text="📱 Открыть Sunday", web_app=WebAppInfo(url=MINI_APP_URL))
+                ]])
+
+            await bot.send_message(user_id, text, parse_mode="HTML", reply_markup=kb)
+
+            async with db_pool.acquire() as conn:
+                await conn.execute(
+                    "UPDATE user_settings SET last_notified = $1 WHERE user_id = $2",
+                    local.date(), user_id
+                )
         except Exception as e:
-            logging.error(f"Ошибка отправки напоминания: {e}")
+            logging.error(f"Ошибка напоминания для {user_id}: {e}")
 
 
 # ============================================
@@ -650,7 +785,7 @@ async def run_api():
 async def main() -> None:
     """Главная функция запуска."""
     await init_db()
-    scheduler.add_job(send_daily_reminders, trigger='cron', hour=19, minute=0)
+    scheduler.add_job(send_daily_reminders, trigger='cron', minute=0)
     scheduler.start()
     logging.info("Бот и API запущены.")
 

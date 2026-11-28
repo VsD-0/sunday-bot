@@ -1,0 +1,15 @@
+{
+  "name": "Sunday — корейский репетитор",
+  "short_name": "Sunday",
+  "description": "Словарь, карточки, грамматика и произношение корейского",
+  "start_url": "./index.html",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#17212b",
+  "theme_color": "#17212b",
+  "icons": [
+    { "src": "icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any" },
+    { "src": "icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "maskable" }
+  ]
+}
