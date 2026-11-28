@@ -67,13 +67,21 @@ db_pool = None
 
 
 async def init_db():
-    """Пул подключений к Supabase + миграция user_id в BIGINT + настройки."""
+    """Пул подключений к Supabase + миграция user_id в BIGINT + настройки.
+
+    statement_cache_size=0 обязателен: Supabase pooler в transaction-режиме
+    (порт 6543) не поддерживает prepared statements, иначе
+    DuplicatePreparedStatementError при старте.
+    """
     global db_pool
     database_url = os.getenv("DATABASE_URL")
     db_pool = await asyncpg.create_pool(
         database_url + "?sslmode=require",
         min_size=2,
         max_size=10,
+        timeout=30,
+        command_timeout=60,
+        statement_cache_size=0,
         server_settings={'jit': 'off'}
     )
     async with db_pool.acquire() as conn:
