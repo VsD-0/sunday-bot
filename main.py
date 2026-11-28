@@ -67,7 +67,7 @@ db_pool = None
 
 
 async def init_db():
-    """Пул подключений к Supabase + таблица настроек уведомлений."""
+    """Пул подключений к Supabase + миграция user_id в BIGINT + настройки."""
     global db_pool
     database_url = os.getenv("DATABASE_URL")
     db_pool = await asyncpg.create_pool(
@@ -77,6 +77,20 @@ async def init_db():
         server_settings={'jit': 'off'}
     )
     async with db_pool.acquire() as conn:
+        # Telegram ID больше int32: переводим все user_id в BIGINT (идемпотентно)
+        legacy = await conn.fetch("""
+            SELECT table_name FROM information_schema.columns
+            WHERE table_schema = 'public'
+              AND column_name = 'user_id'
+              AND table_name IN ('vocabulary', 'history', 'user_settings')
+              AND data_type <> 'bigint'
+        """)
+        for r in legacy:
+            await conn.execute(
+                f'ALTER TABLE {r["table_name"]} ALTER COLUMN user_id TYPE BIGINT'
+            )
+            logging.info(f'user_id → BIGINT в {r["table_name"]}')
+
         await conn.execute("""
             CREATE TABLE IF NOT EXISTS user_settings (
                 user_id BIGINT PRIMARY KEY,
@@ -92,7 +106,6 @@ async def init_db():
             ON CONFLICT (user_id) DO NOTHING
         """)
     logging.info("Подключение к Supabase установлено.")
-
 
 # --- Health Check ---
 @api.get("/health")
