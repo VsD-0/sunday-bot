@@ -550,6 +550,11 @@ async def chat_handler(message: types.Message, state: FSMContext) -> None:
     if not user_text:
         return
 
+    if user_text == "🔔 Напоминания":
+        s = await get_settings(user_id)
+        await message.answer(settings_text(s), parse_mode="HTML", reply_markup=settings_keyboard(s))
+        return
+
     if user_text == "🗣 Объясни грамматику":
         user_text = "Ученик хочет разобрать грамматику. Предложи популярную тему для начинающих и объясни ее."
     elif user_text == "💬 Режим диалога":
