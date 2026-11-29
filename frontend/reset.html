@@ -1,0 +1,27 @@
+<!doctype html><html lang="ru"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Sunday — сброс</title><style>
+html,body{margin:0;height:100%;background:#17212b;color:#fff;font-family:-apple-system,'Segoe UI',Roboto,sans-serif}
+.wrap{height:100%;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:16px;padding:24px;text-align:center}
+p{color:#708499;font-size:14px;max-width:320px}
+a,button{padding:14px 28px;border:none;border-radius:12px;background:#5288c1;color:#fff;font-size:16px;font-weight:600;cursor:pointer;text-decoration:none}
+</style></head><body><div class="wrap">
+<h1>Сброс кэша Sunday</h1>
+<p id="status">Удаляю Service Worker и кэши…</p>
+<button id="go" style="display:none">Открыть приложение</button>
+</div><script>
+(async function () {
+    try {
+        var regs = (navigator.serviceWorker && await navigator.serviceWorker.getRegistrations()) || [];
+        await Promise.all(regs.map(function (r) { return r.unregister(); }));
+        var keys = await caches.keys();
+        await Promise.all(keys.map(function (k) { return caches.delete(k); }));
+        document.getElementById('status').textContent = 'Готово: удалено ' + regs.length + ' SW и ' + keys.length + ' кэшей.';
+    } catch (e) {
+        document.getElementById('status').textContent = 'Ошибка: ' + e.message;
+    }
+    var btn = document.getElementById('go');
+    btn.style.display = 'block';
+    btn.onclick = function () { location.replace('./index.html?fresh=' + Date.now()); };
+})();
+</script></body></html>
