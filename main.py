@@ -39,6 +39,7 @@ from dotenv import load_dotenv
 from fastapi import FastAPI, HTTPException, Query, Response
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
+from fastapi.middleware.gzip import GZipMiddleware
 from openai import AsyncOpenAI
 
 load_dotenv()
@@ -67,6 +68,21 @@ api.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+api.add_middleware(GZipMiddleware, minimum_size=500)
+
+APP_VERSION = os.getenv("APP_VERSION", "1.0.0")
+RENDER_COMMIT = os.getenv("RENDER_GIT_COMMIT", "local")
+STARTED_AT = datetime.now().isoformat()
+
+@api.get("/api/version")
+async def get_version():
+    """Показывает, какой коммит реально задеплоен (Render подставляет RENDER_GIT_COMMIT сам)."""
+    return {
+        "version": APP_VERSION,
+        "commit": RENDER_COMMIT[:7],
+        "started_at": STARTED_AT,
+    }
 
 # Глобальный пул подключений к Supabase
 db_pool = None
