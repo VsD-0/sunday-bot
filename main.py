@@ -12,28 +12,34 @@
 
 import asyncio
 import logging
-import re
 import os
-import uuid
+import re
 import tempfile
+import uuid
+from datetime import UTC, date, datetime, timedelta
+
+import asyncpg
 import edge_tts
-from datetime import datetime, timedelta, date, timezone
-from aiogram import Bot, Dispatcher, types, F
+import uvicorn
+from aiogram import Bot, Dispatcher, F, types
+from aiogram.exceptions import TelegramBadRequest
 from aiogram.filters import CommandStart, StateFilter
-from aiogram.types import (
-    FSInputFile, ReplyKeyboardMarkup, KeyboardButton,
-    InlineKeyboardMarkup, InlineKeyboardButton, WebAppInfo)
 from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import State, StatesGroup
-from aiogram.exceptions import TelegramBadRequest
-from openai import AsyncOpenAI
+from aiogram.types import (
+    FSInputFile,
+    InlineKeyboardButton,
+    InlineKeyboardMarkup,
+    KeyboardButton,
+    ReplyKeyboardMarkup,
+    WebAppInfo,
+)
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
-from fastapi import FastAPI, Query, HTTPException, Response
+from dotenv import load_dotenv
+from fastapi import FastAPI, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
-import uvicorn
-import asyncpg
-from dotenv import load_dotenv
+from openai import AsyncOpenAI
 
 load_dotenv()
 logging.basicConfig(level=logging.INFO)
