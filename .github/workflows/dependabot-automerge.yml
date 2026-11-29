@@ -1,0 +1,21 @@
+name: Dependabot auto-merge
+
+on: pull_request_target
+
+permissions:
+  contents: write
+  pull-requests: write
+
+jobs:
+  automerge:
+    if: github.actor == 'dependabot[bot]'
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      PR_URL: ${{ github.event.pull_request.html_url }}
+    steps:
+      - name: Wait for CI to finish
+        run: gh pr checks --watch --interval 30 "$PR_URL"
+
+      - name: Squash merge
+        run: gh pr merge --squash --delete-branch "$PR_URL"
