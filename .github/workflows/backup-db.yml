@@ -1,0 +1,27 @@
+name: Backup Supabase DB
+
+on:
+  schedule:
+    - cron: "0 3 * * 1" # каждый понедельник 03:00 UTC
+  workflow_dispatch:
+
+jobs:
+  dump:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Install pg client
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq postgresql-client
+
+      - name: Dump database
+        env:
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+        run: pg_dump "${DATABASE_URL}?sslmode=require" --no-owner --no-privileges --file=dump.sql
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: supabase-dump-${{ github.run_number }}
+          path: dump.sql
+          retention-days: 90
