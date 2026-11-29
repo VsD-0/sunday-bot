@@ -150,7 +150,7 @@ async def text_to_speech(text: str = Query(...)):
         return FileResponse(tmp_path, media_type="audio/mpeg", filename=f"tts_{text}.mp3")
     except Exception as e:
         logging.error(f"TTS error: {e}")
-        raise HTTPException(status_code=500, detail="Ошибка генерации аудио")
+        raise HTTPException(status_code=500, detail="Ошибка генерации аудио") from e
     finally:
         async def cleanup():
             await asyncio.sleep(10)
@@ -406,7 +406,7 @@ async def generate_voice(text: str) -> str:
 # 7. ОБРАБОТКА СООБЩЕНИЙ (LLM)
 # ============================================
 async def process_and_reply(message: types.Message, user_id: int, prompt_text: str, is_translation: bool = False,
-                            word_to_save: str = None):
+                            word_to_save: str | None = None):
     """Отправляет запрос к LLM и обрабатывает ответ."""
     await message.bot.send_chat_action(chat_id=message.chat.id, action="typing")
     try:
@@ -724,7 +724,7 @@ async def voice_message_handler(message: types.Message, state: FSMContext):
 
         # Логика проверки
         target_word = ""
-        word_match = re.search(rf'(?:слово|повтори)[^가-힣ㄱ-ㅎㅏ-ㅣ]*?([가-힣ㄱ-ㅎㅏ-ㅣ]+)', last_bot_text)
+        word_match = re.search(r'(?:слово|повтори)[^가-힣ㄱ-ㅎㅏ-ㅣ]*?([가-힣ㄱ-ㅎㅏ-ㅣ]+)', last_bot_text)
         if word_match:
             target_word = word_match.group(1).strip()
         else:
@@ -765,7 +765,7 @@ async def voice_message_handler(message: types.Message, state: FSMContext):
 # ============================================
 async def send_daily_reminders():
     """Проверяется каждый час; отправляет в личный час пользователя."""
-    now_utc = datetime.now(timezone.utc).replace(tzinfo=None)
+    now_utc = datetime.now(UTC).replace(tzinfo=None)
     async with db_pool.acquire() as conn:
         rows = await conn.fetch("SELECT * FROM user_settings WHERE reminders_enabled = TRUE")
 
@@ -817,7 +817,7 @@ async def send_daily_reminders():
 # ============================================
 async def run_api():
     """Запускает FastAPI сервер."""
-    port = int(os.environ.get("PORT", 8000))
+    port = int(os.environ.get("PORT", "8000"))
     config = uvicorn.Config(api, host="0.0.0.0", port=port, log_level="info")
     server = uvicorn.Server(config)
     await server.serve()
