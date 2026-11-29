@@ -117,8 +117,17 @@ async def init_db():
 
 # --- Health Check ---
 @api.get("/health")
-async def health_check():
-    return {"status": "ok", "time": datetime.now().isoformat()}
+async def health_check(response: Response):
+    db_ok = False
+    try:
+        async with db_pool.acquire() as conn:
+            await conn.fetchval("SELECT 1")
+        db_ok = True
+    except Exception:
+        db_ok = False
+    if not db_ok:
+        response.status_code = 503
+    return {"status": "ok" if db_ok else "degraded", "db": db_ok, "time": datetime.now().isoformat()}
 
 
 # --- TTS (озвучка) ---
