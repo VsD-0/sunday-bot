@@ -1,5 +1,11 @@
 # 🇰🇷 Sunday — корейский репетитор
 
+[![CI](https://github.com/VsD-0/sunday-bot/actions/workflows/ci.yml/badge.svg)](https://github.com/VsD-0/sunday-bot/actions/workflows/ci.yml)
+[![Pages](https://github.com/VsD-0/sunday-bot/actions/workflows/pages.yml/badge.svg)](https://github.com/VsD-0/sunday-bot/actions/workflows/pages.yml)
+[![Keep-alive](https://github.com/VsD-0/sunday-bot/actions/workflows/keepalive.yml/badge.svg)](https://github.com/VsD-0/sunday-bot/actions/workflows/keepalive.yml)
+![Python](https://img.shields.io/badge/python-3.12-blue)
+![License](https://img.shields.io/badge/license-MIT-green)
+
 Telegram-бот с ИИ-репетитором корейского языка и Mini App для интерактивного обучения.
 Бот объясняет грамматику, проверяет произношение по голосовым сообщениям и ведёт словарь с интервальным повторением. Mini App даёт словарь, карточки, справочники, тесты, челлендж и статистику — и работает офлайн.
 
