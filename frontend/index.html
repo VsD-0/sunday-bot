@@ -21,7 +21,7 @@
             --tg-theme-button-color: #2481cc;
             --tg-theme-button-text-color: #ffffff;
         }
-        
+
         [data-theme="dark"] {
             /* Тёмная тема */
             --tg-theme-bg-color: #17212b;
@@ -32,7 +32,7 @@
             --tg-theme-button-color: #5288c1;
             --tg-theme-button-text-color: #ffffff;
         }
-        
+
         /* ============================================ */
         /* 2. БАЗОВЫЕ ЭЛЕМЕНТЫ */
         /* ============================================ */
@@ -52,7 +52,7 @@
             text-transform: uppercase;
             letter-spacing: 0.5px;
         }
-        
+
         /* ============================================ */
         /* 3. НАВИГАЦИЯ (ТАБЫ) */
         /* ============================================ */
@@ -85,37 +85,37 @@
             background: var(--tg-theme-button-color);
             color: var(--tg-theme-button-text-color);
         }
-        
+
         /* ============================================ */
         /* 4. СЕКЦИИ И АНИМАЦИИ ПЕРЕКЛЮЧЕНИЯ */
         /* ============================================ */
         .section { display: none; }
         .section.active { display: block; }
-        
+
         .section.fade-in   { animation: fadeIn 0.3s ease; }
         .section.slide-left  { animation: slideLeft 0.3s ease; }
         .section.slide-right { animation: slideRight 0.3s ease; }
-        
+
         /* Анимация появления при обычном переключении таба */
         @keyframes fadeIn {
             from { opacity: 0; transform: translateX(20px); }
             to   { opacity: 1; transform: translateX(0); }
         }
-        
+
         /* Анимация при свайпе влево (следующий таб) */
         .section.slide-left { animation: slideLeft 0.3s ease; }
         @keyframes slideLeft {
             from { opacity: 0; transform: translateX(30px); }
             to   { opacity: 1; transform: translateX(0); }
         }
-        
+
         /* Анимация при свайпе вправо (предыдущий таб) */
         .section.slide-right { animation: slideRight 0.3s ease; }
         @keyframes slideRight {
             from { opacity: 0; transform: translateX(-30px); }
             to   { opacity: 1; transform: translateX(0); }
         }
-        
+
         /* ============================================ */
         /* 5. СЕКЦИЯ 1: СЛОВАРЬ (таблица + поиск) */
         /* ============================================ */
@@ -138,7 +138,7 @@
         }
         .loading, .empty { text-align: center; color: var(--tg-theme-hint-color); margin-top: 40px; }
         .error { color: #e74c3c; text-align: center; margin-top: 40px; }
-        
+
         /* ============================================ */
         /* 6. СЕКЦИЯ 2: ХАНГЫЛЬ (сетка букв) */
         /* ============================================ */
@@ -167,7 +167,7 @@
         .hangul-card .sound { font-size: 12px; font-weight: 600; color: var(--tg-theme-link-color); display: block; margin-top: 2px; }
         .hangul-card:active .name,
         .hangul-card:active .sound { color: inherit; opacity: 0.8; }
-        
+
         /* ============================================ */
         /* 7. СЕКЦИЯ 3: КАРТОЧКИ (flashcards) */
         /* ============================================ */
@@ -249,7 +249,7 @@
         .card-btn.correct { background: #27ae60; color: white; }
         .cards-empty { text-align: center; padding: 40px 20px; color: var(--tg-theme-hint-color); }
         .cards-empty .emoji { font-size: 48px; margin-bottom: 16px; }
-        
+
         /* ============================================ */
         /* 8. СЕКЦИЯ 4: ПРАВИЛА ЧТЕНИЯ */
         /* ============================================ */
@@ -269,7 +269,7 @@
             margin-top: 8px;
         }
         .rule-card .example .kr { font-weight: bold; color: var(--tg-theme-link-color); font-size: 15px; }
-        
+
         /* ============================================ */
         /* 9. СЕКЦИЯ 5: ГРАММАТИКА */
         /* ============================================ */
@@ -311,7 +311,7 @@
             margin-top: 8px;
             font-style: italic;
         }
-        
+
         /* ============================================ */
         /* 10. СЕКЦИЯ 6: ФРАЗЫ */
         /* ============================================ */
@@ -337,7 +337,7 @@
         .phrase-roman { font-size: 12px; color: var(--tg-theme-hint-color); margin-bottom: 2px; }
         .phrase-ru { font-size: 13px; color: var(--tg-theme-text-color); }
         .phrase-speak { flex-shrink: 0; }
-        
+
         /* ============================================ */
         /* 11. СЕКЦИЯ 7: ТЕСТЫ И КВИЗЫ */
         /* ============================================ */
@@ -416,7 +416,7 @@
             margin: 16px 0;
         }
         .quiz-result .message { font-size: 18px; margin-bottom: 24px; }
-        
+
         /* ============================================ */
         /* 12. СЕКЦИЯ 8: ЕЖЕДНЕВНЫЙ ЧЕЛЛЕНДЖ */
         /* ============================================ */
@@ -488,7 +488,7 @@
             text-align: center;
         }
         .challenge-reward .points { font-size: 24px; font-weight: bold; color: gold; }
-        
+
         /* ============================================ */
         /* 13. СЕКЦИЯ 9: СТАТИСТИКА */
         /* ============================================ */
@@ -513,7 +513,7 @@
         }
         .stat-card .label { font-size: 13px; color: var(--tg-theme-hint-color); }
         .stat-card.streak .value { color: #ff6b35; }
-        
+
         /* График за неделю */
         .chart-container {
             background: var(--tg-theme-secondary-bg-color);
@@ -559,7 +559,7 @@
             font-weight: 600;
             color: var(--tg-theme-text-color);
         }
-        
+
         /* ============================================ */
         /* 14. ОБЩИЕ КОМПОНЕНТЫ (используются в нескольких секциях) */
         /* ============================================ */
@@ -587,7 +587,7 @@
         }
         .speak-btn:active { transform: scale(0.9); }
         .speak-btn:disabled { opacity: 0.5; cursor: not-allowed; }
-        
+
         /* ============================================ */
         /* 15. ПЕРЕОПРЕДЕЛЕНИЯ ДЛЯ ТЁМНОЙ ТЕМЫ */
         /* (в конце — за счёт специфичности [data-theme="dark"] */
@@ -619,7 +619,7 @@
         /* 16. PULL-TO-REFRESH, ТОСТ, ОФЛАЙН-СТАТУС */
         /* ============================================ */
         body { overscroll-behavior-y: contain; }
-        
+
         .ptr {
             position: fixed; top: 0; left: 50%;
             transform: translate(-50%, -60px);
@@ -636,7 +636,7 @@
         .ptr.ready { background: var(--tg-theme-button-color); color: var(--tg-theme-button-text-color); }
         .ptr.loading .ptr-icon { animation: ptrSpin .8s linear infinite; }
         @keyframes ptrSpin { to { transform: rotate(360deg); } }
-        
+
         .toast {
             position: fixed; left: 50%; bottom: 24px;
             transform: translate(-50%, 20px);
@@ -649,7 +649,7 @@
             pointer-events: none;
         }
         .toast.show { opacity: 1; transform: translate(-50%, 0); }
-        
+
         .offline-pill {
             position: fixed; left: 50%; bottom: 70px;
             transform: translateX(-50%);
