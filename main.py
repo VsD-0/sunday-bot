@@ -36,7 +36,7 @@ from aiogram.types import (
 )
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from dotenv import load_dotenv
-from fastapi import FastAPI, HTTPException, Query, Response
+from fastapi import FastAPI, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from openai import AsyncOpenAI
@@ -361,7 +361,7 @@ async def save_word(user_id: int, word: str, translation: str):
     next_review = datetime.now() + timedelta(days=1)
     async with db_pool.acquire() as conn:
         await conn.execute(
-            """INSERT INTO vocabulary (user_id, word, translation, interval, next_review) 
+            """INSERT INTO vocabulary (user_id, word, translation, interval, next_review)
                VALUES ($1, $2, $3, $4, $5)
                ON CONFLICT (user_id, word) DO NOTHING""",
             user_id, word.strip(), translation.strip(), 1, next_review
