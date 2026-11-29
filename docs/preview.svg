@@ -1,0 +1,26 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="640" viewBox="0 0 1280 640">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#232e3c"/>
+      <stop offset="1" stop-color="#17212b"/>
+    </linearGradient>
+    <linearGradient id="accent" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#5288c1"/>
+      <stop offset="1" stop-color="#667eea"/>
+    </linearGradient>
+  </defs>
+  <rect width="1280" height="640" fill="url(#bg)"/>
+  <path d="M150 420 L260 250 L370 420" fill="none" stroke="url(#accent)" stroke-width="34" stroke-linecap="round" stroke-linejoin="round"/>
+  <circle cx="260" cy="480" r="26" fill="#e74c3c"/>
+  <text x="470" y="300" font-family="Segoe UI, Roboto, sans-serif" font-size="88" font-weight="700" fill="#ffffff">Sunday</text>
+  <text x="470" y="380" font-family="Segoe UI, Roboto, sans-serif" font-size="40" fill="#708499">ИИ-репетитор корейского языка</text>
+  <text x="470" y="470" font-family="Segoe UI, Roboto, sans-serif" font-size="34" fill="#5288c1">словарь · карточки · хангыль · тесты · офлайн</text>
+  <g font-family="Segoe UI, Roboto, sans-serif" font-size="30" fill="#232e3c">
+    <rect x="470" y="510" width="150" height="52" rx="26" fill="#5288c1"/>
+    <text x="500" y="545" fill="#ffffff">Telegram</text>
+    <rect x="640" y="510" width="150" height="52" rx="26" fill="#667eea"/>
+    <text x="672" y="545" fill="#ffffff">Mini App</text>
+    <rect x="810" y="510" width="120" height="52" rx="26" fill="#27ae60"/>
+    <text x="842" y="545" fill="#ffffff">PWA</text>
+  </g>
+</svg>
