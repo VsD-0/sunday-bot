@@ -2033,6 +2033,9 @@
         const IS_IOS = /iphone|ipad|ipod/i.test(navigator.userAgent);
         const DIRECT_URL = location.origin + location.pathname;
 
+        // ВАЖНО: объявляем здесь, до всех использований
+        let deferredInstall = null;
+
         // Кнопка установки (показывается только в браузерах с поддержкой PWA)
         const installBtn = document.createElement('button');
         installBtn.id = 'install-btn';
@@ -2087,7 +2090,6 @@
         searchEl.parentNode.insertBefore(installBar, searchEl);
 
         // Обработчик beforeinstallprompt (ОДИН раз)
-        let deferredInstall = null;
         window.addEventListener('beforeinstallprompt', e => {
             e.preventDefault();
             deferredInstall = e;
@@ -2109,14 +2111,14 @@
             installBtn.style.display = 'none';
         });
 
-        // ===== ТЕМА ВНЕ TELEGRAM + ПЕРЕКЛЮЧАТЕЛЬ =====
+        // ===== ТЕМА + RESET (цепляем к installBar) =====
         (function () {
             const inTg = !!(tg && tg.initDataUnsafe && tg.initDataUnsafe.user);
             if (!inTg) {
                 document.documentElement.setAttribute('data-theme', store.get('theme', 'dark'));
-                ['--tg-theme-bg-color', '--tg-theme-text-color', '--tg-theme-hint-color',
-                 '--tg-theme-link-color', '--tg-theme-secondary-bg-color',
-                 '--tg-theme-button-color', '--tg-theme-button-text-color']
+                ['--tg-theme-bg-color','--tg-theme-text-color','--tg-theme-hint-color',
+                 '--tg-theme-link-color','--tg-theme-secondary-bg-color',
+                 '--tg-theme-button-color','--tg-theme-button-text-color']
                     .forEach(v => document.documentElement.style.removeProperty(v));
             }
             window.toggleTheme = function () {
@@ -2124,17 +2126,16 @@
                 document.documentElement.setAttribute('data-theme', next);
                 store.set('theme', next);
                 if (!inTg) {
-                    ['--tg-theme-bg-color', '--tg-theme-text-color', '--tg-theme-hint-color',
-                     '--tg-theme-link-color', '--tg-theme-secondary-bg-color',
-                     '--tg-theme-button-color', '--tg-theme-button-text-color']
+                    ['--tg-theme-bg-color','--tg-theme-text-color','--tg-theme-hint-color',
+                     '--tg-theme-link-color','--tg-theme-secondary-bg-color',
+                     '--tg-theme-button-color','--tg-theme-button-text-color']
                         .forEach(v => document.documentElement.style.removeProperty(v));
                 }
                 haptic('light');
                 showToast(next === 'dark' ? 'Тёмная тема' : 'Светлая тема');
             };
             const themeBtn = document.createElement('button');
-            themeBtn.textContent = '🌓';
-            themeBtn.title = 'Переключить тему';
+            themeBtn.textContent = '🌓 Тема';
             themeBtn.style.cssText = 'width:100%;padding:10px 14px;border:none;border-radius:10px;' +
                 'background:var(--tg-theme-secondary-bg-color);color:var(--tg-theme-text-color);' +
                 'font-size:13px;font-weight:600;cursor:pointer;';
@@ -2153,7 +2154,6 @@
             };
             const resetBtn = document.createElement('button');
             resetBtn.textContent = '♻️ Сбросить кэш';
-            resetBtn.title = 'Сбросить кэш и Service Worker';
             resetBtn.style.cssText = 'width:100%;padding:10px 14px;border:none;border-radius:10px;' +
                 'background:var(--tg-theme-secondary-bg-color);color:var(--tg-theme-hint-color);' +
                 'font-size:13px;font-weight:600;cursor:pointer;';
@@ -2175,7 +2175,7 @@
                 .catch(() => null);
             let reloaded = false;
             navigator.serviceWorker.addEventListener('controllerchange', () => {
-                if (reloaded) return;
+               if (reloaded) return;
                 reloaded = true;
                 location.reload();
             });
@@ -2195,14 +2195,13 @@
             });
         }
 
-        // Deep-link на вкладку (?tab=cards)
+        // ===== DEEP-LINK =====
         const startTab = new URLSearchParams(location.search).get('tab');
         if (startTab) {
             const target = document.querySelector(`.tab[data-section="${startTab}"]`);
             if (target) target.click();
         }
 
-        if (!navigator.onLine) setNetState(false);
         if (!navigator.onLine) setNetState(false);
 
         // ===== СТАРТ =====
