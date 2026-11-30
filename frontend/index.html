@@ -870,6 +870,14 @@
     <!-- /stats -->
     <script>
         const tg = window.Telegram?.WebApp || null;
+        // Отключаем Service Worker в Telegram WebView — он ломает fetch
+        const IN_TELEGRAM = !!tg && !!tg.platform && tg.platform !== 'unknown';
+        if (IN_TELEGRAM && 'serviceWorker' in navigator) {
+            navigator.serviceWorker.getRegistrations().then(regs => {
+                regs.forEach(reg => reg.unregister());
+                console.log('[SW] Unregistered in Telegram WebView');
+            });
+        }
         if (tg) {
             tg.ready();
             tg.expand();
@@ -1392,7 +1400,10 @@
 
         // ===== СЛОВАРЬ =====
         async function loadVocabulary() {
-            const cacheKey = 'vocab_' + userId;
+          console.log('[DEBUG] userId:', userId, 'API_URL:', API_URL);
+    console.log('[DEBUG] navigator.onLine:', navigator.onLine);
+
+          const cacheKey = 'vocab_' + userId;
             const cached = store.get(cacheKey);
             if (cached && cached.words) {
                 allVocabWords = cached.words;
