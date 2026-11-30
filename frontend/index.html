@@ -914,6 +914,8 @@
         tg?.onEvent?.('themeChanged', applyTheme);
 
         const BOT_ID = 9235360161;
+        const DEFAULT_USER_ID = 952190739;  // <-- ваш реальный Telegram ID
+
         function resolveUserId() {
             const fromTg = Number(tg?.initDataUnsafe?.user?.id);
             if (fromTg && fromTg !== BOT_ID) return fromTg;
@@ -921,7 +923,7 @@
             if (fromUrl && fromUrl !== BOT_ID) return fromUrl;
             const saved = Number(store.get('last_user_id', 0));
             if (saved && saved !== BOT_ID) return saved;
-            return 9235360161;
+            return DEFAULT_USER_ID;  // <-- фолбэк на ВАШ id, а не на id бота
         }
         const userId = resolveUserId();
         store.set('last_user_id', userId);
