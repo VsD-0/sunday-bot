@@ -1,4 +1,4 @@
-const VER = 'sunday-v6';
+const VER = 'sunday-v7';
 const STATIC = VER + '-static';
 const AUDIO = VER + '-audio';
 const DATA = VER + '-data';
@@ -100,22 +100,53 @@ self.addEventListener('fetch', event => {
     if (req.method !== 'GET') return;
     const url = new URL(req.url);
 
-    if (req.mode === 'navigate') {
+        if (req.mode === 'navigate') {
         event.respondWith((async () => {
             const cache = await caches.open(STATIC);
-            const hit = await cache.match(req, { ignoreSearch: true })
-                || await cache.match('./index.html')
-                || await cache.match('./');
-            const network = fetch(req).then(async res => {
-                if (res && res.ok) await cache.put('./index.html', res.clone());
-                return res;
-            }).catch(() => null);
-            if (hit) { network; return hit; }
+            // Ищем оболочку по всем возможным ключам
+            const candidates = [
+                req,
+                new Request('./index.html'),
+                new Request('./'),
+                new Request('./index.html?source=pwa'),
+            ];
+            let hit = null;
+            for (const c of candidates) {
+                hit = await cache.match(c, { ignoreSearch: true, ignoreVary: true });
+                if (hit) break;
+            }
+            // Сетевой запрос параллельно — обновляем кэш
+            const network = fetch(req, { redirect: 'follow' })
+                .then(async res => {
+                    if (res && res.ok) {
+                        const ct = res.headers.get('content-type') || '';
+                        if (ct.includes('text/html')) {
+                            await cache.put('./index.html', res.clone());
+                        }
+                    }
+                    return res;
+                })
+                .catch(() => null);
+
+            if (hit) {
+                // Проверяем, что кэш не вернул нам сам sw.js
+                const hitCt = hit.headers.get('content-type') || '';
+                if (hitCt.includes('text/html') || hitCt === '') {
+                    network;
+                    return hit;
+                }
+                // Кэш битый — игнорируем, идём в сеть
+            }
             const res = await network;
-            if (res && res.ok) return res;
-            const anyShell = await cache.match('./index.html') || await cache.match('./');
-            if (anyShell) return anyShell;
-            return new Response(OFFLINE_SHELL, { status: 200, headers: { 'Content-Type': 'text/html; charset=utf-8' } });
+            if (res && res.ok) {
+                const ct = res.headers.get('content-type') || '';
+                if (ct.includes('text/html')) return res;
+            }
+            // Фоллбэк: брендовая офлайн-страница
+            return new Response(OFFLINE_SHELL, {
+                status: 200,
+                headers: { 'Content-Type': 'text/html; charset=utf-8' }
+            });
         })());
         return;
     }

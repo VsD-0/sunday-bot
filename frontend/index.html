@@ -2021,27 +2021,93 @@
             }
         }
 
-        // ===== ОФЛАЙН: SERVICE WORKER + ПАКЕТ + УСТАНОВКА + АВТОНОМНЫЙ ЗАПУСК =====
+        // ===== УМНАЯ ПАНЕЛЬ УСТАНОВКИ =====
+        const installBar = document.createElement('div');
+        installBar.style.cssText = 'display:flex;flex-direction:column;gap:8px;margin:0 0 12px;';
+
         const IS_STANDALONE = window.matchMedia('(display-mode: standalone)').matches
             || window.navigator.standalone === true;
         const IN_TELEGRAM = !!tg && !!tg.platform && tg.platform !== 'unknown';
+        const IS_IOS = /iphone|ipad|ipod/i.test(navigator.userAgent);
         const DIRECT_URL = location.origin + location.pathname;
 
-        const offlineBar = document.createElement('div');
-        offlineBar.style.cssText = 'display:flex;gap:8px;margin:0 0 12px;flex-wrap:wrap;';
-        offlineBar.innerHTML = `
-            <button id="offline-pack-btn" style="flex:1;min-width:120px;padding:10px;border:none;border-radius:10px;
-                background:var(--tg-theme-secondary-bg-color);color:var(--tg-theme-text-color);
-                font-size:13px;font-weight:600;cursor:pointer;">⬇ Офлайн-пакет</button>
-            <button id="install-btn" style="display:none;flex:1;min-width:120px;padding:10px;border:none;border-radius:10px;
-                background:var(--tg-theme-button-color);color:var(--tg-theme-button-text-color);
-                font-size:13px;font-weight:600;cursor:pointer;">📲 Установить</button>
-            <button id="browser-btn" style="display:none;flex:1;min-width:120px;padding:10px;border:none;border-radius:10px;
-                background:var(--tg-theme-secondary-bg-color);color:var(--tg-theme-link-color);
-                font-size:13px;font-weight:600;cursor:pointer;">🌐 Открыть в браузере</button>
-        `;
+        // Кнопка установки (показывается только в браузерах с поддержкой PWA)
+        const installBtn = document.createElement('button');
+        installBtn.id = 'install-btn';
+        installBtn.style.cssText = 'width:100%;padding:12px;border:none;border-radius:12px;' +
+            'background:var(--tg-theme-button-color);color:var(--tg-theme-button-text-color);' +
+            'font-size:15px;font-weight:600;cursor:pointer;display:none;';
+        installBtn.textContent = '📲 Установить приложение';
+        installBar.appendChild(installBtn);
+
+        // Кнопка открытия в браузере (только внутри Telegram)
+        if (IN_TELEGRAM && !IS_STANDALONE) {
+            const browserBtn = document.createElement('button');
+            browserBtn.style.cssText = 'width:100%;padding:12px;border:none;border-radius:12px;' +
+                'background:var(--tg-theme-secondary-bg-color);color:var(--tg-theme-link-color);' +
+                'font-size:14px;font-weight:600;cursor:pointer;';
+            browserBtn.textContent = '🌐 Открыть в браузере для установки';
+            browserBtn.onclick = async () => {
+                try { await navigator.clipboard.writeText(DIRECT_URL); } catch (e) {}
+                showToast('Ссылка скопирована — установите приложение в браузере');
+                haptic('medium');
+                if (tg?.openLink) tg.openLink(DIRECT_URL);
+                else window.open(DIRECT_URL, '_blank');
+            };
+            installBar.appendChild(browserBtn);
+
+            // Подсказка для iOS
+            if (IS_IOS && !store.get('ios_hint_dismissed')) {
+                const hint = document.createElement('div');
+                hint.style.cssText = 'font-size:12px;color:var(--tg-theme-hint-color);' +
+                    'background:var(--tg-theme-secondary-bg-color);padding:10px;border-radius:10px;';
+                hint.innerHTML = '📲 <b>Установка на iPhone:</b> нажмите «⋯» вверху → «На экран Домой».';
+                installBar.appendChild(hint);
+            }
+        }
+
+        // Подсказка для Android Chrome (если beforeinstallprompt не сработал)
+        if (!IN_TELEGRAM && !IS_STANDALONE && !IS_IOS) {
+            const hint = document.createElement('div');
+            hint.id = 'chrome-install-hint';
+            hint.style.cssText = 'display:none;font-size:12px;color:var(--tg-theme-hint-color);' +
+                'background:var(--tg-theme-secondary-bg-color);padding:10px;border-radius:10px;';
+            hint.textContent = '💡 Если кнопка «Установить» не появилась: меню Chrome (⋮) → «Установить приложение» или «Добавить на главный экран».';
+            installBar.appendChild(hint);
+            // Показать через 5 секунд, если установка не произошла
+            setTimeout(() => {
+                if (!IS_STANDALONE && !deferredInstall) {
+                    hint.style.display = 'block';
+                }
+            }, 5000);
+        }
+
         const searchEl = document.getElementById('search');
-        searchEl.parentNode.insertBefore(offlineBar, searchEl);
+        searchEl.parentNode.insertBefore(installBar, searchEl);
+
+        // Обработчик beforeinstallprompt
+        let deferredInstall = null;
+        window.addEventListener('beforeinstallprompt', e => {
+            e.preventDefault();
+            deferredInstall = e;
+            installBtn.style.display = 'block';
+            // Скрываем подсказку Chrome, если она была
+            const chromeHint = document.getElementById('chrome-install-hint');
+            if (chromeHint) chromeHint.style.display = 'none';
+        });
+        installBtn.onclick = async () => {
+            if (!deferredInstall) return;
+            deferredInstall.prompt();
+            const choice = await deferredInstall.userChoice;
+            deferredInstall = null;
+            installBtn.style.display = 'none';
+            showToast(choice.outcome === 'accepted' ? 'Приложение установлено ✓' : 'Установка отменена');
+            haptic(choice.outcome === 'accepted' ? 'success' : 'light');
+        };
+        window.addEventListener('appinstalled', () => {
+            showToast('Приложение установлено ✓');
+            installBtn.style.display = 'none';
+        });
 
          // ===== ТЕМА ВНЕ TELEGRAM + ПЕРЕКЛЮЧАТЕЛЬ =====
         (function () {
