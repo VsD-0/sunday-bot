@@ -1402,7 +1402,7 @@
         async function loadVocabulary() {
           console.log('[DEBUG] userId:', userId, 'API_URL:', API_URL);
     console.log('[DEBUG] navigator.onLine:', navigator.onLine);
-
+           alert('userId=' + userId + ', onLine=' + navigator.onLine + ', inTG=' + IN_TELEGRAM_WEBVIEW);
           const cacheKey = 'vocab_' + userId;
             const cached = store.get(cacheKey);
             if (cached && cached.words) {
@@ -2176,7 +2176,9 @@
 
         // ===== SERVICE WORKER =====
         let swReady = null;
-        if ('serviceWorker' in navigator) {
+        // Отключаем SW в Telegram WebView — он ломает fetch и кэширует старую версию
+        const IN_TELEGRAM_WEBVIEW = !!tg && !!tg.initDataUnsafe && !!tg.initDataUnsafe.user;
+        if ('serviceWorker' in navigator && !IN_TELEGRAM_WEBVIEW) {
             swReady = navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' })
                 .then(reg => {
                     reg.update().catch(() => {});
@@ -2186,7 +2188,7 @@
                 .catch(() => null);
             let reloaded = false;
             navigator.serviceWorker.addEventListener('controllerchange', () => {
-               if (reloaded) return;
+                if (reloaded) return;
                 reloaded = true;
                 location.reload();
             });
@@ -2203,6 +2205,11 @@
                     showToast(e.data.failed ? `Пакет сохранён частично (${e.data.failed} ошибок)` : 'Офлайн-пакет готов ✓');
                     haptic(e.data.failed ? 'warning' : 'success');
                 }
+            });
+        } else if (IN_TELEGRAM_WEBVIEW && 'serviceWorker' in navigator) {
+            // Снимаем старый SW, если он был зарегистрирован
+            navigator.serviceWorker.getRegistrations().then(regs => {
+                regs.forEach(reg => reg.unregister());
             });
         }
 
