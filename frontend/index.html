@@ -2076,7 +2076,6 @@
                 'background:var(--tg-theme-secondary-bg-color);padding:10px;border-radius:10px;';
             hint.textContent = '💡 Если кнопка «Установить» не появилась: меню Chrome (⋮) → «Установить приложение» или «Добавить на главный экран».';
             installBar.appendChild(hint);
-            // Показать через 5 секунд, если установка не произошла
             setTimeout(() => {
                 if (!IS_STANDALONE && !deferredInstall) {
                     hint.style.display = 'block';
@@ -2087,13 +2086,12 @@
         const searchEl = document.getElementById('search');
         searchEl.parentNode.insertBefore(installBar, searchEl);
 
-        // Обработчик beforeinstallprompt
+        // Обработчик beforeinstallprompt (ОДИН раз)
         let deferredInstall = null;
         window.addEventListener('beforeinstallprompt', e => {
             e.preventDefault();
             deferredInstall = e;
             installBtn.style.display = 'block';
-            // Скрываем подсказку Chrome, если она была
             const chromeHint = document.getElementById('chrome-install-hint');
             if (chromeHint) chromeHint.style.display = 'none';
         });
@@ -2111,7 +2109,7 @@
             installBtn.style.display = 'none';
         });
 
-         // ===== ТЕМА ВНЕ TELEGRAM + ПЕРЕКЛЮЧАТЕЛЬ =====
+        // ===== ТЕМА ВНЕ TELEGRAM + ПЕРЕКЛЮЧАТЕЛЬ =====
         (function () {
             const inTg = !!(tg && tg.initDataUnsafe && tg.initDataUnsafe.user);
             if (!inTg) {
@@ -2137,12 +2135,13 @@
             const themeBtn = document.createElement('button');
             themeBtn.textContent = '🌓';
             themeBtn.title = 'Переключить тему';
-            themeBtn.style.cssText = 'padding:10px 14px;border:none;border-radius:10px;' +
+            themeBtn.style.cssText = 'width:100%;padding:10px 14px;border:none;border-radius:10px;' +
                 'background:var(--tg-theme-secondary-bg-color);color:var(--tg-theme-text-color);' +
                 'font-size:13px;font-weight:600;cursor:pointer;';
             themeBtn.onclick = () => window.toggleTheme();
-            offlineBar.appendChild(themeBtn);
-                window.doReset = async function () {
+            installBar.appendChild(themeBtn);
+
+            window.doReset = async function () {
                 showToast('Сбрасываю кэш и Service Worker…');
                 try {
                     const regs = (navigator.serviceWorker && await navigator.serviceWorker.getRegistrations()) || [];
@@ -2153,40 +2152,18 @@
                 location.replace(location.origin + location.pathname + '?fresh=' + Date.now());
             };
             const resetBtn = document.createElement('button');
-            resetBtn.textContent = '♻️';
+            resetBtn.textContent = '♻️ Сбросить кэш';
             resetBtn.title = 'Сбросить кэш и Service Worker';
-            resetBtn.style.cssText = 'padding:10px 14px;border:none;border-radius:10px;' +
+            resetBtn.style.cssText = 'width:100%;padding:10px 14px;border:none;border-radius:10px;' +
                 'background:var(--tg-theme-secondary-bg-color);color:var(--tg-theme-hint-color);' +
                 'font-size:13px;font-weight:600;cursor:pointer;';
             resetBtn.onclick = () => window.doReset();
-            offlineBar.appendChild(resetBtn);
+            installBar.appendChild(resetBtn);
         })();
+
         if (new URLSearchParams(location.search).get('reset') === '1') window.doReset();
 
-        if (IN_TELEGRAM && !IS_STANDALONE) document.getElementById('browser-btn').style.display = 'block';
-        document.getElementById('browser-btn').onclick = async () => {
-            try { await navigator.clipboard.writeText(DIRECT_URL); } catch (e) {}
-            showToast('Ссылка скопирована — установите приложение в браузере');
-            haptic('medium');
-            if (tg?.openLink) tg.openLink(DIRECT_URL);
-            else window.open(DIRECT_URL, '_blank');
-        };
-
-        if (/iphone|ipad|ipod/i.test(navigator.userAgent) && !IS_STANDALONE && !store.get('ios_hint_dismissed')) {
-            const hint = document.createElement('div');
-            hint.style.cssText = 'position:fixed;left:12px;right:12px;bottom:110px;z-index:102;' +
-                'background:var(--tg-theme-secondary-bg-color);color:var(--tg-theme-text-color);' +
-                'border:1px solid var(--tg-theme-button-color);border-radius:12px;padding:12px;font-size:13px;';
-            hint.innerHTML = '📲 Чтобы работать без Telegram и без интернета: Safari → «Поделиться» → «На экран Домой». ' +
-                '<button id="ios-hint-close" style="margin-left:8px;border:none;background:var(--tg-theme-button-color);' +
-                'color:var(--tg-theme-button-text-color);border-radius:8px;padding:4px 10px;cursor:pointer;">Понятно</button>';
-            document.body.appendChild(hint);
-            document.getElementById('ios-hint-close').onclick = () => {
-                store.set('ios_hint_dismissed', true);
-                hint.remove();
-            };
-        }
-
+        // ===== SERVICE WORKER =====
         let swReady = null;
         if ('serviceWorker' in navigator) {
             swReady = navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' })
@@ -2214,77 +2191,18 @@
                 if (e.data?.type === 'OFFLINE_PACK_DONE') {
                     showToast(e.data.failed ? `Пакет сохранён частично (${e.data.failed} ошибок)` : 'Офлайн-пакет готов ✓');
                     haptic(e.data.failed ? 'warning' : 'success');
-                    document.getElementById('offline-pack-btn').textContent = '✓ Офлайн готов';
                 }
             });
-        } else {
-            document.getElementById('offline-pack-btn').textContent = '⬇ Офлайн (кэш)';
         }
 
-        function collectOfflineUrls() {
-            const urls = [
-                `${API_URL}/api/vocabulary?user_id=${userId}`,
-                `${API_URL}/api/due-words?user_id=${userId}`,
-                `${API_URL}/api/stats?user_id=${userId}`,
-            ];
-            const tts = new Set();
-            [...consonants, ...doubleConsonants, ...vowels, ...compoundVowels]
-                .forEach(i => tts.add(i.tts || i.symbol));
-            phraseCategories.forEach(c => c.phrases.forEach(p => tts.add(p.kr)));
-            allWords.forEach(w => {
-                const k = extractKorean(w.word) || extractKorean(w.translation);
-                if (k) tts.add(k);
-            });
-            tts.forEach(t => urls.push(`${API_URL}/api/tts?text=${encodeURIComponent(t)}`));
-            return urls;
-        }
-
-        document.getElementById('offline-pack-btn').onclick = async () => {
-            const btn = document.getElementById('offline-pack-btn');
-            btn.disabled = true;
-            btn.textContent = '⏳ Сохраняю…';
-            haptic('medium');
-            try {
-                const reg = swReady ? await swReady : null;
-                const worker = reg?.active || navigator.serviceWorker?.controller;
-                if (worker) {
-                    worker.postMessage({ type: 'PRECACHE_OFFLINE', urls: collectOfflineUrls() });
-                } else {
-                    await Promise.allSettled(collectOfflineUrls().map(u => fetch(u).catch(() => null)));
-                    await Promise.allSettled([loadVocabulary(), loadCards(), loadStats()]);
-                    showToast('Данные сохранены в кэш устройства');
-                    btn.textContent = '✓ Офлайн готов';
-                }
-            } catch (e) {
-                showToast('Не удалось сохранить пакет');
-                btn.textContent = '⬇ Офлайн-пакет';
-            } finally {
-                btn.disabled = false;
-            }
-        };
-
-        let deferredInstall = null;
-        window.addEventListener('beforeinstallprompt', e => {
-            e.preventDefault();
-            deferredInstall = e;
-            document.getElementById('install-btn').style.display = 'block';
-        });
-        document.getElementById('install-btn').onclick = async () => {
-            if (!deferredInstall) return;
-            deferredInstall.prompt();
-            await deferredInstall.userChoice;
-            deferredInstall = null;
-            document.getElementById('install-btn').style.display = 'none';
-        };
-        window.addEventListener('appinstalled', () => showToast('Приложение установлено ✓'));
-
-        // Deep-link на вкладку (?tab=cards) — работает и из ярлыков PWA
+        // Deep-link на вкладку (?tab=cards)
         const startTab = new URLSearchParams(location.search).get('tab');
         if (startTab) {
             const target = document.querySelector(`.tab[data-section="${startTab}"]`);
             if (target) target.click();
         }
 
+        if (!navigator.onLine) setNetState(false);
         if (!navigator.onLine) setNetState(false);
 
         // ===== СТАРТ =====
