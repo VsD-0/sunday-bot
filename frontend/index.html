@@ -2173,7 +2173,8 @@
         })();
 
         if (new URLSearchParams(location.search).get('reset') === '1') window.doReset();
-
+// ВРЕМЕННО ОТКЛЮЧЕНО ДЛЯ ДИАГНОСТИКИ
+/*
         // ===== SERVICE WORKER =====
         let swReady = null;
         // Отключаем SW в Telegram WebView — он ломает fetch и кэширует старую версию
@@ -2221,6 +2222,8 @@
         }
 
         if (!navigator.onLine) setNetState(false);
+
+ */
 
         // ===== СТАРТ =====
         renderHangul();
