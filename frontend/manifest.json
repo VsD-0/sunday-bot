@@ -1,22 +1,49 @@
 {
   "name": "Sunday — корейский репетитор",
   "short_name": "Sunday",
-  "description": "Словарь, карточки, грамматика и произношение корейского",
+  "description": "Словарь с интервальным повторением, карточки, хангыль, грамматика, фразы, тесты и проверка произношения корейского",
   "id": "./index.html",
   "start_url": "./index.html?source=pwa",
   "scope": "./",
+  "lang": "ru",
+  "dir": "ltr",
+  "categories": ["education", "productivity"],
   "display": "standalone",
   "display_override": ["standalone", "minimal-ui"],
-  "orientation": "portrait",
+  "orientation": "portrait-primary",
   "background_color": "#17212b",
   "theme_color": "#17212b",
+  "launch_handler": { "client_mode": ["navigate-existing", "auto"] },
+  "handle_links": "preferred",
+  "prefer_related_applications": false,
   "icons": [
     { "src": "icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any" },
     { "src": "icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "maskable" }
   ],
   "shortcuts": [
-    { "name": "Карточки", "url": "./index.html?source=pwa&tab=cards" },
-    { "name": "Словарь", "url": "./index.html?source=pwa&tab=vocab" },
-    { "name": "Тесты", "url": "./index.html?source=pwa&tab=quiz" }
+    {
+      "name": "Карточки",
+      "short_name": "Карточки",
+      "url": "./index.html?source=pwa&tab=cards",
+      "icons": [{ "src": "icon.svg", "sizes": "any", "type": "image/svg+xml" }]
+    },
+    {
+      "name": "Словарь",
+      "short_name": "Словарь",
+      "url": "./index.html?source=pwa&tab=vocab",
+      "icons": [{ "src": "icon.svg", "sizes": "any", "type": "image/svg+xml" }]
+    },
+    {
+      "name": "Тесты",
+      "short_name": "Тесты",
+      "url": "./index.html?source=pwa&tab=quiz",
+      "icons": [{ "src": "icon.svg", "sizes": "any", "type": "image/svg+xml" }]
+    },
+    {
+      "name": "Хангыль",
+      "short_name": "Хангыль",
+      "url": "./index.html?source=pwa&tab=hangul",
+      "icons": [{ "src": "icon.svg", "sizes": "any", "type": "image/svg+xml" }]
+    }
   ]
 }
