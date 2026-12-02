@@ -3,7 +3,7 @@
 Архитектура:
 - Бэкенд: FastAPI + aiogram
 - База данных: Supabase PostgreSQL (asyncpg)
-- LLM: Groq API (qwen3.8-27b)
+- LLM: Groq API (openai/gpt-oss-120b)
 - TTS: edge_tts (ko-KR-SunHiNeural)
 - Распознавание речи: Groq Whisper API
 - Хостинг: Render.com
@@ -38,9 +38,10 @@ from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from dotenv import load_dotenv
 from fastapi import FastAPI, HTTPException, Query, Response
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse
 from fastapi.middleware.gzip import GZipMiddleware
+from fastapi.responses import FileResponse
 from openai import AsyncOpenAI
+from starlette.background import BackgroundTask
 
 load_dotenv()
 logging.basicConfig(level=logging.INFO)
@@ -97,8 +98,9 @@ async def init_db():
     """
     global db_pool
     database_url = os.getenv("DATABASE_URL")
+    sep = "&" if "?" in database_url else "?"
     db_pool = await asyncpg.create_pool(
-        database_url + "?sslmode=require",
+        database_url + sep + "sslmode=require",
         min_size=2,
         max_size=10,
         timeout=30,
@@ -158,22 +160,20 @@ async def text_to_speech(text: str = Query(...)):
     """Генерирует аудио для корейского текста."""
     with tempfile.NamedTemporaryFile(delete=False, suffix='.mp3') as tmp:
         tmp_path = tmp.name
-
     try:
-        voice = "ko-KR-SunHiNeural"
-        communicate = edge_tts.Communicate(text, voice, rate="-20%")
+        communicate = edge_tts.Communicate(text, "ko-KR-SunHiNeural", rate="-20%")
         await communicate.save(tmp_path)
-        return FileResponse(tmp_path, media_type="audio/mpeg", filename=f"tts_{text}.mp3")
     except Exception as e:
         logging.error(f"TTS error: {e}")
+        if os.path.exists(tmp_path):
+            os.remove(tmp_path)
         raise HTTPException(status_code=500, detail="Ошибка генерации аудио") from e
-    finally:
-        async def cleanup():
-            await asyncio.sleep(10)
-            if os.path.exists(tmp_path):
-                os.remove(tmp_path)
-
-        asyncio.create_task(cleanup())
+    return FileResponse(
+        tmp_path,
+        media_type="audio/mpeg",
+        filename="tts.mp3",
+        background=BackgroundTask(os.remove, tmp_path),
+    )
 
 
 # --- Словарь ---
@@ -256,9 +256,9 @@ async def get_stats(user_id: int = Query(...)):
             "SELECT DISTINCT DATE(created_at) as day FROM vocabulary WHERE user_id = $1 ORDER BY day DESC LIMIT 60",
             user_id
         )
+        today = date.today()
         streak = 0
         if activity:
-            today = date.today()
             last_day = activity[0]['day']
             if last_day == today or last_day == today - timedelta(days=1):
                 streak = 1
@@ -441,7 +441,7 @@ async def process_and_reply(message: types.Message, user_id: int, prompt_text: s
                 presence_penalty=0.3,
                 frequency_penalty=0.3
             )
-            response_text = response.choices[0].message.content
+            response_text = response.choices[0].message.content or ""
 
             if re.search(r'скажи слово|повтори', response_text, re.I) and not HANGUL_RE.search(response_text):
                 logging.warning(f"Попытка {attempt + 1}: нет хангыля. Перегенерация...")
@@ -583,6 +583,10 @@ async def quiz_answer_handler(message: types.Message, state: FSMContext):
     user_answer = message.text.lower().strip()
     data = await state.get_data()
 
+    if not data or 'translation' not in data:
+        await state.clear()
+        await message.answer("Сессия карточек устарела. Нажми «🔄 Повторить слова» заново.")
+        return
     if user_answer in data['translation'].lower() or data['translation'].lower() in user_answer:
         await message.answer("✅ <b>Правильно!</b> Молодец!")
         await update_srs(message.from_user.id, data['word_id'], data['interval'], is_correct=True)
@@ -594,7 +598,7 @@ async def quiz_answer_handler(message: types.Message, state: FSMContext):
     await send_next_quiz(message, message.from_user.id)
 
 
-@dp.message()
+@dp.message(F.text)
 async def chat_handler(message: types.Message, state: FSMContext) -> None:
     """Обработчик обычных сообщений."""
     user_id = message.from_user.id
@@ -655,14 +659,6 @@ def settings_keyboard(s: dict) -> InlineKeyboardMarkup:
          InlineKeyboardButton(text=f"UTC{sign}{s['tz_offset']}", callback_data="rem:noop"),
          InlineKeyboardButton(text="▶", callback_data="rem:tz:1")],
     ])
-
-
-@dp.message(lambda msg: msg.text == "🔔 Напоминания")
-async def reminders_menu(message: types.Message, state: FSMContext):
-    await state.clear()
-    s = await get_settings(message.from_user.id)
-    await message.answer(settings_text(s), parse_mode="HTML", reply_markup=settings_keyboard(s))
-
 
 @dp.callback_query(F.data.startswith("rem:"))
 async def reminders_callback(cb: types.CallbackQuery):
