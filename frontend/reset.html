@@ -1,27 +1,393 @@
-<!doctype html><html lang="ru"><head><meta charset="utf-8">
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Sunday — сброс</title><style>
-html,body{margin:0;height:100%;background:#17212b;color:#fff;font-family:-apple-system,'Segoe UI',Roboto,sans-serif}
-.wrap{height:100%;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:16px;padding:24px;text-align:center}
-p{color:#708499;font-size:14px;max-width:320px}
-a,button{padding:14px 28px;border:none;border-radius:12px;background:#5288c1;color:#fff;font-size:16px;font-weight:600;cursor:pointer;text-decoration:none}
-</style></head><body><div class="wrap">
-<h1>Сброс кэша Sunday</h1>
-<p id="status">Удаляю Service Worker и кэши…</p>
-<button id="go" style="display:none">Открыть приложение</button>
-</div><script>
-(async function () {
-    try {
-        var regs = (navigator.serviceWorker && await navigator.serviceWorker.getRegistrations()) || [];
-        await Promise.all(regs.map(function (r) { return r.unregister(); }));
-        var keys = await caches.keys();
-        await Promise.all(keys.map(function (k) { return caches.delete(k); }));
-        document.getElementById('status').textContent = 'Готово: удалено ' + regs.length + ' SW и ' + keys.length + ' кэшей.';
-    } catch (e) {
-        document.getElementById('status').textContent = 'Ошибка: ' + e.message;
+<meta name="theme-color" content="#17212b">
+<title>Sunday — сброс кэша</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%2317212b'/%3E%3Cpath d='M18 42 L32 20 L46 42' fill='none' stroke='%235288c1' stroke-width='6' stroke-linecap='round' stroke-linejoin='round'/%3E%3Ccircle cx='32' cy='48' r='4' fill='%23cd2e3a'/%3E%3C/svg%3E">
+<style>
+:root{
+  --bg:#101820; --bg2:#17212b; --surface:#1d2836; --surface2:#232e3c; --line:rgba(111,177,255,.18);
+  --blue:#5288c1; --blue-hi:#6fb1ff; --taegeuk-blue:#0047a0; --red:#cd2e3a; --red-hi:#ff6b5e;
+  --amber:#f5a623; --green:#2ecc71; --text:#f2f7fc; --hint:#9db1c7; --mono:ui-monospace,'Cascadia Code',Consolas,monospace;
+}
+*{box-sizing:border-box}
+html,body{margin:0;min-height:100%}
+body{
+  background:var(--bg); color:var(--text);
+  font-family:-apple-system,'Segoe UI',Roboto,sans-serif;
+  overflow-x:hidden; position:relative;
+}
+/* ---- layered background ---- */
+.bg{position:fixed;inset:0;z-index:0;pointer-events:none;overflow:hidden}
+.bg .aurora{position:absolute;inset:-20%;
+  background:
+    radial-gradient(38% 30% at 18% 12%, rgba(82,136,193,.28), transparent 70%),
+    radial-gradient(30% 26% at 84% 20%, rgba(205,46,58,.16), transparent 70%),
+    radial-gradient(42% 34% at 60% 92%, rgba(0,71,160,.22), transparent 70%),
+    radial-gradient(24% 20% at 30% 78%, rgba(245,166,35,.08), transparent 70%);
+  animation:auroraShift 26s ease-in-out infinite alternate;
+}
+@keyframes auroraShift{from{transform:translate3d(-2%,-1%,0) scale(1)}to{transform:translate3d(2%,2%,0) scale(1.06)}}
+.bg .grain{position:absolute;inset:0;opacity:.05;mix-blend-mode:overlay;
+  background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='160' height='160'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.9' numOctaves='2'/%3E%3C/filter%3E%3Crect width='160' height='160' filter='url(%23n)'/%3E%3C/svg%3E");}
+.bg .letters{position:absolute;inset:0;transition:transform .6s cubic-bezier(.2,.7,.2,1)}
+.bg .letters span{position:absolute;font-weight:700;user-select:none;animation:drift linear infinite alternate}
+@keyframes drift{from{transform:translateY(-14px) rotate(-4deg)}to{transform:translateY(16px) rotate(5deg)}}
+/* ---- top progress ---- */
+#topbar{position:fixed;top:0;left:0;height:3px;width:0%;z-index:5;
+  background:linear-gradient(90deg,var(--taegeuk-blue),var(--blue-hi) 55%,var(--red-hi));
+  box-shadow:0 0 12px rgba(111,177,255,.6);transition:width .5s cubic-bezier(.2,.7,.2,1)}
+/* ---- layout ---- */
+.wrap{position:relative;z-index:1;min-height:100vh;display:flex;align-items:center;justify-content:center;padding:28px 16px}
+.card{width:100%;max-width:560px;background:linear-gradient(160deg,var(--surface),var(--bg2) 70%);
+  border:1px solid var(--line);border-radius:22px;padding:26px 24px 22px;
+  box-shadow:0 24px 60px rgba(0,0,0,.45),0 0 0 1px rgba(255,255,255,.02) inset;
+  animation:rise .6s cubic-bezier(.2,.7,.2,1) both}
+@keyframes rise{from{opacity:0;transform:translateY(18px)}to{opacity:1;transform:none}}
+header{display:flex;align-items:center;gap:16px;margin-bottom:18px}
+.glyph{position:relative;width:72px;height:72px;flex:0 0 72px}
+.glyph svg{position:absolute;inset:0;transform:rotate(-90deg)}
+.glyph .ring-bg{stroke:rgba(111,177,255,.15)}
+.glyph .ring{stroke:url(#ringGrad);stroke-linecap:round;transition:stroke-dashoffset .5s cubic-bezier(.2,.7,.2,1)}
+.glyph .char{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;
+  font-size:30px;font-weight:800;color:var(--blue-hi);text-shadow:0 0 18px rgba(111,177,255,.55)}
+h1{margin:0;font-size:21px;letter-spacing:.2px}
+.sub{margin:3px 0 0;color:var(--hint);font-size:13px}
+.badge{margin-left:auto;font:600 11px var(--mono);color:var(--blue-hi);border:1px solid var(--line);
+  padding:4px 9px;border-radius:999px;background:rgba(82,136,193,.1);white-space:nowrap}
+/* ---- steps ---- */
+.steps{display:flex;flex-direction:column;gap:8px;margin:0 0 16px}
+.step{display:flex;align-items:center;gap:12px;padding:11px 12px;border-radius:14px;
+  background:var(--surface2);border:1px solid transparent;transition:border-color .3s,background .3s;
+  animation:rise .5s cubic-bezier(.2,.7,.2,1) both}
+.step:nth-child(1){animation-delay:.08s}.step:nth-child(2){animation-delay:.16s}
+.step:nth-child(3){animation-delay:.24s}.step:nth-child(4){animation-delay:.32s}
+.step.active{border-color:var(--line);background:#263344}
+.step.ok{border-color:rgba(46,204,113,.35)}
+.step.warn{border-color:rgba(245,166,35,.4)}
+.step.error{border-color:rgba(205,46,58,.5)}
+.ic{width:26px;height:26px;flex:0 0 26px;border-radius:50%;display:flex;align-items:center;justify-content:center;
+  font-size:13px;background:rgba(111,177,255,.12);color:var(--hint)}
+.step.active .ic{background:rgba(111,177,255,.18)}
+.step.active .ic::after{content:'';width:12px;height:12px;border-radius:50%;
+  border:2px solid var(--blue-hi);border-top-color:transparent;animation:spin .8s linear infinite}
+@keyframes spin{to{transform:rotate(360deg)}}
+.step.ok .ic{background:rgba(46,204,113,.16);color:var(--green)}
+.step.skip .ic{background:rgba(157,177,199,.12);color:var(--hint)}
+.step.warn .ic{background:rgba(245,166,35,.16);color:var(--amber)}
+.step.error .ic{background:rgba(205,46,58,.18);color:var(--red-hi)}
+.step .lbl{font-size:14px;font-weight:600}
+.step .det{margin-left:auto;font:500 12px var(--mono);color:var(--hint);text-align:right}
+.step.ok .det{color:var(--green)} .step.warn .det{color:var(--amber)} .step.error .det{color:var(--red-hi)}
+/* ---- options ---- */
+.opts{display:flex;flex-direction:column;gap:10px;margin:0 0 16px;padding:12px;border-radius:14px;
+  background:rgba(16,24,32,.5);border:1px solid var(--line)}
+.opt{display:flex;align-items:center;gap:10px;font-size:13px;color:var(--hint);cursor:pointer;user-select:none}
+.opt input{position:absolute;opacity:0;pointer-events:none}
+.sw{width:38px;height:22px;flex:0 0 38px;border-radius:999px;background:#33404f;position:relative;transition:background .25s}
+.sw::after{content:'';position:absolute;top:3px;left:3px;width:16px;height:16px;border-radius:50%;
+  background:#8fa3b8;transition:transform .25s cubic-bezier(.2,.7,.2,1),background .25s}
+.opt input:checked + .sw{background:linear-gradient(90deg,var(--taegeuk-blue),var(--blue))}
+.opt input:checked + .sw::after{transform:translateX(16px);background:#fff}
+.opt input:focus-visible + .sw{outline:2px solid var(--blue-hi);outline-offset:2px}
+.opt b{color:var(--text);font-weight:600}
+/* ---- log ---- */
+#log{margin:0 0 16px;max-height:132px;overflow:auto;padding:10px 12px;border-radius:12px;
+  background:#0c131b;border:1px solid var(--line);font:500 12px/1.7 var(--mono);color:var(--hint);white-space:pre-wrap}
+#log::-webkit-scrollbar{width:8px}
+#log::-webkit-scrollbar-track{background:#0c131b;border-radius:8px}
+#log::-webkit-scrollbar-thumb{background:linear-gradient(var(--blue),var(--taegeuk-blue));border-radius:8px}
+#log::-webkit-scrollbar-thumb:hover{background:var(--blue-hi)}
+#log .t-ok{color:var(--green)} #log .t-warn{color:var(--amber)} #log .t-err{color:var(--red-hi)} #log .t-info{color:var(--blue-hi)}
+/* ---- actions ---- */
+.actions{display:flex;gap:10px;flex-wrap:wrap}
+button{font:600 15px/1 -apple-system,'Segoe UI',Roboto,sans-serif;border:none;border-radius:14px;
+  padding:15px 20px;cursor:pointer;color:#fff;position:relative;overflow:hidden;
+  transition:transform .15s,box-shadow .25s,filter .2s}
+button:active{transform:scale(.97)}
+button:focus-visible{outline:2px solid var(--blue-hi);outline-offset:2px}
+#open{flex:1 1 200px;background:linear-gradient(120deg,var(--taegeuk-blue),var(--blue) 60%,var(--blue-hi));
+  box-shadow:0 8px 24px rgba(0,71,160,.4)}
+#open:hover:not(:disabled){filter:brightness(1.12);box-shadow:0 10px 30px rgba(82,136,193,.5)}
+#open:disabled{opacity:.45;cursor:not-allowed;box-shadow:none}
+#open .cd{display:block;font:600 11px var(--mono);opacity:.85;margin-top:4px;min-height:12px}
+#open .cdbar{position:absolute;left:0;bottom:0;height:3px;width:0%;background:rgba(255,255,255,.85)}
+.ghost{background:var(--surface2);border:1px solid var(--line);color:var(--blue-hi)}
+.ghost:hover{background:#2b3949}
+#cancel{background:rgba(245,166,35,.15);border:1px solid rgba(245,166,35,.4);color:var(--amber)}
+#retry{background:rgba(205,46,58,.15);border:1px solid rgba(205,46,58,.45);color:var(--red-hi)}
+footer{margin-top:16px;color:var(--hint);font-size:12px;line-height:1.6}
+footer code{font:500 11px var(--mono);color:var(--blue-hi);background:rgba(82,136,193,.12);padding:2px 6px;border-radius:6px}
+#status{margin:0 0 14px;font-size:14px;color:var(--hint);min-height:20px}
+#status.ok{color:var(--green)} #status.warn{color:var(--amber)} #status.err{color:var(--red-hi)}
+@media (max-width:480px){.card{padding:20px 16px}.badge{display:none}.step .det{font-size:11px}}
+@media (prefers-reduced-motion:reduce){
+  .bg .aurora,.bg .letters span,.step,.card{animation:none!important}
+  .bg .letters{transition:none}
+  *{transition-duration:.01ms!important}
+}
+</style>
+</head>
+<body>
+<div id="topbar"></div>
+<div class="bg" aria-hidden="true">
+  <div class="aurora"></div>
+  <div class="letters" id="letters"></div>
+  <div class="grain"></div>
+</div>
+
+<div class="wrap">
+  <main class="card">
+    <header>
+      <div class="glyph">
+        <svg viewBox="0 0 72 72">
+          <defs><linearGradient id="ringGrad" x1="0" y1="0" x2="1" y2="1">
+            <stop offset="0" stop-color="#6fb1ff"/><stop offset="1" stop-color="#ff6b5e"/>
+          </linearGradient></defs>
+          <circle class="ring-bg" cx="36" cy="36" r="33" fill="none" stroke-width="4"/>
+          <circle class="ring" id="ring" cx="36" cy="36" r="33" fill="none" stroke-width="4"
+                  stroke-dasharray="207.3" stroke-dashoffset="207.3"/>
+        </svg>
+        <div class="char">ㅅ</div>
+      </div>
+      <div>
+        <h1>Сброс кэша Sunday</h1>
+        <p class="sub">Service Worker · Cache Storage · локальные данные</p>
+      </div>
+      <span class="badge">reset · v2</span>
+    </header>
+
+    <p id="status" aria-live="polite">Готовлюсь к очистке…</p>
+
+    <div class="steps">
+      <div class="step" id="st-sw"><span class="ic"></span><span class="lbl">Service Worker</span><span class="det">ожидание</span></div>
+      <div class="step" id="st-cache"><span class="ic"></span><span class="lbl">Кэши Cache Storage</span><span class="det">ожидание</span></div>
+      <div class="step" id="st-local"><span class="ic"></span><span class="lbl">Локальные данные</span><span class="det">выключено</span></div>
+      <div class="step" id="st-done"><span class="ic"></span><span class="lbl">Готово к запуску</span><span class="det">ожидание</span></div>
+    </div>
+
+    <div class="opts">
+      <label class="opt"><input type="checkbox" id="opt-local"><span class="sw"></span>
+        <span>Также очистить <b>localStorage</b> (кэш словаря, тема, челлендж). Слова в Supabase не трогаются.</span></label>
+      <label class="opt"><input type="checkbox" id="opt-auto" checked><span class="sw"></span>
+        <span><b>Автооткрытие</b> приложения через 6 секунд после очистки</span></label>
+    </div>
+
+    <pre id="log" aria-live="polite"></pre>
+
+    <div class="actions">
+      <button id="open" disabled>Открыть приложение<span class="cd"></span><span class="cdbar"></span></button>
+      <button id="copy" class="ghost">Скопировать отчёт</button>
+      <button id="cancel" hidden>Отмена</button>
+      <button id="retry" hidden>Повторить</button>
+    </div>
+
+    <footer>
+      Страница снимает регистрацию Service Worker и удаляет все кэши этого origin, затем открывает
+      <code>index.html?fresh=…</code> без кэша. Данные аккаунта хранятся в Supabase и не удаляются.
+    </footer>
+  </main>
+</div>
+
+<script>
+(function () {
+  'use strict';
+  var $ = function (id) { return document.getElementById(id); };
+  var ring = $('ring'), topbar = $('topbar'), statusEl = $('status'), logEl = $('log');
+  var openBtn = $('open'), copyBtn = $('copy'), cancelBtn = $('cancel'), retryBtn = $('retry');
+  var optLocal = $('opt-local'), optAuto = $('opt-auto');
+  var CIRC = 207.3, TOTAL = 4, finished = 0, report = [], cdTimer = null, cdLeft = 0, running = false;
+
+  /* drifting hangul background */
+  var chars = ['ㄱ','ㄴ','ㄷ','ㄹ','ㅁ','ㅂ','ㅅ','ㅇ','ㅈ','ㅊ','ㅋ','ㅌ','ㅍ','ㅎ','ㅏ','ㅓ','ㅗ','ㅜ','ㅡ','ㅣ','가','나','다','사','아','자','하'];
+  var layer = $('letters'), html = '';
+  for (var i = 0; i < 22; i++) {
+    var c = chars[i % chars.length];
+    var size = 22 + Math.round(Math.random() * 64);
+    var x = Math.round(Math.random() * 96), y = Math.round(Math.random() * 96);
+    var dur = (14 + Math.random() * 18).toFixed(1), delay = (-Math.random() * 20).toFixed(1);
+    var col = i % 5 === 0 ? 'rgba(205,46,58,.10)' : (i % 3 === 0 ? 'rgba(0,71,160,.16)' : 'rgba(111,177,255,.09)');
+    html += '<span style="left:' + x + '%;top:' + y + '%;font-size:' + size + 'px;color:' + col +
+            ';animation-duration:' + dur + 's;animation-delay:' + delay + 's">' + c + '</span>';
+  }
+  layer.innerHTML = html;
+  var reduce = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  if (!reduce) {
+    window.addEventListener('pointermove', function (e) {
+      var dx = (e.clientX / window.innerWidth - .5) * 18, dy = (e.clientY / window.innerHeight - .5) * 14;
+      layer.style.transform = 'translate3d(' + dx.toFixed(1) + 'px,' + dy.toFixed(1) + 'px,0)';
+    }, { passive: true });
+  }
+
+  function log(msg, kind) {
+    var t = new Date().toLocaleTimeString('ru-RU', { hour12: false });
+    var line = document.createElement('span');
+    line.className = 't-' + (kind || 'info');
+    line.textContent = '[' + t + '] ' + msg + '\n';
+    logEl.appendChild(line);
+    logEl.scrollTop = logEl.scrollHeight;
+    report.push('[' + t + '] ' + msg);
+  }
+  function setStep(key, state, det) {
+    var el = $('st-' + key);
+    el.className = 'step ' + state;
+    el.querySelector('.det').textContent = det;
+    var ic = el.querySelector('.ic');
+    ic.textContent = state === 'ok' ? '✓' : state === 'skip' ? '–' : state === 'warn' ? '!' : state === 'error' ? '✕' : '';
+    if (state !== 'pending' && state !== 'active') {
+      finished++;
+      var f = Math.min(finished / TOTAL, 1);
+      ring.style.strokeDashoffset = (CIRC * (1 - f)).toFixed(1);
+      topbar.style.width = (f * 100).toFixed(1) + '%';
     }
-    var btn = document.getElementById('go');
-    btn.style.display = 'block';
-    btn.onclick = function () { location.replace('./index.html?fresh=' + Date.now()); };
+  }
+  function resetSteps() {
+    finished = 0;
+    ring.style.strokeDashoffset = CIRC; topbar.style.width = '0%';
+    ['sw', 'cache', 'local', 'done'].forEach(function (k) {
+      var el = $('st-' + k); el.className = 'step';
+      el.querySelector('.ic').textContent = '';
+      el.querySelector('.det').textContent = k === 'local' && !optLocal.checked ? 'выключено' : 'ожидание';
+    });
+  }
+
+  var LOCAL_PREFIXES = ['vocab_', 'stats_'];
+  var LOCAL_KEYS = ['challenge_progress', 'theme', 'last_user_id', 'ios_hint_dismissed'];
+  function clearLocal() {
+    var removed = 0, keys = [];
+    try {
+      for (var i = 0; i < localStorage.length; i++) keys.push(localStorage.key(i));
+      keys.forEach(function (k) {
+        var hit = LOCAL_KEYS.indexOf(k) !== -1 || LOCAL_PREFIXES.some(function (p) { return k.indexOf(p) === 0; });
+        if (hit) { localStorage.removeItem(k); removed++; }
+      });
+      sessionStorage.clear();
+    } catch (e) { return { removed: removed, error: e.message }; }
+    return { removed: removed, error: null };
+  }
+
+  function stopCountdown() {
+    if (cdTimer) { clearInterval(cdTimer); cdTimer = null; }
+    cancelBtn.hidden = true;
+    openBtn.querySelector('.cd').textContent = '';
+    openBtn.querySelector('.cdbar').style.width = '0%';
+  }
+  function openApp() {
+    stopCountdown();
+    location.replace('./index.html?fresh=' + Date.now());
+  }
+  function startCountdown() {
+    if (!optAuto.checked) return;
+    cdLeft = 6;
+    cancelBtn.hidden = false;
+    var tick = function () {
+      openBtn.querySelector('.cd').textContent = 'открою через ' + cdLeft + ' с · Esc — отмена';
+      openBtn.querySelector('.cdbar').style.width = (((6 - cdLeft) / 6) * 100).toFixed(0) + '%';
+    };
+    tick();
+    cdTimer = setInterval(function () {
+      cdLeft--;
+      if (cdLeft <= 0) { openApp(); return; }
+      tick();
+    }, 1000);
+  }
+  document.addEventListener('keydown', function (e) { if (e.key === 'Escape') stopCountdown(); });
+  cancelBtn.addEventListener('click', stopCountdown);
+  optAuto.addEventListener('change', function () { if (!optAuto.checked) stopCountdown(); });
+  openBtn.addEventListener('click', openApp);
+  retryBtn.addEventListener('click', function () { stopCountdown(); run(); });
+
+  copyBtn.addEventListener('click', function () {
+    var text = report.join('\n');
+    var done = function () {
+      copyBtn.textContent = 'Скопировано ✓';
+      setTimeout(function () { copyBtn.textContent = 'Скопировать отчёт'; }, 1600);
+    };
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(text).then(done, function () { fallback(); });
+    } else fallback();
+    function fallback() {
+      var ta = document.createElement('textarea');
+      ta.value = text; ta.style.position = 'fixed'; ta.style.opacity = '0';
+      document.body.appendChild(ta); ta.select();
+      try { document.execCommand('copy'); done(); } catch (e) {}
+      document.body.removeChild(ta);
+    }
+  });
+
+  async function run() {
+    if (running) return;
+    running = true;
+    report = [];
+    logEl.textContent = '';
+    resetSteps();
+    openBtn.disabled = true; retryBtn.hidden = true;
+    statusEl.className = ''; statusEl.textContent = 'Выполняю очистку…';
+    log('Старт сброса. UA: ' + navigator.userAgent);
+    var errors = 0;
+
+    /* 1 — Service Worker */
+    setStep('sw', 'active', 'поиск регистраций');
+    try {
+      if (!('serviceWorker' in navigator)) {
+        setStep('sw', 'skip', 'не поддерживается'); log('Service Worker не поддерживается браузером', 'warn');
+      } else {
+        var regs = await navigator.serviceWorker.getRegistrations();
+        var n = 0;
+        for (var i = 0; i < regs.length; i++) {
+          try { await regs[i].unregister(); n++; log('SW снят: ' + (regs[i].scope || 'scope?'), 'ok'); }
+          catch (e) { errors++; log('SW unregister ошибка: ' + e.message, 'err'); }
+        }
+        setStep('sw', errors ? 'warn' : 'ok', n + ' снято');
+        if (!regs.length) log('Активных Service Worker не найдено', 'info');
+      }
+    } catch (e) { errors++; setStep('sw', 'error', e.message); log('SW ошибка: ' + e.message, 'err'); }
+
+    /* 2 — Cache Storage */
+    setStep('cache', 'active', 'чтение ключей');
+    try {
+      if (!('caches' in window)) {
+        setStep('cache', 'skip', 'не поддерживается'); log('Cache Storage не поддерживается', 'warn');
+      } else {
+        var keys = await caches.keys();
+        var m = 0;
+        for (var j = 0; j < keys.length; j++) {
+          try { await caches.delete(keys[j]); m++; log('Кэш удалён: ' + keys[j], 'ok'); }
+          catch (e2) { errors++; log('Кэш ' + keys[j] + ' ошибка: ' + e2.message, 'err'); }
+        }
+        setStep('cache', errors ? 'warn' : 'ok', m + ' удалено');
+        if (!keys.length) log('Кэши отсутствуют', 'info');
+      }
+    } catch (e3) { errors++; setStep('cache', 'error', e3.message); log('Cache ошибка: ' + e3.message, 'err'); }
+
+    /* 3 — localStorage (опционально) */
+    if (optLocal.checked) {
+      setStep('local', 'active', 'очистка ключей');
+      var r = clearLocal();
+      if (r.error) { errors++; setStep('local', 'warn', r.error); log('localStorage: ' + r.error, 'warn'); }
+      else { setStep('local', 'ok', r.removed + ' ключей'); log('localStorage очищен: ' + r.removed + ' ключей + sessionStorage', 'ok'); }
+    } else {
+      setStep('local', 'skip', 'выключено'); log('localStorage сохранён (опция выключена)', 'info');
+    }
+
+    /* 4 — done */
+    setStep('done', errors ? 'warn' : 'ok', errors ? errors + ' ошибок' : 'чисто');
+    statusEl.className = errors ? 'warn' : 'ok';
+    statusEl.textContent = errors
+      ? 'Готово с предупреждениями (' + errors + '). Приложение можно открыть.'
+      : 'Готово: оболочка и кэши очищены. Приложение запустится с чистой версией.';
+    log(errors ? 'Сброс завершён с ' + errors + ' ошибками' : 'Сброс завершён успешно', errors ? 'warn' : 'ok');
+    report.push('Итог: SW/кэши очищены, ошибок=' + errors + ', local=' + (optLocal.checked ? 'да' : 'нет'));
+    openBtn.disabled = false;
+    retryBtn.hidden = false;
+    running = false;
+    startCountdown();
+  }
+
+  run();
 })();
-</script></body></html>
+</script>
+</body>
+</html>
