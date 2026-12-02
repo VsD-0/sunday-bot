@@ -144,6 +144,30 @@
         }
         .loading, .empty { text-align: center; color: var(--tg-theme-hint-color); margin-top: 40px; }
         .error { color: #e74c3c; text-align: center; margin-top: 40px; }
+        .vocab-tools { display: flex; gap: 8px; flex-wrap: wrap; margin: 0 0 12px; }
+        .tool-btn {
+            flex: 1 1 auto; padding: 10px 12px;
+            border: 1px solid var(--tg-theme-hint-color); border-radius: 10px;
+            background: var(--tg-theme-secondary-bg-color); color: var(--tg-theme-text-color);
+            font-size: 13px; font-weight: 600; cursor: pointer; transition: all .2s;
+        }
+        .tool-btn:active { transform: scale(.97); }
+        .tool-btn:disabled { opacity: .5; cursor: default; }
+        .import-modal {
+            position: fixed; inset: 0; z-index: 120; display: none;
+            align-items: center; justify-content: center;
+            background: rgba(0,0,0,.55); padding: 20px;
+        }
+        .import-modal.show { display: flex; }
+        .import-card {
+            width: 100%; max-width: 340px;
+            background: var(--tg-theme-bg-color);
+            border: 1px solid var(--tg-theme-button-color);
+            border-radius: 16px; padding: 18px;
+        }
+        .import-card h3 { margin: 0 0 8px; }
+        .import-card p { font-size: 13px; color: var(--tg-theme-hint-color); margin: 0 0 14px; }
+        .import-actions { display: flex; flex-direction: column; gap: 8px; }
 
         /* ============================================ */
         /* 6. СЕКЦИЯ 2: ХАНГЫЛЬ (сетка букв) */
@@ -698,9 +722,16 @@
     <!-- ============================================ -->
     <div id="vocab" class="section active">
         <h2>Мои слова</h2>
-        <input type="text" id="search" placeholder="Поиск: слово, перевод, транслит, буквы (ㄸ, ㅏ)..."
+        <input type="text" id="search" placeholder="Поиск: слово, перевод, транслит, буквы (ㄸ, )..."
                oninput="filterVocab()"
                style="width:100%; padding:10px; border-radius:8px; border:1px solid var(--tg-theme-hint-color); margin-bottom:12px;">
+        <div class="vocab-tools">
+            <button class="tool-btn" onclick="exportVocab('csv')">⬇ CSV</button>
+            <button class="tool-btn" onclick="exportVocab('json')">⬇ JSON</button>
+            <button class="tool-btn" onclick="document.getElementById('import-file').click()">⬆ Импорт</button>
+            <input type="file" id="import-file" accept=".csv,.json,application/json,text/csv"
+                   style="display:none" onchange="importVocabFile(this)">
+        </div>
         <div id="vocab-content" class="loading">Загрузка данных...</div>
     </div>
     <!-- /vocab -->
@@ -873,6 +904,17 @@
         <div id="stats-content" class="loading">Загрузка...</div>
     </div>
     <!-- /stats -->
+    <div id="import-modal" class="import-modal">
+        <div class="import-card">
+            <h3>Импорт словаря</h3>
+            <p>Найдено слов: <b id="import-count">0</b>. «Объединить» добавит новые и обновит существующие; «Заменить всё» удалит текущий словарь и запишет содержимое файла.</p>
+            <div class="import-actions">
+                <button class="quiz-start-btn" style="margin-top:0" onclick="confirmImport('merge')">Объединить</button>
+                <button class="card-btn wrong" onclick="confirmImport('replace')">Заменить всё</button>
+                <button class="card-btn" style="background:var(--tg-theme-secondary-bg-color);color:var(--tg-theme-text-color)" onclick="closeImportModal()">Отмена</button>
+            </div>
+        </div>
+    </div>
     <script>
         const tg = window.Telegram?.WebApp || null;
         // В Telegram WebView Service Worker не регистрируем: он кэшировал старую оболочку
@@ -1485,6 +1527,132 @@
             });
             renderVocabTable(filtered);
         }
+
+        // ===== ЭКСПОРТ / ИМПОРТ СЛОВАРЯ =====
+        let importPending = null;
+
+        async function exportVocab(format) {
+            const btns = document.querySelectorAll('.vocab-tools .tool-btn');
+            btns.forEach(b => b.disabled = true);
+            showToast('Готовлю файл…');
+            try {
+                const url = `${API_URL}/api/export?user_id=${userId}&format=${format}`;
+                let res;
+                for (let i = 0; i < 3; i++) {
+                    res = await fetch(url);
+                    if (res.ok) break;
+                    if (i < 2) { showToast('Сервер просыпается…'); await new Promise(r => setTimeout(r, 3000)); }
+                }
+                if (!res.ok) throw new Error('HTTP ' + res.status);
+                const blob = await res.blob();
+                const objUrl = URL.createObjectURL(blob);
+                const a = document.createElement('a');
+                const stamp = new Date().toISOString().slice(0, 10);
+                a.href = objUrl;
+                a.download = `sunday_vocab_${userId}_${stamp}.${format}`;
+                document.body.appendChild(a);
+                a.click();
+                a.remove();
+                setTimeout(() => URL.revokeObjectURL(objUrl), 4000);
+                haptic('success');
+                showToast('Файл сохранён ✓');
+            } catch (e) {
+                haptic('error');
+                showToast('Экспорт не удался: ' + e.message);
+            } finally {
+                btns.forEach(b => b.disabled = false);
+            }
+        }
+
+        function parseCSV(text) {
+            const rows = [];
+            let row = [], cell = '', inQ = false;
+            for (let i = 0; i < text.length; i++) {
+                const c = text[i];
+                if (inQ) {
+                    if (c === '"') {
+                        if (text[i + 1] === '"') { cell += '"'; i++; }
+                        else inQ = false;
+                    } else cell += c;
+                } else if (c === '"') inQ = true;
+                else if (c === ',') { row.push(cell); cell = ''; }
+                else if (c === '\n' || c === '\r') {
+                    if (c === '\r' && text[i + 1] === '\n') i++;
+                    row.push(cell); cell = '';
+                    if (row.some(v => v.trim() !== '')) rows.push(row);
+                    row = [];
+                } else cell += c;
+            }
+            row.push(cell);
+            if (row.some(v => v.trim() !== '')) rows.push(row);
+            if (!rows.length) return [];
+            const header = rows[0].map(h => h.trim().toLowerCase());
+            const idx = n => header.indexOf(n);
+            const wi = idx('word'), ti = idx('translation');
+            if (wi === -1 || ti === -1) throw new Error('В CSV нужны колонки word и translation');
+            return rows.slice(1).map(r => ({
+                word: (r[wi] || '').trim(),
+                translation: (r[ti] || '').trim(),
+                interval: idx('interval') !== -1 ? r[idx('interval')] : undefined,
+                next_review: idx('next_review') !== -1 ? r[idx('next_review')] : undefined
+            }));
+        }
+
+        async function importVocabFile(input) {
+            const file = input.files && input.files[0];
+            input.value = '';
+            if (!file) return;
+            if (!navigator.onLine) { showToast('Импорт требует сеть'); haptic('warning'); return; }
+            try {
+                const text = await file.text();
+                let words;
+                const t = text.trim();
+                if (/\.json$/i.test(file.name) || t.startsWith('[') || t.startsWith('{')) {
+                    const data = JSON.parse(text);
+                    words = Array.isArray(data) ? data : (data.words || []);
+                } else {
+                    words = parseCSV(text);
+                }
+                words = words.filter(w => w && String(w.word || '').trim() && String(w.translation || '').trim());
+                if (!words.length) throw new Error('в файле нет пригодных слов');
+                if (words.length > 2000) throw new Error('слишком много слов (максимум 2000)');
+                importPending = words;
+                document.getElementById('import-count').textContent = words.length;
+                document.getElementById('import-modal').classList.add('show');
+            } catch (e) {
+                haptic('error');
+                showToast('Не разобрал файл: ' + e.message);
+            }
+        }
+
+        function closeImportModal() {
+            importPending = null;
+            document.getElementById('import-modal').classList.remove('show');
+        }
+
+        async function confirmImport(mode) {
+            if (!importPending) return;
+            const words = importPending;
+            closeImportModal();
+            showToast('Импортирую…');
+            try {
+                const res = await fetch(`${API_URL}/api/import`, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ user_id: userId, words, mode })
+                });
+                if (!res.ok) throw new Error('HTTP ' + res.status);
+                const r = await res.json();
+                haptic('success');
+                showToast(`Импортировано ${r.imported}, пропущено ${r.skipped}`);
+                await loadVocabulary();
+                await loadStats();
+            } catch (e) {
+                haptic('error');
+                showToast('Импорт не удался: ' + e.message);
+            }
+        }
+
 
         // ===== КАРТОЧКИ =====
         let currentCards = [];

@@ -11,6 +11,9 @@
 """
 
 import asyncio
+import csv
+import io
+import json
 import logging
 import os
 import re
@@ -354,6 +357,118 @@ async def complete_challenge(data: dict):
             user_id, day, CHALLENGE_GOAL
         )
         return challenge_payload(row["completed"], day)
+
+# --- Экспорт / импорт словаря ---
+EXPORT_COLUMNS = ["word", "translation", "interval", "next_review", "created_at"]
+IMPORT_MAX_WORDS = 2000
+
+
+def _parse_import_word(item: dict) -> dict | None:
+    """Нормализует одну запись импорта; None = брак (пустое слово/перевод)."""
+    word = str(item.get("word") or "").strip()
+    translation = str(item.get("translation") or "").strip()
+    if not word or not translation:
+        return None
+    try:
+        interval = max(1, min(30, int(item.get("interval") or 1)))
+    except (TypeError, ValueError):
+        interval = 1
+    next_review = datetime.now() + timedelta(days=interval)
+    raw_nr = item.get("next_review")
+    if raw_nr:
+        try:
+            next_review = datetime.fromisoformat(str(raw_nr).replace("Z", "+00:00")).replace(tzinfo=None)
+        except ValueError:
+            pass
+    return {
+        "word": word[:200],
+        "translation": translation[:200],
+        "interval": interval,
+        "next_review": next_review,
+    }
+
+
+@api.get("/api/export")
+async def export_vocabulary(user_id: int = Query(...), format: str = Query("json")):
+    """Полная выгрузка словаря пользователя файлом (CSV или JSON)."""
+    if format not in ("csv", "json"):
+        raise HTTPException(status_code=400, detail="format must be csv or json")
+    async with db_pool.acquire() as conn:
+        rows = await conn.fetch(
+            "SELECT word, translation, interval, next_review, created_at "
+            "FROM vocabulary WHERE user_id = $1 ORDER BY id",
+            user_id
+        )
+    stamp = date.today().isoformat()
+    if format == "csv":
+        buf = io.StringIO()
+        writer = csv.writer(buf)
+        writer.writerow(EXPORT_COLUMNS)
+        for r in rows:
+            writer.writerow([
+                r["word"], r["translation"], r["interval"],
+                r["next_review"].isoformat() if r["next_review"] else "",
+                r["created_at"].isoformat() if r["created_at"] else "",
+            ])
+        content, media, ext = buf.getvalue(), "text/csv; charset=utf-8", "csv"
+    else:
+        content = json.dumps([
+            {
+                "word": r["word"],
+                "translation": r["translation"],
+                "interval": r["interval"],
+                "next_review": r["next_review"].isoformat() if r["next_review"] else None,
+                "created_at": r["created_at"].isoformat() if r["created_at"] else None,
+            }
+            for r in rows
+        ], ensure_ascii=False, indent=2)
+        media, ext = "application/json; charset=utf-8", "json"
+    return Response(
+        content=content,
+        media_type=media,
+        headers={"Content-Disposition": f'attachment; filename="sunday_vocab_{user_id}_{stamp}.{ext}"'},
+    )
+
+
+@api.post("/api/import")
+async def import_vocabulary(data: dict):
+    """Пакетный импорт: merge = upsert по слову, replace = полная замена словаря пользователя."""
+    user_id = data.get("user_id")
+    words = data.get("words")
+    mode = data.get("mode", "merge")
+    if not user_id or not isinstance(words, list):
+        raise HTTPException(status_code=400, detail="Missing user_id or words")
+    if mode not in ("merge", "replace"):
+        raise HTTPException(status_code=400, detail="mode must be merge or replace")
+    if len(words) > IMPORT_MAX_WORDS:
+        raise HTTPException(status_code=400, detail=f"Too many words (max {IMPORT_MAX_WORDS})")
+
+    parsed, seen, skipped = [], set(), 0
+    for item in words:
+        if not isinstance(item, dict):
+            skipped += 1
+            continue
+        p = _parse_import_word(item)
+        if not p or p["word"] in seen:
+            skipped += 1
+            continue
+        seen.add(p["word"])
+        parsed.append(p)
+
+    async with db_pool.acquire() as conn:
+        async with conn.transaction():
+            if mode == "replace":
+                await conn.execute("DELETE FROM vocabulary WHERE user_id = $1", user_id)
+            await conn.executemany(
+                """INSERT INTO vocabulary (user_id, word, translation, interval, next_review)
+                   VALUES ($1, $2, $3, $4, $5)
+                   ON CONFLICT (user_id, word)
+                   DO UPDATE SET translation = EXCLUDED.translation,
+                                 interval = EXCLUDED.interval,
+                                 next_review = EXCLUDED.next_review""",
+                [(user_id, p["word"], p["translation"], p["interval"], p["next_review"]) for p in parsed]
+            )
+    return {"imported": len(parsed), "skipped": skipped, "mode": mode}
 
 # ============================================
 # 3. GROQ API (LLM)
