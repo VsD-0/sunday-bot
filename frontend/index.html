@@ -199,7 +199,6 @@
             cursor: pointer;
             user-select: none;
             -webkit-user-select: none;
-            /* touch-action: none; ← включите, если добавите свайп карточек через attachSwipe */
         }
         .flashcard.flipped { transform: rotateY(180deg); }
         .flashcard-face {
@@ -563,7 +562,7 @@
         /* ============================================ */
         /* 14. ОБЩИЕ КОМПОНЕНТЫ (используются в нескольких секциях) */
         /* ============================================ */
-        /* Кнопка озвучки — ЕДИНСТВЕННАЯ версия (была дублирована!) */
+        /* Кнопка озвучки */
         .speak-btn {
             background: var(--tg-theme-button-color);
             color: var(--tg-theme-button-text-color);
@@ -870,12 +869,11 @@
     <!-- /stats -->
     <script>
         const tg = window.Telegram?.WebApp || null;
-        // Отключаем Service Worker в Telegram WebView — он ломает fetch
+        // В Telegram WebView Service Worker не регистрируем: он кэшировал старую оболочку
         const IN_TELEGRAM = !!tg && !!tg.platform && tg.platform !== 'unknown';
         if (IN_TELEGRAM && 'serviceWorker' in navigator) {
             navigator.serviceWorker.getRegistrations().then(regs => {
                 regs.forEach(reg => reg.unregister());
-                console.log('[SW] Unregistered in Telegram WebView');
             });
         }
         if (tg) {
@@ -936,17 +934,7 @@
         const userId = resolveUserId();
         store.set('last_user_id', userId);
         const API_URL = "https://sunday-bot-yg41.onrender.com";
-        const APP_VERSION = 'v8';
-        // ВРЕМЕННАЯ ДИАГНОСТИКА — удалить после починки
-        const diagInfo = [
-          'Telegram SDK: ' + (tg ? 'OK' : 'FAIL'),
-          'initDataUnsafe: ' + (tg?.initDataUnsafe ? 'OK' : 'EMPTY'),
-          'userId: ' + userId,
-          'API_URL: ' + API_URL,
-          'IN_TELEGRAM: ' + IN_TELEGRAM,
-          'navigator.onLine: ' + navigator.onLine
-        ].join('\n');
-        alert('DIAGNOSTICS:\n' + diagInfo);
+        const APP_VERSION = 'sunday-v8';
 
         // ===== ГЛОБАЛЬНЫЕ ПЕРЕМЕННЫЕ =====
         let allVocabWords = [];   // для тестов и челленджа
@@ -1212,7 +1200,6 @@
                 const text = item.tts || item.symbol;
                 try { await getAudioBlob(text); } catch (e) { /* skip */ }
             }
-            console.log('Аудио хангыля предзагружено:', Object.keys(audioCache).length);
         }
 
         // ===== УТИЛИТЫ =====
@@ -1457,6 +1444,22 @@
             });
             html += `</table>`;
             container.innerHTML = html;
+            container.querySelectorAll('.speak-btn').forEach(btn => {
+                btn.onclick = async () => {
+                    const text = btn.dataset.word;
+                    btn.disabled = true;
+                    try {
+                        if (!playFromCache(text)) {
+                            await getAudioBlob(text);
+                            playFromCache(text);
+                        }
+                    } catch (err) {
+                        console.error('TTS error:', err);
+                    } finally {
+                        btn.disabled = false;
+                    }
+                };
+            });
         }
 
         function filterVocab() {
@@ -1749,19 +1752,14 @@
 
         function loadChallenge() {
             const today = new Date().toDateString();
-            const saved = localStorage.getItem('challenge_progress');
-
-            if (saved) {
-                const data = JSON.parse(saved);
-                if (data.date === today) {
-                    challengePoints = data.points || 0;
-                    challengeTasksCompleted = data.completed || 0;
-                } else {
-                    challengePoints = 0;
-                    challengeTasksCompleted = 0;
-                }
+            const data = store.get('challenge_progress');
+            if (data && data.date === today) {
+                challengePoints = data.points || 0;
+                challengeTasksCompleted = data.completed || 0;
+            } else {
+                challengePoints = 0;
+                challengeTasksCompleted = 0;
             }
-
             renderChallenge();
         }
 
@@ -1825,11 +1823,11 @@
             challengePoints += 10;
 
             const today = new Date().toDateString();
-            localStorage.setItem('challenge_progress', JSON.stringify({
+            store.set('challenge_progress', {
                 date: today,
                 points: challengePoints,
                 completed: challengeTasksCompleted
-            }));
+            });
 
             const container = document.getElementById('challenge-content');
             container.innerHTML = `
@@ -1979,7 +1977,7 @@
             loadVocabulary();
             loadStats();
         });
-        window.addEventListener('offline', () => setNetState(false));
+        window.addEventListener('offline', () => setNetState('offline'));
 
         // ===== PULL-TO-REFRESH =====
         const ptrEl = document.getElementById('ptr');
@@ -2179,8 +2177,7 @@
         })();
 
         if (new URLSearchParams(location.search).get('reset') === '1') window.doReset();
-// ВРЕМЕННО ОТКЛЮЧЕНО ДЛЯ ДИАГНОСТИКИ
-/*
+
         // ===== SERVICE WORKER =====
         let swReady = null;
         // Отключаем SW в Telegram WebView — он ломает fetch и кэширует старую версию
@@ -2222,8 +2219,6 @@
         }
 
         if (!navigator.onLine) setNetState(false);
-
- */
 
         // ===== СТАРТ =====
         renderHangul();
