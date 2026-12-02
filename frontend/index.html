@@ -934,6 +934,7 @@
             return DEFAULT_USER_ID;  // <-- фолбэк на ВАШ id, а не на id бота
         }
         const userId = resolveUserId();
+        alert('userId=' + userId + ', tg=' + (tg?.initDataUnsafe?.user?.id || 'none'));
         store.set('last_user_id', userId);
         const API_URL = "https://sunday-bot-yg41.onrender.com";
         const APP_VERSION = 'v6';
