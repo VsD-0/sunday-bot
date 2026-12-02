@@ -934,6 +934,9 @@
             return DEFAULT_USER_ID;  // <-- фолбэк на ВАШ id, а не на id бота
         }
         const userId = resolveUserId();
+        store.set('last_user_id', userId);
+        const API_URL = "https://sunday-bot-yg41.onrender.com";
+        const APP_VERSION = 'v6';
         // ВРЕМЕННАЯ ДИАГНОСТИКА — удалить после починки
         const diagInfo = [
           'Telegram SDK: ' + (tg ? 'OK' : 'FAIL'),
@@ -944,9 +947,6 @@
           'navigator.onLine: ' + navigator.onLine
         ].join('\n');
         alert('DIAGNOSTICS:\n' + diagInfo);
-        store.set('last_user_id', userId);
-        const API_URL = "https://sunday-bot-yg41.onrender.com";
-        const APP_VERSION = 'v6';
 
         // ===== ГЛОБАЛЬНЫЕ ПЕРЕМЕННЫЕ =====
         let allVocabWords = [];   // для тестов и челленджа
