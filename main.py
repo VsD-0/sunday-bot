@@ -88,6 +88,29 @@ async def get_version():
 # Глобальный пул подключений к Supabase
 db_pool = None
 
+CHALLENGE_GOAL = 3
+CHALLENGE_POINTS_PER_TASK = 10
+
+
+def challenge_payload(completed, day: date) -> dict:
+    """Единый формат ответа челленджа для API и напоминаний."""
+    completed = max(0, min(int(completed or 0), CHALLENGE_GOAL))
+    return {
+        "day": day.isoformat(),
+        "completed": completed,
+        "points": completed * CHALLENGE_POINTS_PER_TASK,
+        "goal": CHALLENGE_GOAL,
+        "done": completed >= CHALLENGE_GOAL,
+    }
+
+
+async def user_local_day(conn, user_id: int) -> date:
+    """Локальная дата пользователя по его tz_offset — одна и та же для API и напоминаний."""
+    row = await conn.fetchrow(
+        "SELECT tz_offset FROM user_settings WHERE user_id = $1", user_id
+    )
+    offset = row["tz_offset"] if row else 3
+    return (datetime.now(UTC) + timedelta(hours=offset)).date()
 
 async def init_db():
     """Пул подключений к Supabase + миграция user_id в BIGINT + настройки.
@@ -133,10 +156,19 @@ async def init_db():
             )
         """)
         await conn.execute("""
-            INSERT INTO user_settings (user_id)
-            SELECT DISTINCT user_id FROM vocabulary
-            ON CONFLICT (user_id) DO NOTHING
-        """)
+                INSERT INTO user_settings (user_id)
+                SELECT DISTINCT user_id FROM vocabulary
+                ON CONFLICT (user_id) DO NOTHING
+            """)
+        await conn.execute("""
+                CREATE TABLE IF NOT EXISTS user_challenge (
+                    user_id BIGINT NOT NULL,
+                    day DATE NOT NULL,
+                    completed INTEGER NOT NULL DEFAULT 0,
+                    updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+                    PRIMARY KEY (user_id, day)
+                )
+            """)
     logging.info("Подключение к Supabase установлено.")
 
 # --- Health Check ---
@@ -282,6 +314,46 @@ async def get_stats(user_id: int = Query(...)):
 
         return {"total": total, "due_today": due, "streak": streak, "weekly": weekly}
 
+
+# --- Челлендж (серверный прогресс) ---
+@api.get("/api/challenge")
+async def get_challenge(user_id: int = Query(...)):
+    """Текущий прогресс челленджа за локальный день пользователя."""
+    async with db_pool.acquire() as conn:
+        await conn.execute(
+            "INSERT INTO user_settings (user_id) VALUES ($1) ON CONFLICT (user_id) DO NOTHING",
+            user_id
+        )
+        day = await user_local_day(conn, user_id)
+        row = await conn.fetchrow(
+            "SELECT completed FROM user_challenge WHERE user_id = $1 AND day = $2",
+            user_id, day
+        )
+        return challenge_payload(row["completed"] if row else 0, day)
+
+
+@api.post("/api/challenge/complete")
+async def complete_challenge(data: dict):
+    """+1 задание за сегодня; счётчик ограничен целью, повторные клики не ломают прогресс."""
+    user_id = data.get("user_id")
+    if not user_id:
+        raise HTTPException(status_code=400, detail="Missing user_id")
+    async with db_pool.acquire() as conn:
+        await conn.execute(
+            "INSERT INTO user_settings (user_id) VALUES ($1) ON CONFLICT (user_id) DO NOTHING",
+            user_id
+        )
+        day = await user_local_day(conn, user_id)
+        row = await conn.fetchrow(
+            """INSERT INTO user_challenge (user_id, day, completed)
+               VALUES ($1, $2, 1)
+               ON CONFLICT (user_id, day)
+               DO UPDATE SET completed = LEAST(user_challenge.completed + 1, $3),
+                             updated_at = now()
+               RETURNING completed""",
+            user_id, day, CHALLENGE_GOAL
+        )
+        return challenge_payload(row["completed"], day)
 
 # ============================================
 # 3. GROQ API (LLM)
@@ -795,16 +867,32 @@ async def send_daily_reminders():
                     "SELECT COUNT(*) FROM vocabulary WHERE user_id = $1 AND next_review <= now()",
                     user_id
                 ) or 0
+                ch = await conn.fetchrow(
+                    "SELECT completed FROM user_challenge WHERE user_id = $1 AND day = $2",
+                    user_id, local.date()
+                )
+            challenge_done = bool(ch and ch["completed"] >= CHALLENGE_GOAL)
 
-            if due:
+            if due and not challenge_done:
                 text = (
                     f"🔔 <b>Пора повторить корейский!</b>\n"
-                    f"Ждут {due} слов(а). Нажми «🔄 Повторить слова» или открой карточки в приложении."
+                    f"Ждут {due} слов(а) и ежедневный челлендж 🏆\n"
+                    f"Нажми «🔄 Повторить слова» или открой приложение."
                 )
-            else:
+            elif due and challenge_done:
+                text = (
+                    f"🔔 <b>Пора повторить корейский!</b>\n"
+                    f"Ждут {due} слов(а). Челлендж на сегодня уже пройден ✅"
+                )
+            elif not challenge_done:
                 text = (
                     "🌱 <b>Слов на повторение нет!</b>\n"
                     "Но ежедневный челлендж ещё ждёт — загляни в приложение 🏆"
+                )
+            else:
+                text = (
+                    "🎉 <b>На сегодня всё сделано!</b>\n"
+                    "Слова повторены, челлендж пройден. Отдыхай или добавь новые слова 📚"
                 )
 
             kb = None

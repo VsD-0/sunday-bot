@@ -945,9 +945,8 @@
         // ===== ГЛОБАЛЬНЫЕ ПЕРЕМЕННЫЕ =====
         let allVocabWords = [];   // для тестов и челленджа
         let allWords = [];        // для поиска и рендера таблицы
-        let challengePoints = 0;
-        let challengeTasksCompleted = 0;
         const DAILY_GOAL = 3;
+        let challengeState = { day: null, completed: 0, points: 0, goal: DAILY_GOAL, done: false };
 
         // ===== ДАННЫЕ ХАНГЫЛЯ =====
         const consonants = [
@@ -1735,7 +1734,7 @@
             `;
         }
 
-        // ===== ЧЕЛЛЕНДЖ =====
+        // ===== ЧЕЛЛЕНДЖ (серверный прогресс) =====
         const challengeTasks = [
             { type: 'translate', text: 'Переведите слово', getWord: () => {
                 if (allVocabWords.length === 0) return null;
@@ -1755,116 +1754,136 @@
         ];
 
         let currentChallengeTask = null;
+        let challengeBusy = false;
+        const challengeMirrorKey = () => 'challenge_' + userId;
 
-        function loadChallenge() {
-            const today = new Date().toDateString();
-            const data = store.get('challenge_progress');
-            if (data && data.date === today) {
-                challengePoints = data.points || 0;
-                challengeTasksCompleted = data.completed || 0;
-            } else {
-                challengePoints = 0;
-                challengeTasksCompleted = 0;
-            }
-            renderChallenge();
+        function applyChallengeState(s) {
+            challengeState = {
+                day: s.day || null,
+                completed: s.completed || 0,
+                points: s.points || 0,
+                goal: s.goal || DAILY_GOAL,
+                done: !!s.done
+            };
+            store.set(challengeMirrorKey(), challengeState);
         }
 
-        function renderChallenge() {
-            const container = document.getElementById('challenge-content');
-            const progress = (challengeTasksCompleted / DAILY_GOAL) * 100;
+        async function loadChallenge() {
+            localStorage.removeItem('challenge_progress'); // legacy-ключ больше не нужен
+            const mirror = store.get(challengeMirrorKey());
+            if (mirror) { challengeState = mirror; renderChallenge(); }
+            try {
+                const s = await fetchJSON(`${API_URL}/api/challenge?user_id=${userId}`);
+                applyChallengeState(s);
+                renderChallenge();
+            } catch (e) {
+                if (!mirror) {
+                    document.getElementById('challenge-content').innerHTML =
+                        `<p class="error">Челлендж недоступен.<br><small>${e.message}</small><br>
+                         <button class="quiz-start-btn" style="margin-top:14px" onclick="loadChallenge()">Повторить</button></p>`;
+                }
+            }
+        }
 
-            if (challengeTasksCompleted >= DAILY_GOAL) {
+        function renderChallenge(showSuccess = false) {
+            const container = document.getElementById('challenge-content');
+            const st = challengeState;
+            const progress = Math.min(100, (st.completed / st.goal) * 100);
+
+            if (showSuccess && currentChallengeTask) {
+                container.innerHTML = `
+                    <div class="challenge-widget">
+                        <div class="challenge-header">
+                            <div class="challenge-title">✅ Правильно!</div>
+                            <div class="challenge-points">⭐ ${st.points} очков</div>
+                        </div>
+                        <div class="challenge-progress"><div class="challenge-progress-bar" style="width:${progress}%"></div></div>
+                        <div style="font-size:13px;opacity:.9;margin-bottom:16px;">Выполнено: ${st.completed} / ${st.goal}</div>
+                        <div class="challenge-task">
+                            <div class="challenge-task-label">Ответ:</div>
+                            <div class="challenge-task-text">${currentChallengeTask.a}</div>
+                        </div>
+                        ${st.done ? `
+                            <div class="challenge-reward">
+                                <div class="points">🎉 Цель выполнена!</div>
+                                <div style="font-size:13px;margin-top:4px;">+${st.points} очков за сегодня</div>
+                            </div>` : `
+                            <button class="challenge-btn" onclick="renderChallenge()">Следующее задание →</button>`}
+                    </div>`;
+                return;
+            }
+
+            if (st.done) {
                 container.innerHTML = `
                     <div class="challenge-complete">
                         <div class="emoji">🎉</div>
                         <h3>Цель выполнена!</h3>
-                        <p>Вы выполнили все задания на сегодня</p>
+                        <p>Все задания на сегодня сделаны${st.day ? ' (' + st.day + ')' : ''}</p>
                         <div class="challenge-reward">
-                            <div class="points">+${challengePoints} очков</div>
-                            <div style="font-size:13px; margin-top:4px;">Продолжайте серию! 🔥</div>
+                            <div class="points">+${st.points} очков</div>
+                            <div style="font-size:13px;margin-top:4px;">Продолжайте серию! 🔥</div>
                         </div>
-                    </div>
-                `;
+                    </div>`;
                 return;
             }
 
             const taskType = challengeTasks[Math.floor(Math.random() * challengeTasks.length)];
             const word = taskType.getWord();
-
             if (!word) {
-                container.innerHTML = `<p class="error">Недостаточно данных для задания. Добавьте слова в словарь!</p>`;
+                container.innerHTML = '<p class="error">Недостаточно данных для задания. Добавьте слова в словарь!</p>';
                 return;
             }
-
             currentChallengeTask = { ...word, type: taskType.type };
+            const offline = !navigator.onLine;
 
             container.innerHTML = `
                 <div class="challenge-widget">
                     <div class="challenge-header">
                         <div class="challenge-title">🎯 Цель на сегодня</div>
-                        <div class="challenge-points">⭐ ${challengePoints} очков</div>
+                        <div class="challenge-points">⭐ ${st.points} очков</div>
                     </div>
-                    <div class="challenge-progress">
-                        <div class="challenge-progress-bar" style="width: ${progress}%"></div>
-                    </div>
-                    <div style="font-size:13px; opacity:0.9; margin-bottom:16px;">
-                        Выполнено: ${challengeTasksCompleted} / ${DAILY_GOAL}
-                    </div>
+                    <div class="challenge-progress"><div class="challenge-progress-bar" style="width:${progress}%"></div></div>
+                    <div style="font-size:13px;opacity:.9;margin-bottom:16px;">Выполнено: ${st.completed} / ${st.goal}</div>
                     <div class="challenge-task">
                         <div class="challenge-task-label">${taskType.text}</div>
                         <div class="challenge-task-text">${word.q}</div>
-                        <div class="challenge-task-hint">Нажмите кнопку ниже, чтобы увидеть ответ</div>
+                        <div class="challenge-task-hint">${offline ? 'Офлайн: для сохранения нужна сеть' : 'Нажмите кнопку ниже, чтобы увидеть ответ'}</div>
                     </div>
-                    <button class="challenge-btn" onclick="completeChallengeTask()">
+                    <button class="challenge-btn" onclick="completeChallengeTask()" ${offline ? 'disabled' : ''}>
                         ✅ Выполнить задание (+10 очков)
                     </button>
-                </div>
-            `;
+                </div>`;
         }
 
-        function completeChallengeTask() {
-            if (!currentChallengeTask) return;
-
-            challengeTasksCompleted++;
-            challengePoints += 10;
-
-            const today = new Date().toDateString();
-            store.set('challenge_progress', {
-                date: today,
-                points: challengePoints,
-                completed: challengeTasksCompleted
-            });
-
-            const container = document.getElementById('challenge-content');
-            container.innerHTML = `
-                <div class="challenge-widget">
-                    <div class="challenge-header">
-                        <div class="challenge-title">✅ Правильно!</div>
-                        <div class="challenge-points">⭐ ${challengePoints} очков</div>
-                    </div>
-                    <div class="challenge-progress">
-                        <div class="challenge-progress-bar" style="width: ${(challengeTasksCompleted / DAILY_GOAL) * 100}%"></div>
-                    </div>
-                    <div style="font-size:13px; opacity:0.9; margin-bottom:16px;">
-                        Выполнено: ${challengeTasksCompleted} / ${DAILY_GOAL}
-                    </div>
-                    <div class="challenge-task">
-                        <div class="challenge-task-label">Ответ:</div>
-                        <div class="challenge-task-text">${currentChallengeTask.a}</div>
-                    </div>
-                    ${challengeTasksCompleted >= DAILY_GOAL ? `
-                        <div class="challenge-reward">
-                            <div class="points">🎉 Цель выполнена!</div>
-                            <div style="font-size:13px; margin-top:4px;">+${challengePoints} очков за сегодня</div>
-                        </div>
-                    ` : `
-                        <button class="challenge-btn" onclick="renderChallenge()">
-                            Следующее задание →
-                        </button>
-                    `}
-                </div>
-            `;
+        async function completeChallengeTask() {
+            if (!currentChallengeTask || challengeBusy) return;
+            if (!navigator.onLine) {
+                showToast('Офлайн: прогресс сохранится, когда появится сеть');
+                haptic('warning');
+                return;
+            }
+            challengeBusy = true;
+            const btn = document.querySelector('.challenge-btn');
+            if (btn) { btn.disabled = true; btn.textContent = '⏳ Сохраняю…'; }
+            try {
+                const res = await fetch(`${API_URL}/api/challenge/complete`, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ user_id: userId })
+                });
+                if (!res.ok) throw new Error('HTTP ' + res.status);
+                applyChallengeState(await res.json());
+                haptic('success');
+                renderChallenge(true);
+            } catch (e) {
+                haptic('error');
+                showToast('Не удалось сохранить прогресс: ' + e.message);
+                if (btn) { btn.disabled = false; btn.textContent = '✅ Выполнить задание (+10 очков)'; }
+            } finally {
+                challengeBusy = false;
+            }
         }
+
 
         // ===== ПЕРЕКЛЮЧЕНИЕ ТАБОВ =====
         document.querySelectorAll('.tab').forEach(tab => {
@@ -1982,6 +2001,7 @@
             showToast('Соединение восстановлено');
             loadVocabulary();
             loadStats();
+            loadChallenge();
         });
         window.addEventListener('offline', () => setNetState('offline'));
 
