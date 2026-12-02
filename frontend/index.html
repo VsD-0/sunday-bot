@@ -934,7 +934,6 @@
             return DEFAULT_USER_ID;  // <-- фолбэк на ВАШ id, а не на id бота
         }
         const userId = resolveUserId();
-        alert('userId=' + userId + ', tg=' + (tg?.initDataUnsafe?.user?.id || 'none'));
         store.set('last_user_id', userId);
         const API_URL = "https://sunday-bot-yg41.onrender.com";
         const APP_VERSION = 'v6';
@@ -1401,9 +1400,6 @@
 
         // ===== СЛОВАРЬ =====
         async function loadVocabulary() {
-          console.log('[DEBUG] userId:', userId, 'API_URL:', API_URL);
-    console.log('[DEBUG] navigator.onLine:', navigator.onLine);
-           alert('userId=' + userId + ', onLine=' + navigator.onLine + ', inTG=' + IN_TELEGRAM_WEBVIEW);
           const cacheKey = 'vocab_' + userId;
             const cached = store.get(cacheKey);
             if (cached && cached.words) {
@@ -2041,7 +2037,6 @@
 
         const IS_STANDALONE = window.matchMedia('(display-mode: standalone)').matches
             || window.navigator.standalone === true;
-        const IN_TELEGRAM = !!tg && !!tg.platform && tg.platform !== 'unknown';
         const IS_IOS = /iphone|ipad|ipod/i.test(navigator.userAgent);
         const DIRECT_URL = location.origin + location.pathname;
 
@@ -2179,8 +2174,7 @@
         // ===== SERVICE WORKER =====
         let swReady = null;
         // Отключаем SW в Telegram WebView — он ломает fetch и кэширует старую версию
-        const IN_TELEGRAM_WEBVIEW = !!tg && !!tg.initDataUnsafe && !!tg.initDataUnsafe.user;
-        if ('serviceWorker' in navigator && !IN_TELEGRAM_WEBVIEW) {
+        if ('serviceWorker' in navigator && !IN_TELEGRAM) {
             swReady = navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' })
                 .then(reg => {
                     reg.update().catch(() => {});
@@ -2207,11 +2201,6 @@
                     showToast(e.data.failed ? `Пакет сохранён частично (${e.data.failed} ошибок)` : 'Офлайн-пакет готов ✓');
                     haptic(e.data.failed ? 'warning' : 'success');
                 }
-            });
-        } else if (IN_TELEGRAM_WEBVIEW && 'serviceWorker' in navigator) {
-            // Снимаем старый SW, если он был зарегистрирован
-            navigator.serviceWorker.getRegistrations().then(regs => {
-                regs.forEach(reg => reg.unregister());
             });
         }
 
