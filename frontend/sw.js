@@ -1,4 +1,4 @@
-const VER = 'sunday-v8';
+const VER = 'sunday-v9';
 const STATIC = VER + '-static';
 const AUDIO = VER + '-audio';
 const DATA = VER + '-data';
@@ -14,7 +14,7 @@ h1{font-size:20px;margin:0}p{color:#708499;font-size:14px;margin:0;max-width:320
 button{margin-top:8px;padding:14px 28px;border:none;border-radius:12px;background:#5288c1;color:#fff;font-size:16px;font-weight:600;cursor:pointer}
 </style></head><body><div class="wrap">
 <div class="glyph">ㅅ</div><h1>Оболочка ещё не закэширована</h1>
-<p>Откройте приложение один раз с интернетом и нажмите «⬇ Офлайн-пакет» — после этого оно будет работать полностью без сети.</p>
+<p>Откройте приложение один раз с интернетом — оболочка, словарь и озвучка сохранятся автоматически, после чего оно будет работать без сети.</p>
 <button onclick="location.reload()">Повторить</button>
 </div><script>window.addEventListener('online',function(){location.reload()});</script></body></html>`;
 
@@ -100,25 +100,31 @@ self.addEventListener('fetch', event => {
     if (req.method !== 'GET') return;
     const url = new URL(req.url);
 
-        if (req.mode === 'navigate') {
-            event.respondWith((async () => {
-                const cache = await caches.open(STATIC);
-                try {
-                    const res = await fetch(req, { redirect: 'follow', cache: 'no-cache' });
-                    if (res && res.ok && (res.headers.get('content-type') || '').includes('text/html')) {
-                        await cache.put('./index.html', res.clone());
-                        return res;
-                    }
-                } catch (e) { /* офлайн — уходим в кэш */ }
+    if (req.mode === 'navigate') {
+        event.respondWith((async () => {
+            const cache = await caches.open(STATIC);
+            // Кэшируем под ключом оболочки ТОЛЬКО саму оболочку,
+            // иначе reset.html или любая другая HTML-страница затрёт её.
+            const isShell = url.pathname.endsWith('/') || url.pathname.endsWith('/index.html');
+            try {
+                const res = await fetch(req, { redirect: 'follow', cache: 'no-cache' });
+                const ct = (res && res.headers.get('content-type')) || '';
+                if (res && res.ok && ct.includes('text/html')) {
+                    if (isShell) await cache.put('./index.html', res.clone());
+                    return res;
+                }
+            } catch (e) { /* офлайн — уходим в кэш */ }
+            if (isShell) {
                 const hit = await cache.match('./index.html') || await cache.match('./');
                 if (hit) return hit;
-                return new Response(OFFLINE_SHELL, {
-                    status: 200,
-                    headers: { 'Content-Type': 'text/html; charset=utf-8' }
-                });
-            })());
-            return;
-        }
+            }
+            return new Response(OFFLINE_SHELL, {
+                status: 200,
+                headers: { 'Content-Type': 'text/html; charset=utf-8' }
+            });
+        })());
+        return;
+    }
 
     if (url.pathname.includes('/api/tts')) {
         event.respondWith((async () => {
@@ -168,7 +174,8 @@ self.addEventListener('fetch', event => {
             if (hit) return hit;
             try {
                 const res = await fetch(req);
-                if (res) await cache.put(req, res.clone());
+                // Кэшируем только успешный или opaque-ответ, never 404/5xx
+                if (res && (res.ok || res.type === 'opaque')) await cache.put(req, res.clone());
                 return res;
             } catch (e) {
                 return new Response('', { status: 200, headers: { 'Content-Type': 'application/javascript' } });
@@ -185,7 +192,11 @@ self.addEventListener('fetch', event => {
                 if (res && res.ok) await cache.put(req, res.clone());
                 return res;
             }).catch(() => null);
-            if (hit) { network; return hit; }
+            if (hit) {
+                // Держим SW живым, пока фоновое обновление не завершится
+                event.waitUntil(network);
+                return hit;
+            }
             const res = await network;
             return res || new Response('', { status: 504 });
         })());
