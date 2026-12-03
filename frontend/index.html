@@ -336,6 +336,7 @@
         .dict-row::-webkit-scrollbar-thumb { background: var(--tg-theme-button-color); border-radius: 6px; }
         .dict-key { flex: 0 0 auto; min-width: 34px; padding: 8px 6px; border: 1px solid var(--tg-theme-hint-color); border-radius: 8px; background: var(--tg-theme-bg-color); color: var(--tg-theme-text-color); font-size: 16px; cursor: pointer; }
         .dict-key.sel { background: var(--tg-theme-button-color); color: var(--tg-theme-button-text-color); border-color: var(--tg-theme-button-color); }
+        .dict-legend { margin-top: 8px; font-size: 12px; color: var(--tg-theme-hint-color); }
         .dict-actions { display: flex; gap: 10px; margin-top: 12px; flex-wrap: wrap; }
         .dict-feedback { margin-top: 12px; }
         .dict-ok { background: rgba(39,174,96,.15); border: 1px solid #27ae60; color: #27ae60; border-radius: 10px; padding: 10px; font-size: 14px; }
@@ -983,6 +984,7 @@
                 <div class="dict-row" id="dict-initials"></div>
                 <div class="dict-row" id="dict-medials"></div>
                 <div class="dict-row" id="dict-finals"></div>
+                <div class="dict-legend">∅ — без пакчима · выбери согласную + гласную (＋ пакчим по желанию) и нажми «＋ слог»</div>
             </div>
             <div class="dict-actions">
                 <button class="quiz-start-btn" style="margin-top:0" onclick="checkDictation()">Проверить</button>
@@ -2116,9 +2118,17 @@
         let dictScore = 0, dictStreak = 0;
         let dictAudio = null;
         let dictSel = { ini: null, med: null, fin: null };
-        const DICT_INITIALS = ['ㄱ','','ㄴ','','ㄸ','','ㅁ','ㅂ','ㅃ','ㅅ','ㅆ','ㅇ','ㅈ','ㅉ','ㅊ','ㅋ','ㅌ','ㅍ','ㅎ'];
-        const DICT_MEDIALS = ['ㅏ','ㅐ','ㅑ','ㅒ','ㅓ','ㅔ','ㅕ','ㅖ','ㅗ','ㅘ','ㅙ','ㅚ','ㅛ','ㅜ','ㅝ','ㅞ','ㅟ','ㅠ','ㅡ','ㅢ','ㅣ'];
-        const DICT_FINALS = ['','ㄱ','ㄲ','','ㄴ','','ㄶ','','ㄹ','','ㄻ','','ㄽ','','ㄿ','','ㅁ','','ㅄ','','ㅆ','ㅇ','ㅈ','ㅊ','ㅋ','ㅌ','ㅍ','ㅎ'];
+        const DICT_INITIALS = JAMO_INITIALS;
+        const DICT_MEDIALS = JAMO_MEDIALS;
+        const DICT_FINALS = JAMO_FINALS;
+        const JAMO_NAME = {};
+        [...consonants, ...doubleConsonants].forEach(c => { JAMO_NAME[c.symbol] = c.name; });
+        [...vowels, ...compoundVowels].forEach(v => { JAMO_NAME[v.symbol] = v.name; });
+        const FINAL_NAMES = {
+            'ㄳ': 'киёк-сиот', 'ㄵ': 'ниын-чиыт', 'ㄶ': 'ниын-хиыт', 'ㄺ': 'риыль-киёк',
+            'ㄻ': 'риыль-миым', 'ㄼ': 'риыль-пиып', 'ㄽ': 'риыль-сиот', 'ㄾ': 'риыль-тхиыт',
+            'ㄿ': 'риыль-пхиып', 'ㅀ': 'риыль-хиыт', 'ㅄ': 'пиып-сиот'
+        };
 
         function dictCompose() {
             if (dictSel.ini == null || dictSel.med == null) return '';
@@ -2126,8 +2136,12 @@
         }
         function dictRenderComposer() {
             const mk = (arr, key, elId) => {
-                document.getElementById(elId).innerHTML = arr.map((ch, i) =>
-                    `<button class="dict-key ${dictSel[key] === i ? 'sel' : ''}" onclick="dictPick('${key}',${i})">${ch || '∅'}</button>`).join('');
+                document.getElementById(elId).innerHTML = arr.map((ch, i) => {
+                    const none = (key === 'fin' && i === 0);
+                    const glyph = none ? '∅' : ch;
+                    const name = none ? 'без пакчима' : (JAMO_NAME[ch] || FINAL_NAMES[ch] || ch);
+                    return `<button class="dict-key ${dictSel[key] === i ? 'sel' : ''}" title="${name}" aria-label="${name}" onclick="dictPick('${key}',${i})">${glyph}</button>`;
+                }).join('');
             };
             mk(DICT_INITIALS, 'ini', 'dict-initials');
             mk(DICT_MEDIALS, 'med', 'dict-medials');
@@ -2136,7 +2150,8 @@
         }
         function dictPick(key, i) {
             dictSel[key] = (dictSel[key] === i ? null : i);
-            if (key === 'ini' && dictSel.ini == null) dictSel.med = null;
+            if (key === 'ini' && dictSel.ini == null) { dictSel.med = null; dictSel.fin = null; }
+            if (key === 'med' && dictSel.med == null) dictSel.fin = null;
             dictRenderComposer(); haptic('light');
         }
         function dictAddSyllable() {
