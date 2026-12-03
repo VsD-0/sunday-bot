@@ -915,6 +915,18 @@
             </div>
         </div>
     </div>
+    <div id="login-modal" class="import-modal">
+        <div class="import-card">
+            <h3>Вход в Sunday</h3>
+            <p>Личные данные доступны после входа через Telegram. В браузере вставьте ссылку, полученную кнопкой «🔗 Ссылка для браузера» внутри приложения.</p>
+            <input type="text" id="session-input" placeholder="Ссылка или токен"
+                   style="width:100%;padding:10px;border-radius:8px;border:1px solid var(--tg-theme-hint-color);margin-bottom:12px;">
+            <div class="import-actions">
+                <button class="quiz-start-btn" style="margin-top:0" onclick="submitSessionToken()">Войти</button>
+                <button class="card-btn" style="background:var(--tg-theme-secondary-bg-color);color:var(--tg-theme-text-color)" onclick="closeLoginModal()">Отмена</button>
+            </div>
+        </div>
+    </div>
     <script>
         const tg = window.Telegram?.WebApp || null;
         // В Telegram WebView Service Worker не регистрируем: он кэшировал старую оболочку
@@ -968,21 +980,82 @@
         tg?.onEvent?.('themeChanged', applyTheme);
 
         const BOT_ID = 9235360161;
-        const DEFAULT_USER_ID = 952190739;  // <-- ваш реальный Telegram ID
-
-        function resolveUserId() {
-            const fromTg = Number(tg?.initDataUnsafe?.user?.id);
-            if (fromTg && fromTg !== BOT_ID) return fromTg;
-            const fromUrl = Number(new URLSearchParams(location.search).get('user_id'));
-            if (fromUrl && fromUrl !== BOT_ID) return fromUrl;
-            const saved = Number(store.get('last_user_id', 0));
-            if (saved && saved !== BOT_ID) return saved;
-            return DEFAULT_USER_ID;  // <-- фолбэк на ВАШ id, а не на id бота
-        }
-        const userId = resolveUserId();
-        store.set('last_user_id', userId);
         const API_URL = "https://sunday-bot-yg41.onrender.com";
         const APP_VERSION = 'sunday-v9';
+
+        // ===== АВТОРИЗАЦИЯ (initData / сессионный токен) =====
+        let sessionToken = store.get('sunday_session', null);
+        let userId = null;
+
+        function tokenUserId(tok) {
+            try { return parseInt(String(tok).split('.')[0], 10) || null; } catch (e) { return null; }
+        }
+        function authHeaders() {
+            if (tg && tg.initData) return { 'X-Telegram-Init-Data': tg.initData };
+            if (sessionToken) return { 'Authorization': 'Bearer ' + sessionToken };
+            return {};
+        }
+        function copySessionLink() {
+            if (!sessionToken) { showToast('Сначала войдите через Telegram'); return; }
+            const link = location.origin + location.pathname + '#session=' + sessionToken;
+            navigator.clipboard.writeText(link).then(
+                () => showToast('Ссылка для браузера скопирована ✓'),
+                () => showToast('Не удалось скопировать')
+            );
+        }
+        function updateAuthUI() {
+            const el = document.getElementById('auth-state');
+            if (el) el.textContent = userId ? ('ID ' + userId) : 'вход не выполнен';
+            const linkBtn = document.getElementById('session-link-btn');
+            if (linkBtn) linkBtn.style.display = userId ? 'block' : 'none';
+        }
+        function renderLoginPrompt(containerId) {
+            const c = document.getElementById(containerId);
+            if (!c) return;
+            c.innerHTML = '<p class="empty">🔐 Данные доступны после входа.<br>' +
+                '<button class="quiz-start-btn" style="margin-top:14px" onclick="openLoginModal()">Войти</button></p>';
+        }
+        function openLoginModal() { document.getElementById('login-modal').classList.add('show'); }
+        function closeLoginModal() { document.getElementById('login-modal').classList.remove('show'); }
+        async function submitSessionToken() {
+            const inp = document.getElementById('session-input');
+            let tok = (inp.value || '').trim();
+            const m = tok.match(/session=([A-Za-z0-9._-]+)/);
+            if (m) tok = m[1];
+            if (!tok) { showToast('Вставьте ссылку или токен'); return; }
+            sessionToken = tok; store.set('sunday_session', tok);
+            userId = tokenUserId(tok);
+            closeLoginModal(); updateAuthUI();
+            loadVocabulary(); loadCards(); loadStats(); loadChallenge();
+        }
+        async function initAuth() {
+            const m = location.hash.match(/session=([A-Za-z0-9._-]+)/);
+            if (m) {
+                sessionToken = m[1]; store.set('sunday_session', sessionToken);
+                history.replaceState(null, '', location.pathname + location.search);
+            }
+            if (tg && tg.initData) {
+                try {
+                    const res = await fetch(API_URL + '/api/auth', {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({ init_data: tg.initData })
+                    });
+                    if (res.ok) {
+                        const d = await res.json();
+                        sessionToken = d.token; store.set('sunday_session', sessionToken);
+                        userId = d.user_id;
+                    } else {
+                        userId = tg.initDataUnsafe?.user?.id || null;
+                    }
+                } catch (e) { userId = tg.initDataUnsafe?.user?.id || null; }
+            } else if (sessionToken) {
+                userId = tokenUserId(sessionToken);
+            }
+            if (userId === BOT_ID) userId = null;
+            store.set('last_user_id', userId);
+            updateAuthUI();
+        }
 
         // ===== ГЛОБАЛЬНЫЕ ПЕРЕМЕННЫЕ =====
         let allVocabWords = [];   // для тестов и челленджа
@@ -1444,7 +1517,8 @@
 
         // ===== СЛОВАРЬ =====
         async function loadVocabulary() {
-          const cacheKey = 'vocab_' + userId;
+            if (!userId) { renderLoginPrompt('vocab-content'); return; }
+            const cacheKey = 'vocab_' + userId;
             const cached = store.get(cacheKey);
             if (cached && cached.words) {
                 allVocabWords = cached.words;
@@ -1539,7 +1613,7 @@
                 const url = `${API_URL}/api/export?user_id=${userId}&format=${format}`;
                 let res;
                 for (let i = 0; i < 3; i++) {
-                    res = await fetch(url);
+                    res = await fetch(url, { headers: authHeaders() });
                     if (res.ok) break;
                     if (i < 2) { showToast('Сервер просыпается…'); await new Promise(r => setTimeout(r, 3000)); }
                 }
@@ -1676,7 +1750,7 @@
             try {
                 const res = await fetch(`${API_URL}/api/import`, {
                     method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
+                    headers: { 'Content-Type': 'application/json', ...authHeaders() },
                     body: JSON.stringify({ user_id: userId, words, mode })
                 });
                 if (!res.ok) throw new Error('HTTP ' + res.status);
@@ -1698,6 +1772,7 @@
 
         async function loadCards() {
             try {
+                if (!userId) { renderLoginPrompt('cards-content'); return; }
                 currentCards = await fetchJSON(`${API_URL}/api/due-words?user_id=${userId}`);
                 const container = document.getElementById('cards-content');
                 if (currentCards.length === 0) {
@@ -1759,7 +1834,7 @@
             try {
                 await fetch(`${API_URL}/api/update-srs`, {
                     method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
+                    headers: { 'Content-Type': 'application/json', ...authHeaders() },
                     body: JSON.stringify({
                         user_id: userId,
                         word_id: card.id,
@@ -1809,6 +1884,7 @@
         }
 
         async function loadStats() {
+            if (!userId) { renderLoginPrompt('stats-content'); return; }
             const cacheKey = 'stats_' + userId;
             const cached = store.get(cacheKey);
             if (cached) renderStats(cached);
@@ -1975,6 +2051,7 @@
         }
 
         async function loadChallenge() {
+            if (!userId) { renderLoginPrompt('challenge-content'); return; }
             localStorage.removeItem('challenge_progress'); // legacy-ключ больше не нужен
             const mirror = store.get(challengeMirrorKey());
             if (mirror) { challengeState = mirror; renderChallenge(); }
@@ -2074,7 +2151,7 @@
             try {
                 const res = await fetch(`${API_URL}/api/challenge/complete`, {
                     method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
+                    headers: { 'Content-Type': 'application/json', ...authHeaders() },
                     body: JSON.stringify({ user_id: userId })
                 });
                 if (!res.ok) throw new Error('HTTP ' + res.status);
@@ -2160,8 +2237,13 @@
                 try {
                     const res = await fetch(url, {
                         signal: ctrl.signal,
-                        headers: { 'ngrok-skip-browser-warning': 'true' }
+                        headers: { 'ngrok-skip-browser-warning': 'true', ...authHeaders() }
                     });
+                    if (res.status === 401) {
+                        sessionToken = null; store.set('sunday_session', null);
+                        userId = null; updateAuthUI();
+                        throw new Error('Требуется вход через Telegram');
+                    }
                     clearTimeout(timer);
                     if (res.status === 503) {
                         let body = null;
@@ -2406,6 +2488,18 @@
                 'font-size:13px;font-weight:600;cursor:pointer;';
             resetBtn.onclick = () => window.doReset();
             installBar.appendChild(resetBtn);
+            const linkBtn = document.createElement('button');
+            linkBtn.id = 'session-link-btn';
+            linkBtn.textContent = '🔗 Ссылка для браузера';
+            linkBtn.style.cssText = 'width:100%;padding:10px 14px;border:none;border-radius:10px;' +
+                'background:var(--tg-theme-secondary-bg-color);color:var(--tg-theme-link-color);' +
+                'font-size:13px;font-weight:600;cursor:pointer;display:none;';
+            linkBtn.onclick = copySessionLink;
+            installBar.appendChild(linkBtn);
+            const authState = document.createElement('div');
+            authState.id = 'auth-state';
+            authState.style.cssText = 'font-size:11px;color:var(--tg-theme-hint-color);text-align:center;';
+            installBar.appendChild(authState);
         })();
 
         if (new URLSearchParams(location.search).get('reset') === '1') window.doReset();
@@ -2453,14 +2547,17 @@
         if (!navigator.onLine) setNetState(false);
 
         // ===== СТАРТ =====
-        renderHangul();
-        renderGrammar();
-        renderPhrases();
-        loadVocabulary();
-        loadCards();
-        loadStats();
-        loadChallenge();
-        preloadHangulAudio();
+        (async () => {
+            renderHangul();
+            renderGrammar();
+            renderPhrases();
+            await initAuth();
+            loadVocabulary();
+            loadCards();
+            loadStats();
+            loadChallenge();
+            preloadHangulAudio();
+        })();
     </script>
 </body>
 </html>

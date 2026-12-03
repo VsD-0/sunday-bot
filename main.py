@@ -12,14 +12,18 @@
 
 import asyncio
 import csv
+import hashlib
+import hmac
 import io
 import json
 import logging
 import os
 import re
 import tempfile
+import time
 import uuid
 from datetime import UTC, date, datetime, timedelta
+from urllib.parse import parse_qsl
 
 import asyncpg
 import edge_tts
@@ -39,7 +43,7 @@ from aiogram.types import (
 )
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from dotenv import load_dotenv
-from fastapi import FastAPI, HTTPException, Query, Response
+from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import FileResponse
@@ -174,6 +178,95 @@ async def init_db():
             """)
     logging.info("Подключение к Supabase установлено.")
 
+# --- Авторизация Mini App (initData HMAC + сессионные токены) ---
+INIT_DATA_TTL = 86400          # initData живёт сутки
+SESSION_TTL = 30 * 86400       # сессия браузера/PWA — 30 дней
+
+
+def _init_data_secret() -> bytes:
+    return hmac.new(b"WebAppData", (BOT_TOKEN or "").encode(), hashlib.sha256).digest()
+
+
+def _session_secret() -> bytes:
+    return hmac.new(b"SundaySession", (BOT_TOKEN or "").encode(), hashlib.sha256).digest()
+
+
+def validate_init_data(init_data: str) -> dict:
+    """Официальная проверка подписи Telegram WebApp initData."""
+    if not init_data:
+        raise ValueError("empty initData")
+    params = dict(parse_qsl(init_data, keep_blank_values=True))
+    received_hash = params.pop("hash", None)
+    if not received_hash:
+        raise ValueError("no hash")
+    data_check_string = "\n".join(f"{k}={v}" for k, v in sorted(params.items()))
+    computed = hmac.new(_init_data_secret(), data_check_string.encode(), hashlib.sha256).hexdigest()
+    if not hmac.compare_digest(computed, received_hash):
+        raise ValueError("bad signature")
+    auth_date = int(params.get("auth_date", 0))
+    if abs(time.time() - auth_date) > INIT_DATA_TTL:
+        raise ValueError("expired")
+    user = json.loads(params.get("user", "{}"))
+    uid = int(user.get("id", 0))
+    if not uid:
+        raise ValueError("no user")
+    return {"user_id": uid, "auth_date": auth_date}
+
+
+def make_session_token(user_id: int) -> tuple[str, int]:
+    exp = int(time.time()) + SESSION_TTL
+    payload = f"{user_id}.{exp}"
+    sig = hmac.new(_session_secret(), payload.encode(), hashlib.sha256).hexdigest()
+    return f"{payload}.{sig}", exp
+
+
+def verify_session_token(token: str) -> int | None:
+    try:
+        uid_s, exp_s, sig = token.split(".")
+        payload = f"{uid_s}.{exp_s}"
+        good = hmac.new(_session_secret(), payload.encode(), hashlib.sha256).hexdigest()
+        if not hmac.compare_digest(good, sig):
+            return None
+        if int(exp_s) < time.time():
+            return None
+        return int(uid_s)
+    except Exception:
+        return None
+
+
+async def require_user(request: Request, user_id: int | None = Query(None)) -> int:
+    """Личность только из initData или сессии; query user_id лишь сверяется."""
+    uid = None
+    init_data = request.headers.get("X-Telegram-Init-Data")
+    if init_data:
+        try:
+            uid = validate_init_data(init_data)["user_id"]
+        except ValueError as e:
+            raise HTTPException(status_code=401, detail=f"invalid initData: {e}")
+    if uid is None:
+        auth = request.headers.get("Authorization", "")
+        token = auth[7:] if auth.startswith("Bearer ") else request.headers.get("X-Session-Token")
+        if token:
+            uid = verify_session_token(token)
+            if uid is None:
+                raise HTTPException(status_code=401, detail="invalid or expired session")
+    if uid is None:
+        raise HTTPException(status_code=401, detail="auth_required")
+    if user_id is not None and user_id != uid:
+        raise HTTPException(status_code=403, detail="user_id mismatch")
+    return uid
+
+
+@api.post("/api/auth")
+async def auth_telegram(data: dict):
+    """Обмен проверенного initData на сессионный токен для браузера/PWA."""
+    try:
+        info = validate_init_data(data.get("init_data") or "")
+    except ValueError as e:
+        raise HTTPException(status_code=401, detail=f"invalid initData: {e}")
+    token, exp = make_session_token(info["user_id"])
+    return {"token": token, "user_id": info["user_id"], "expires_at": exp}
+
 # --- Health Check ---
 @api.get("/health")
 async def health_check(response: Response):
@@ -213,7 +306,7 @@ async def text_to_speech(text: str = Query(...)):
 
 # --- Словарь ---
 @api.get("/api/vocabulary")
-async def get_vocabulary(user_id: int = Query(...)):
+async def get_vocabulary(user_id: int = Depends(require_user)):
     """Возвращает последние 20 слов пользователя."""
     async with db_pool.acquire() as conn:
         rows = await conn.fetch(
@@ -228,7 +321,7 @@ async def get_vocabulary(user_id: int = Query(...)):
 
 # --- Карточки (для Mini App) ---
 @api.get("/api/due-words")
-async def get_due_words_api(user_id: int = Query(...)):
+async def get_due_words_api(user_id: int = Depends(require_user)):
     """Возвращает слова для повторения (next_review <= now())."""
     async with db_pool.acquire() as conn:
         rows = await conn.fetch(
@@ -248,9 +341,9 @@ async def get_due_words_api(user_id: int = Query(...)):
 
 
 @api.post("/api/update-srs")
-async def update_srs_api(data: dict):
+async def update_srs_api(data: dict, identity: int = Depends(require_user)):
     """Обновляет интервал повторения после ответа на карточке."""
-    user_id = data.get("user_id")
+    user_id = identity
     word_id = data.get("word_id")
     is_correct = data.get("is_correct")
 
@@ -279,7 +372,7 @@ async def update_srs_api(data: dict):
 
 # --- Статистика ---
 @api.get("/api/stats")
-async def get_stats(user_id: int = Query(...)):
+async def get_stats(user_id: int = Depends(require_user)):
     """Возвращает статистику обучения."""
     async with db_pool.acquire() as conn:
         total = await conn.fetchval("SELECT COUNT(*) FROM vocabulary WHERE user_id = $1", user_id) or 0
@@ -320,7 +413,7 @@ async def get_stats(user_id: int = Query(...)):
 
 # --- Челлендж (серверный прогресс) ---
 @api.get("/api/challenge")
-async def get_challenge(user_id: int = Query(...)):
+async def get_challenge(user_id: int = Depends(require_user)):
     """Текущий прогресс челленджа за локальный день пользователя."""
     async with db_pool.acquire() as conn:
         await conn.execute(
@@ -336,11 +429,9 @@ async def get_challenge(user_id: int = Query(...)):
 
 
 @api.post("/api/challenge/complete")
-async def complete_challenge(data: dict):
+async def complete_challenge(data: dict, identity: int = Depends(require_user)):
     """+1 задание за сегодня; счётчик ограничен целью, повторные клики не ломают прогресс."""
-    user_id = data.get("user_id")
-    if not user_id:
-        raise HTTPException(status_code=400, detail="Missing user_id")
+    user_id = identity
     async with db_pool.acquire() as conn:
         await conn.execute(
             "INSERT INTO user_settings (user_id) VALUES ($1) ON CONFLICT (user_id) DO NOTHING",
@@ -389,7 +480,7 @@ def _parse_import_word(item: dict) -> dict | None:
 
 
 @api.get("/api/export")
-async def export_vocabulary(user_id: int = Query(...), format: str = Query("json")):
+async def export_vocabulary(user_id: int = Depends(require_user), format: str = Query("json")):
     """Полная выгрузка словаря пользователя файлом (CSV или JSON)."""
     if format not in ("csv", "json"):
         raise HTTPException(status_code=400, detail="format must be csv or json")
@@ -431,13 +522,13 @@ async def export_vocabulary(user_id: int = Query(...), format: str = Query("json
 
 
 @api.post("/api/import")
-async def import_vocabulary(data: dict):
+async def import_vocabulary(data: dict, identity: int = Depends(require_user)):
     """Пакетный импорт: merge = upsert по слову, replace = полная замена словаря пользователя."""
-    user_id = data.get("user_id")
+    user_id = identity
     words = data.get("words")
     mode = data.get("mode", "merge")
-    if not user_id or not isinstance(words, list):
-        raise HTTPException(status_code=400, detail="Missing user_id or words")
+    if not isinstance(words, list):
+        raise HTTPException(status_code=400, detail="Missing words")
     if mode not in ("merge", "replace"):
         raise HTTPException(status_code=400, detail="mode must be merge or replace")
     if len(words) > IMPORT_MAX_WORDS:
