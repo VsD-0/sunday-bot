@@ -278,6 +278,40 @@
         .card-btn.correct { background: #27ae60; color: white; }
         .cards-empty { text-align: center; padding: 40px 20px; color: var(--tg-theme-hint-color); }
         .cards-empty .emoji { font-size: 48px; margin-bottom: 16px; }
+        .cards-audio-bar { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin: 0 0 12px; }
+        .audio-toggle {
+            display: inline-flex; align-items: center; gap: 8px;
+            padding: 9px 14px; border-radius: 999px;
+            border: 1px solid var(--tg-theme-button-color);
+            background: var(--tg-theme-secondary-bg-color); color: var(--tg-theme-text-color);
+            font-size: 13px; font-weight: 600; cursor: pointer; transition: all .2s;
+        }
+        .audio-toggle[aria-pressed="true"] { background: var(--tg-theme-button-color); color: var(--tg-theme-button-text-color); }
+        .audio-toggle:active { transform: scale(.97); }
+        .cards-audio-hint { font-size: 12px; color: var(--tg-theme-hint-color); }
+        .card-audio-btn {
+            display: inline-flex; align-items: center; gap: 8px;
+            margin-top: 14px; padding: 10px 16px; border: none; border-radius: 999px;
+            background: var(--tg-theme-button-color); color: var(--tg-theme-button-text-color);
+            font-size: 14px; font-weight: 600; cursor: pointer; transition: all .2s;
+            box-shadow: 0 2px 8px rgba(0,0,0,.15);
+        }
+        .card-audio-btn:active { transform: scale(.96); }
+        .card-audio-btn:disabled { opacity: .7; cursor: default; }
+        .card-audio-btn.playing { background: var(--tg-theme-link-color); }
+        .card-audio-btn .eq { display: inline-flex; gap: 2px; align-items: flex-end; height: 14px; }
+        .card-audio-btn .eq i { width: 3px; background: currentColor; border-radius: 2px; animation: eqBounce .9s ease-in-out infinite; }
+        .card-audio-btn .eq i:nth-child(1) { height: 6px; animation-delay: 0s; }
+        .card-audio-btn .eq i:nth-child(2) { height: 12px; animation-delay: .15s; }
+        .card-audio-btn .eq i:nth-child(3) { height: 8px; animation-delay: .3s; }
+        .card-audio-btn .eq i:nth-child(4) { height: 13px; animation-delay: .45s; }
+        @keyframes eqBounce { 0%,100% { transform: scaleY(.5); } 50% { transform: scaleY(1); } }
+        .card-audio-btn.loading::after {
+            content: ''; width: 14px; height: 14px; border-radius: 50%;
+            border: 2px solid currentColor; border-top-color: transparent;
+            animation: cardSpin .8s linear infinite;
+        }
+        @keyframes cardSpin { to { transform: rotate(360deg); } }
 
         /* ============================================ */
         /* 8. СЕКЦИЯ 4: ПРАВИЛА ЧТЕНИЯ */
@@ -775,6 +809,12 @@
         <p style="color: var(--tg-theme-hint-color); font-size: 14px; margin-top: -8px;">
             Нажмите на карточку, чтобы увидеть перевод
         </p>
+        <div class="cards-audio-bar">
+            <button id="autoplay-btn" class="audio-toggle" onclick="toggleAutoplay()" aria-pressed="true">
+                <span>🔊</span><span id="autoplay-label">Автоозвучка: вкл</span>
+            </button>
+            <span class="cards-audio-hint">Слово произносится при показе карточки</span>
+        </div>
         <div id="cards-content" class="loading">Загрузка...</div>
     </div>
     <!-- /cards -->
@@ -1307,6 +1347,7 @@
         }
 
         function playFromCache(text) {
+            if (!soundOn) return false;
             const url = audioCache[text];
             if (!url) return false;
             const audio = new Audio(url);
@@ -1770,9 +1811,111 @@
         let currentCards = [];
         let currentCardIndex = 0;
 
-        async function loadCards() {
+        // --- аудио карточек ---
+        let cardsAutoplay = store.get('cards_autoplay', true);
+        let soundOn = store.get('sound_on', true);
+        let cardAudio = null;
+        let cardAudioBtn = null;
+        let autoplayBlocked = false;
+
+        function setCardBtnState(btn, state) {
+            if (!btn) return;
+            btn.classList.toggle('loading', state === 'loading');
+            btn.classList.toggle('playing', state === 'playing');
+            btn.disabled = state === 'loading';
+            const eq = btn.querySelector('.eq');
+            const ic = btn.querySelector('.card-audio-ic');
+            const label = btn.querySelector('.card-audio-label');
+            if (eq) eq.hidden = state !== 'playing';
+            if (ic) ic.hidden = state === 'playing' || state === 'loading';
+            if (label) label.textContent = state === 'playing' ? 'Играет…' : state === 'loading' ? 'Загрузка…' : 'Прослушать';
+        }
+
+        function stopCardAudio() {
+            if (cardAudio) { try { cardAudio.pause(); } catch (e) {} cardAudio = null; }
+            if (cardAudioBtn) { setCardBtnState(cardAudioBtn, 'idle'); cardAudioBtn = null; }
+        }
+
+        async function playCardWord(btn) {
+            const word = btn && btn.dataset ? btn.dataset.word : '';
+            if (!word) return;
+            if (!soundOn) { showToast('Звук выключен'); return; }
+            stopCardAudio();
+            cardAudioBtn = btn;
+            setCardBtnState(btn, 'loading');
             try {
-                if (!userId) { renderLoginPrompt('cards-content'); return; }
+                const url = await getAudioBlob(word);
+                if (cardAudioBtn !== btn) return;
+                const audio = new Audio(url);
+                cardAudio = audio;
+                audio.onended = () => {
+                    if (cardAudio === audio) cardAudio = null;
+                    if (cardAudioBtn === btn) setCardBtnState(btn, 'idle');
+                    cardAudioBtn = null;
+                };
+                audio.onerror = () => {
+                    if (cardAudioBtn === btn) setCardBtnState(btn, 'idle');
+                    cardAudioBtn = null;
+                };
+                await audio.play();
+                autoplayBlocked = false;
+                setCardBtnState(btn, 'playing');
+            } catch (e) {
+                if (cardAudioBtn === btn) setCardBtnState(btn, 'idle');
+                cardAudioBtn = null;
+                if (e && e.name === 'NotAllowedError') {
+                    autoplayBlocked = true;
+                    showToast('Нажмите 🔊, чтобы услышать слово');
+                } else {
+                    showToast('Не удалось озвучить: ' + e.message);
+                }
+            }
+        }
+
+        function autoPlayCard(word) {
+            if (!cardsAutoplay || !soundOn || autoplayBlocked || !word) return;
+            const btn = document.querySelector('#cards-content .flashcard-front .card-audio-btn');
+            if (btn) playCardWord(btn);
+        }
+
+        function toggleAutoplay() {
+            cardsAutoplay = !cardsAutoplay;
+            store.set('cards_autoplay', cardsAutoplay);
+            updateAutoplayUI();
+            if (!cardsAutoplay) stopCardAudio();
+            haptic('light');
+        }
+
+        function updateAutoplayUI() {
+            const b = document.getElementById('autoplay-btn');
+            const l = document.getElementById('autoplay-label');
+            if (b) b.setAttribute('aria-pressed', cardsAutoplay ? 'true' : 'false');
+            if (l) l.textContent = 'Автоозвучка: ' + (cardsAutoplay ? 'вкл' : 'выкл');
+        }
+
+        function toggleSound() {
+            soundOn = !soundOn;
+            store.set('sound_on', soundOn);
+            if (!soundOn) stopCardAudio();
+            updateSoundUI();
+            haptic('light');
+            showToast(soundOn ? 'Звук включён' : 'Звук выключен');
+        }
+
+        function updateSoundUI() {
+            const b = document.getElementById('sound-btn');
+            if (!b) return;
+            b.setAttribute('aria-pressed', soundOn ? 'true' : 'false');
+            const ic = b.querySelector('.sound-ic');
+            const lb = b.querySelector('.sound-label');
+            if (ic) ic.textContent = soundOn ? '🔊' : '🔇';
+            if (lb) lb.textContent = soundOn ? 'Звук: вкл' : 'Звук: выкл';
+        }
+
+        async function loadCards() {
+            stopCardAudio();
+            if (!userId) { renderLoginPrompt('cards-content'); return; }
+            try {
                 currentCards = await fetchJSON(`${API_URL}/api/due-words?user_id=${userId}`);
                 const container = document.getElementById('cards-content');
                 if (currentCards.length === 0) {
@@ -1798,6 +1941,13 @@
             const card = currentCards[currentCardIndex];
             const korean = extractKorean(card.word) || extractKorean(card.translation);
             const roman = romanize(korean || card.word);
+            const audioBtn = `
+                <button class="card-audio-btn" data-word="${korean}"
+                        onclick="event.stopPropagation(); playCardWord(this)">
+                    <span class="eq" hidden><i></i><i></i><i></i><i></i></span>
+                    <span class="card-audio-ic">🔊</span>
+                    <span class="card-audio-label">Прослушать</span>
+                </button>`;
 
             container.innerHTML = `
                 <div class="cards-progress">
@@ -1810,10 +1960,12 @@
                                 <div class="flashcard-word">${card.word}</div>
                                 <div class="flashcard-roman">${roman}</div>
                                 <div class="flashcard-hint">Нажмите, чтобы увидеть перевод</div>
+                                ${korean ? audioBtn : ''}
                             </div>
                             <div class="flashcard-face flashcard-back">
                                 <div class="flashcard-translation">${card.translation}</div>
                                 <div class="flashcard-hint">Знаете это слово?</div>
+                                ${korean ? audioBtn : ''}
                             </div>
                         </div>
                     </div>
@@ -1824,12 +1976,20 @@
                 </div>
             `;
 
-            document.getElementById('flashcard').onclick = () => {
-                document.getElementById('flashcard').classList.toggle('flipped');
-            };
+            const fc = document.getElementById('flashcard');
+            fc.onclick = () => fc.classList.toggle('flipped');
+
+            stopCardAudio();
+            autoPlayCard(korean);
+            const next = currentCards[currentCardIndex + 1];
+            if (next) {
+                const nk = extractKorean(next.word) || extractKorean(next.translation);
+                if (nk) getAudioBlob(nk).catch(() => {});
+            }
         }
 
         async function markCard(isCorrect) {
+            stopCardAudio();
             const card = currentCards[currentCardIndex];
             try {
                 await fetch(`${API_URL}/api/update-srs`, {
@@ -1846,6 +2006,7 @@
                 if (currentCardIndex < currentCards.length) {
                     renderCard();
                 } else {
+                    stopCardAudio();
                     document.getElementById('cards-content').innerHTML = `
                         <div class="cards-empty">
                             <div class="emoji">🎉</div>
@@ -2171,6 +2332,7 @@
         // ===== ПЕРЕКЛЮЧЕНИЕ ТАБОВ =====
         document.querySelectorAll('.tab').forEach(tab => {
             tab.addEventListener('click', () => {
+                stopCardAudio();
                 document.querySelectorAll('.tab').forEach(t => t.classList.remove('active'));
                 document.querySelectorAll('.section').forEach(s =>
                     s.classList.remove('active', 'fade-in', 'slide-left', 'slide-right')
@@ -2500,6 +2662,14 @@
             authState.id = 'auth-state';
             authState.style.cssText = 'font-size:11px;color:var(--tg-theme-hint-color);text-align:center;';
             installBar.appendChild(authState);
+            const soundBtn = document.createElement('button');
+            soundBtn.id = 'sound-btn';
+            soundBtn.className = 'audio-toggle';
+            soundBtn.setAttribute('aria-pressed', 'true');
+            soundBtn.innerHTML = '<span class="sound-ic">🔊</span><span class="sound-label">Звук: вкл</span>';
+            soundBtn.onclick = toggleSound;
+            installBar.appendChild(soundBtn);
+            updateSoundUI();
         })();
 
         if (new URLSearchParams(location.search).get('reset') === '1') window.doReset();
@@ -2551,6 +2721,8 @@
             renderHangul();
             renderGrammar();
             renderPhrases();
+            updateAutoplayUI();
+            updateSoundUI();
             await initAuth();
             loadVocabulary();
             loadCards();
