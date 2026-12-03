@@ -1545,17 +1545,55 @@
                 }
                 if (!res.ok) throw new Error('HTTP ' + res.status);
                 const blob = await res.blob();
-                const objUrl = URL.createObjectURL(blob);
-                const a = document.createElement('a');
                 const stamp = new Date().toISOString().slice(0, 10);
-                a.href = objUrl;
-                a.download = `sunday_vocab_${userId}_${stamp}.${format}`;
-                document.body.appendChild(a);
-                a.click();
-                a.remove();
-                setTimeout(() => URL.revokeObjectURL(objUrl), 4000);
-                haptic('success');
-                showToast('Файл сохранён ✓');
+                const filename = `sunday_vocab_${userId}_${stamp}.${format}`;
+                const mime = blob.type || (format === 'csv' ? 'text/csv' : 'application/json');
+
+                // 1) Мобильные WebView и браузеры: нативный лист «Сохранить/Поделиться»
+                const file = new File([blob], filename, { type: mime });
+                if (navigator.canShare && navigator.canShare({ files: [file] })) {
+                    try {
+                        await navigator.share({ files: [file], title: 'Словарь Sunday' });
+                        haptic('success');
+                        showToast('Файл передан системе ✓');
+                        return;
+                    } catch (e) {
+                        if (e && e.name === 'AbortError') { showToast('Сохранение отменено'); return; }
+                        // иначе падаем в следующие способы
+                    }
+                }
+
+                // 2) Обычный браузер / установленная PWA: настоящая загрузка
+                if (!IN_TELEGRAM) {
+                    const objUrl = URL.createObjectURL(blob);
+                    const a = document.createElement('a');
+                    a.href = objUrl;
+                    a.download = filename;
+                    document.body.appendChild(a);
+                    a.click();
+                    a.remove();
+                    setTimeout(() => URL.revokeObjectURL(objUrl), 4000);
+                    haptic('success');
+                    showToast('Файл сохранён ✓');
+                    return;
+                }
+
+                // 3) Telegram WebView без share: blob-ссылки тут не качаются.
+                //    Открываем export-ссылку во внешнем браузере — он скачает по-настоящему.
+                if (tg && tg.openLink) {
+                    tg.openLink(url);
+                    haptic('medium');
+                    showToast('Открыл браузер — сохрани файл там');
+                    return;
+                }
+
+                // 4) Крайний случай: копируем ссылку
+                try {
+                    await navigator.clipboard.writeText(url);
+                    showToast('Ссылка скопирована — открой в браузере');
+                } catch (e) {
+                    showToast('Открой в браузере: ' + url);
+                }
             } catch (e) {
                 haptic('error');
                 showToast('Экспорт не удался: ' + e.message);
