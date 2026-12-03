@@ -1,4 +1,4 @@
-const VER = 'sunday-v9';
+const VER = 'sunday-v10';
 const STATIC = VER + '-static';
 const AUDIO = VER + '-audio';
 const DATA = VER + '-data';
@@ -142,6 +142,8 @@ self.addEventListener('fetch', event => {
         })());
         return;
     }
+
+    if (url.pathname.includes('/api/dictation')) return;
 
     if (url.pathname.includes('/api/')) {
         event.respondWith((async () => {

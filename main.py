@@ -18,9 +18,11 @@ import io
 import json
 import logging
 import os
+import random
 import re
 import tempfile
 import time
+import unicodedata
 import uuid
 from datetime import UTC, date, datetime, timedelta
 from urllib.parse import parse_qsl
@@ -561,6 +563,35 @@ async def import_vocabulary(data: dict, identity: int = Depends(require_user)):
             )
     return {"imported": len(parsed), "skipped": skipped, "mode": mode}
 
+# --- Диктант (Mini App) ---
+@api.get("/api/dictation/next")
+async def dictation_next(user_id: int = Depends(require_user)):
+    _prune_rounds()
+    word, translation = await pick_dictation_word(user_id)
+    rid = uuid.uuid4().hex
+    DICTATION_ROUNDS[rid] = {"user_id": user_id, "word": word, "translation": translation, "ts": time.time()}
+    return {"round_id": rid, "syllables": len(normalize_hangul(word)), "translation": translation}
+
+
+@api.get("/api/dictation/audio")
+async def dictation_audio(round_id: str = Query(...), user_id: int = Depends(require_user)):
+    r = DICTATION_ROUNDS.get(round_id)
+    if not r or r["user_id"] != user_id:
+        raise HTTPException(status_code=404, detail="round not found")
+    path = await generate_voice(r["word"])
+    return FileResponse(path, media_type="audio/mpeg", filename="dictation.mp3",
+                        background=BackgroundTask(os.remove, path))
+
+
+@api.post("/api/dictation/check")
+async def dictation_check(data: dict, user_id: int = Depends(require_user)):
+    r = DICTATION_ROUNDS.get(data.get("round_id"))
+    if not r or r["user_id"] != user_id:
+        raise HTTPException(status_code=404, detail="round not found")
+    given = normalize_hangul(data.get("answer") or "")
+    target = normalize_hangul(r["word"])
+    return {"correct": bool(given) and given == target, "target": r["word"], "translation": r["translation"]}
+
 # ============================================
 # 3. GROQ API (LLM)
 # ============================================
@@ -626,6 +657,48 @@ def to_html(text: str) -> str:
     text = re.sub(r'\n{3,}', '\n\n', text)
     return text.strip()
 
+# ============================================
+# 4b. ДИКТАНТ
+# ============================================
+DICTATION_POOL = [
+    ("가족", "семья"), ("물", "вода"), ("밥", "рис/еда"), ("집", "дом"),
+    ("사랑", "любовь"), ("친구", "друг"), ("학교", "школа"), ("사과", "яблоко"),
+    ("우유", "молоко"), ("빵", "хлеб"), ("차", "чай"), ("커피", "кофе"),
+    ("고양이", "кошка"), ("개", "собака"), ("책", "книга"), ("영화", "фильм"),
+    ("음악", "музыка"), ("날씨", "погода"), ("비", "дождь"), ("눈", "снег"),
+    ("바다", "море"), ("산", "гора"), ("길", "дорога"), ("문", "дверь"),
+    ("손", "рука"), ("발", "нога"), ("머리", "голова"), ("마음", "сердце/душа"),
+    ("행복", "счастье"), ("감사", "благодарность"),
+]
+MENU_LABELS = {
+    "📖 Перевод слова", "🗣 Объясни грамматику", "💬 Режим диалога",
+    "🎲 Случайное слово", "📚 Мои слова", "🔄 Повторить слова",
+    "🔔 Напоминания", "📱 Приложение",
+}
+DICTATION_ROUNDS: dict = {}
+
+
+def normalize_hangul(s: str) -> str:
+    """NFC (собирает jamo в слоги) + удаление пробелов и пунктуации для точного сравнения."""
+    s = unicodedata.normalize("NFC", s or "")
+    return "".join(ch for ch in s if not ch.isspace() and ch not in ".,;:!?-—–_'\"()[]{}")
+
+
+def _prune_rounds():
+    cutoff = time.time() - 3600
+    for k in [k for k, v in DICTATION_ROUNDS.items() if v["ts"] < cutoff]:
+        DICTATION_ROUNDS.pop(k, None)
+
+
+async def pick_dictation_word(user_id: int):
+    async with db_pool.acquire() as conn:
+        rows = await conn.fetch(
+            "SELECT word, translation FROM vocabulary WHERE user_id = $1", user_id
+        )
+    pool = [(r["word"], r["translation"]) for r in rows if HANGUL_RE.search(r["word"] or "")]
+    if not pool:
+        pool = DICTATION_POOL
+    return random.choice(pool)
 
 # ============================================
 # 5. РАБОТА С БАЗОЙ ДАННЫХ (Supabase)
@@ -766,6 +839,7 @@ async def process_and_reply(message: types.Message, user_id: int, prompt_text: s
 class BotStates(StatesGroup):
     waiting_for_translation = State()
     waiting_for_quiz_answer = State()
+    waiting_for_dictation = State()
 
 
 # ============================================
@@ -776,10 +850,10 @@ def get_main_keyboard():
         [KeyboardButton(text="📖 Перевод слова"), KeyboardButton(text="🗣 Объясни грамматику")],
         [KeyboardButton(text="💬 Режим диалога"), KeyboardButton(text="🎲 Случайное слово")],
         [KeyboardButton(text="📚 Мои слова"), KeyboardButton(text="🔄 Повторить слова")],
-        [KeyboardButton(text="🔔 Напоминания")],
+        [KeyboardButton(text="✍️ Диктант"), KeyboardButton(text="🔔 Напоминания")],
     ]
     if MINI_APP_URL:
-        rows[-1].append(KeyboardButton(text="📱 Приложение", web_app=WebAppInfo(url=MINI_APP_URL)))
+        rows.append([KeyboardButton(text="📱 Приложение", web_app=WebAppInfo(url=MINI_APP_URL))])
     return ReplyKeyboardMarkup(keyboard=rows, resize_keyboard=True)
 
 
@@ -875,6 +949,61 @@ async def quiz_answer_handler(message: types.Message, state: FSMContext):
     await state.clear()
     await send_next_quiz(message, message.from_user.id)
 
+@dp.message(lambda msg: msg.text == "✍️ Диктант")
+async def start_dictation(message: types.Message, state: FSMContext):
+    await state.clear()
+    await send_dictation_round(message, message.from_user.id, state, fresh=True)
+
+
+async def send_dictation_round(message: types.Message, user_id: int, state: FSMContext, fresh: bool = False):
+    word, translation = await pick_dictation_word(user_id)
+    data = await state.get_data()
+    score = 0 if fresh else data.get("score", 0)
+    streak = 0 if fresh else data.get("streak", 0)
+    await state.set_state(BotStates.waiting_for_dictation)
+    await state.update_data(word=word, translation=translation, score=score, streak=streak)
+    audio = await generate_voice(word)
+    await message.answer_voice(voice=FSInputFile(audio))
+    os.remove(audio)
+    await message.answer(
+        f"✍️ <b>Диктант</b> · слогов: {len(normalize_hangul(word))}\n"
+        f"Прослушай слово и напиши его хангылем.\n"
+        f"Счёт: {score} · серия: {streak}\n"
+        f"Любая кнопка меню — остановить.",
+        parse_mode="HTML", reply_markup=get_main_keyboard()
+    )
+
+
+@dp.message(StateFilter(BotStates.waiting_for_dictation), F.text)
+async def dictation_answer(message: types.Message, state: FSMContext):
+    text = (message.text or "").strip()
+    data = await state.get_data()
+    if text in MENU_LABELS:
+        await state.clear()
+        await message.answer(
+            f"✍️ Диктант остановлен. Счёт: {data.get('score', 0)} · серия: {data.get('streak', 0)}",
+            reply_markup=get_main_keyboard()
+        )
+        return
+    given = normalize_hangul(text)
+    target = normalize_hangul(data.get("word", ""))
+    if given and given == target:
+        score = data.get("score", 0) + 1
+        streak = data.get("streak", 0) + 1
+        await message.answer(
+            f"✅ <b>Верно!</b> {data['word']} — {data['translation']}\nСчёт: {score} · серия: {streak}",
+            parse_mode="HTML"
+        )
+    else:
+        score = data.get("score", 0)
+        streak = 0
+        await message.answer(
+            f"❌ <b>Не совпало.</b> Правильно: <b>{data['word']}</b> — {data['translation']}\n"
+            f"Ты написал: {text or '—'}\nСчёт: {score} · серия сброшена",
+            parse_mode="HTML"
+        )
+    await state.update_data(score=score, streak=streak)
+    await send_dictation_round(message, message.from_user.id, state)
 
 @dp.message(F.text)
 async def chat_handler(message: types.Message, state: FSMContext) -> None:

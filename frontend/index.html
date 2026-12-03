@@ -315,6 +315,32 @@
         }
         @keyframes cardSpin { to { transform: rotate(360deg); } }
 
+        .dict-sub { color: var(--tg-theme-hint-color); font-size: 14px; margin-top: -8px; }
+        .dict-panel { background: var(--tg-theme-secondary-bg-color); border: 1px solid var(--tg-theme-hint-color); border-radius: 16px; padding: 16px; }
+        .dict-top { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; margin-bottom: 12px; }
+        .dict-play { padding: 12px 18px; border: none; border-radius: 999px; background: var(--tg-theme-button-color); color: var(--tg-theme-button-text-color); font-size: 15px; font-weight: 600; cursor: pointer; }
+        .dict-play:disabled { opacity: .6; }
+        .dict-meta { display: flex; gap: 8px; flex-wrap: wrap; }
+        .dict-chip { font-size: 12px; font-weight: 600; padding: 4px 10px; border-radius: 999px; background: var(--tg-theme-bg-color); color: var(--tg-theme-link-color); border: 1px solid var(--tg-theme-hint-color); }
+        .dict-hint-row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 10px; }
+        .dict-hint { font-size: 13px; color: var(--tg-theme-link-color); font-weight: 600; }
+        .dict-input { width: 100%; padding: 12px; border-radius: 10px; border: 1px solid var(--tg-theme-hint-color); background: var(--tg-theme-bg-color); color: var(--tg-theme-text-color); font-size: 18px; margin-bottom: 12px; }
+        .dict-composer { border-top: 1px dashed var(--tg-theme-hint-color); padding-top: 10px; }
+        .dict-syllable-preview { display: flex; align-items: center; gap: 8px; margin-bottom: 8px; flex-wrap: wrap; }
+        .dict-syllable-preview span { font-size: 26px; font-weight: 700; color: var(--tg-theme-link-color); min-width: 34px; }
+        .dict-add, .dict-back, .dict-clear { padding: 8px 12px; border: none; border-radius: 8px; background: var(--tg-theme-button-color); color: var(--tg-theme-button-text-color); font-size: 13px; font-weight: 600; cursor: pointer; }
+        .dict-back, .dict-clear { background: var(--tg-theme-bg-color); color: var(--tg-theme-text-color); border: 1px solid var(--tg-theme-hint-color); }
+        .dict-row { display: flex; gap: 6px; overflow-x: auto; padding: 6px 2px; }
+        .dict-row::-webkit-scrollbar { height: 6px; }
+        .dict-row::-webkit-scrollbar-track { background: var(--tg-theme-bg-color); border-radius: 6px; }
+        .dict-row::-webkit-scrollbar-thumb { background: var(--tg-theme-button-color); border-radius: 6px; }
+        .dict-key { flex: 0 0 auto; min-width: 34px; padding: 8px 6px; border: 1px solid var(--tg-theme-hint-color); border-radius: 8px; background: var(--tg-theme-bg-color); color: var(--tg-theme-text-color); font-size: 16px; cursor: pointer; }
+        .dict-key.sel { background: var(--tg-theme-button-color); color: var(--tg-theme-button-text-color); border-color: var(--tg-theme-button-color); }
+        .dict-actions { display: flex; gap: 10px; margin-top: 12px; flex-wrap: wrap; }
+        .dict-feedback { margin-top: 12px; }
+        .dict-ok { background: rgba(39,174,96,.15); border: 1px solid #27ae60; color: #27ae60; border-radius: 10px; padding: 10px; font-size: 14px; }
+        .dict-bad { background: rgba(231,76,60,.12); border: 1px solid #e74c3c; color: #e74c3c; border-radius: 10px; padding: 10px; font-size: 14px; }
+
         /* ============================================ */
         /* 8. СЕКЦИЯ 4: ПРАВИЛА ЧТЕНИЯ */
         /* ============================================ */
@@ -749,6 +775,7 @@
         <button class="tab" data-section="grammar">📝 Грамматика</button>
         <button class="tab" data-section="phrases">✈️ Фразы</button>
         <button class="tab" data-section="quiz">🎯 Тесты</button>
+        <button class="tab" data-section="dictation">✍️ Диктант</button>
         <button class="tab" data-section="challenge">🏆 Челлендж</button>
         <button class="tab" data-section="stats">📊 Статистика</button>
     </div>
@@ -929,6 +956,42 @@
     </div>
     <!-- /quiz -->
 
+    <div id="dictation" class="section">
+        <h2>Диктант</h2>
+        <p class="dict-sub">Прослушай слово и напиши его хангылем. Проверяется точное совпадение.</p>
+        <div class="dict-panel">
+            <div class="dict-top">
+                <button id="dict-play" class="dict-play" onclick="playDictation()">🔊 Прослушать</button>
+                <div class="dict-meta">
+                    <span id="dict-syllables" class="dict-chip">слогов: —</span>
+                    <span id="dict-score" class="dict-chip">счёт: 0</span>
+                    <span id="dict-streak" class="dict-chip">серия: 0</span>
+                </div>
+            </div>
+            <div class="dict-hint-row">
+                <label class="opt"><input type="checkbox" id="dict-hint-toggle" checked onchange="dictUpdateHint()"><span class="sw"></span><span>Перевод-подсказка</span></label>
+                <span id="dict-hint" class="dict-hint"></span>
+            </div>
+            <input type="text" id="dict-input" class="dict-input" placeholder="Введи хангылем или собери из букв ниже" autocomplete="off" autocapitalize="off" spellcheck="false">
+            <div class="dict-composer">
+                <div class="dict-syllable-preview">
+                    <span id="dict-preview">—</span>
+                    <button class="dict-add" onclick="dictAddSyllable()">＋ слог</button>
+                    <button class="dict-back" onclick="dictBackspace()">⌫</button>
+                    <button class="dict-clear" onclick="dictClear()">очистить</button>
+                </div>
+                <div class="dict-row" id="dict-initials"></div>
+                <div class="dict-row" id="dict-medials"></div>
+                <div class="dict-row" id="dict-finals"></div>
+            </div>
+            <div class="dict-actions">
+                <button class="quiz-start-btn" style="margin-top:0" onclick="checkDictation()">Проверить</button>
+                <button class="card-btn" style="background:var(--tg-theme-secondary-bg-color);color:var(--tg-theme-text-color)" onclick="nextDictation()">Пропустить →</button>
+            </div>
+            <div id="dict-feedback" class="dict-feedback"></div>
+        </div>
+    </div>
+
     <!-- ============================================ -->
     <!-- СЕКЦИЯ 8: ЕЖЕДНЕВНЫЙ ЧЕЛЛЕНДЖ -->
     <!-- ============================================ -->
@@ -1023,7 +1086,7 @@
 
         const BOT_ID = 9235360161;
         const API_URL = "https://sunday-bot-yg41.onrender.com";
-        const APP_VERSION = 'sunday-v9';
+        const APP_VERSION = 'sunday-v10';
 
         // ===== АВТОРИЗАЦИЯ (initData / сессионный токен) =====
         let sessionToken = store.get('sunday_session', null);
@@ -2048,6 +2111,122 @@
             }
         }
 
+        // ===== ДИКТАНТ =====
+        let dictRound = null;
+        let dictScore = 0, dictStreak = 0;
+        let dictAudio = null;
+        let dictSel = { ini: null, med: null, fin: null };
+        const DICT_INITIALS = ['ㄱ','','ㄴ','','ㄸ','','ㅁ','ㅂ','ㅃ','ㅅ','ㅆ','ㅇ','ㅈ','ㅉ','ㅊ','ㅋ','ㅌ','ㅍ','ㅎ'];
+        const DICT_MEDIALS = ['ㅏ','ㅐ','ㅑ','ㅒ','ㅓ','ㅔ','ㅕ','ㅖ','ㅗ','ㅘ','ㅙ','ㅚ','ㅛ','ㅜ','ㅝ','ㅞ','ㅟ','ㅠ','ㅡ','ㅢ','ㅣ'];
+        const DICT_FINALS = ['','ㄱ','ㄲ','','ㄴ','','ㄶ','','ㄹ','','ㄻ','','ㄽ','','ㄿ','','ㅁ','','ㅄ','','ㅆ','ㅇ','ㅈ','ㅊ','ㅋ','ㅌ','ㅍ','ㅎ'];
+
+        function dictCompose() {
+            if (dictSel.ini == null || dictSel.med == null) return '';
+            return String.fromCodePoint(0xAC00 + dictSel.ini * 588 + dictSel.med * 28 + (dictSel.fin || 0));
+        }
+        function dictRenderComposer() {
+            const mk = (arr, key, elId) => {
+                document.getElementById(elId).innerHTML = arr.map((ch, i) =>
+                    `<button class="dict-key ${dictSel[key] === i ? 'sel' : ''}" onclick="dictPick('${key}',${i})">${ch || '∅'}</button>`).join('');
+            };
+            mk(DICT_INITIALS, 'ini', 'dict-initials');
+            mk(DICT_MEDIALS, 'med', 'dict-medials');
+            mk(DICT_FINALS, 'fin', 'dict-finals');
+            document.getElementById('dict-preview').textContent = dictCompose() || '—';
+        }
+        function dictPick(key, i) {
+            dictSel[key] = (dictSel[key] === i ? null : i);
+            if (key === 'ini' && dictSel.ini == null) dictSel.med = null;
+            dictRenderComposer(); haptic('light');
+        }
+        function dictAddSyllable() {
+            const s = dictCompose();
+            if (!s) { showToast('Выбери согласную и гласную'); return; }
+            document.getElementById('dict-input').value += s;
+            dictSel = { ini: null, med: null, fin: null };
+            dictRenderComposer(); haptic('light');
+        }
+        function dictBackspace() {
+            const inp = document.getElementById('dict-input');
+            inp.value = inp.value.slice(0, -1);
+        }
+        function dictClear() {
+            document.getElementById('dict-input').value = '';
+            dictSel = { ini: null, med: null, fin: null };
+            dictRenderComposer();
+        }
+        function dictUpdateHint() {
+            document.getElementById('dict-hint').textContent =
+                (document.getElementById('dict-hint-toggle').checked && dictRound) ? (dictRound.translation || '') : '';
+        }
+        function stopDictation() {
+            if (dictAudio) { try { dictAudio.pause(); } catch (e) {} dictAudio = null; }
+        }
+        async function nextDictation() {
+            if (!userId) { renderLoginPrompt('dictation'); return; }
+            stopDictation();
+            dictRound = null;
+            document.getElementById('dict-feedback').innerHTML = '';
+            document.getElementById('dict-input').value = '';
+            dictSel = { ini: null, med: null, fin: null };
+            dictRenderComposer();
+            try {
+                dictRound = await fetchJSON(`${API_URL}/api/dictation/next?user_id=${userId}`);
+                document.getElementById('dict-syllables').textContent = 'слогов: ' + dictRound.syllables;
+                dictUpdateHint();
+                playDictation();
+            } catch (e) {
+                document.getElementById('dict-feedback').innerHTML = '<p class="error">Диктант недоступен: ' + e.message + '</p>';
+            }
+        }
+        async function playDictation() {
+            if (!dictRound) { await nextDictation(); return; }
+            if (!soundOn) { showToast('Звук выключен'); return; }
+            const btn = document.getElementById('dict-play');
+            btn.disabled = true; btn.textContent = '⏳';
+            try {
+                const res = await fetch(`${API_URL}/api/dictation/audio?round_id=${dictRound.round_id}&user_id=${userId}`, { headers: authHeaders() });
+                if (!res.ok) throw new Error('HTTP ' + res.status);
+                const url = URL.createObjectURL(await res.blob());
+                stopDictation();
+                dictAudio = new Audio(url);
+                dictAudio.onended = () => URL.revokeObjectURL(url);
+                await dictAudio.play();
+            } catch (e) {
+                showToast('Не удалось озвучить');
+            } finally {
+                btn.disabled = false; btn.textContent = '🔊 Прослушать';
+            }
+        }
+        async function checkDictation() {
+            if (!dictRound) { showToast('Сначала загрузи слово'); return; }
+            const answer = document.getElementById('dict-input').value;
+            if (!answer.trim()) { showToast('Введи слово'); return; }
+            try {
+                const res = await fetch(`${API_URL}/api/dictation/check`, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json', ...authHeaders() },
+                    body: JSON.stringify({ round_id: dictRound.round_id, answer })
+                });
+                if (!res.ok) throw new Error('HTTP ' + res.status);
+                const r = await res.json();
+                const fb = document.getElementById('dict-feedback');
+                if (r.correct) {
+                    dictScore++; dictStreak++; haptic('success');
+                    fb.innerHTML = `<div class="dict-ok">✅ Верно! <b>${r.target}</b> — ${r.translation}</div>`;
+                } else {
+                    dictStreak = 0; haptic('error');
+                    fb.innerHTML = `<div class="dict-bad">❌ Не совпало. Правильно: <b>${r.target}</b> — ${r.translation}<br>Ты ввёл: ${answer || '—'}</div>`;
+                }
+                document.getElementById('dict-score').textContent = 'счёт: ' + dictScore;
+                document.getElementById('dict-streak').textContent = 'серия: ' + dictStreak;
+                setTimeout(nextDictation, 1600);
+            } catch (e) {
+                showToast('Ошибка проверки: ' + e.message);
+            }
+        }
+
+
         // ===== СТАТИСТИКА =====
         function renderStats(stats) {
             const container = document.getElementById('stats-content');
@@ -2368,9 +2547,14 @@
                 tab.classList.add('active');
                 const sec = document.getElementById(tab.dataset.section);
                 sec.classList.add('active', 'fade-in');
+                stopDictation();
                 if (tab.dataset.section === 'cards') {
                     userInteracted = true;
                     autoPlayCard(currentCardKorean());
+                }
+                if (tab.dataset.section === 'dictation') {
+                    userInteracted = true;
+                    if (!dictRound) nextDictation();
                 }
             });
         });
@@ -2755,6 +2939,7 @@
             renderPhrases();
             updateAutoplayUI();
             updateSoundUI();
+            dictRenderComposer();
             await initAuth();
             loadVocabulary();
             loadCards();
