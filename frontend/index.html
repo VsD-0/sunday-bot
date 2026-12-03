@@ -305,6 +305,8 @@
         .card-audio-btn .eq i:nth-child(2) { height: 12px; animation-delay: .15s; }
         .card-audio-btn .eq i:nth-child(3) { height: 8px; animation-delay: .3s; }
         .card-audio-btn .eq i:nth-child(4) { height: 13px; animation-delay: .45s; }
+        .card-audio-btn .eq[hidden],
+        .card-audio-btn .card-audio-ic[hidden] { display: none; }
         @keyframes eqBounce { 0%,100% { transform: scaleY(.5); } 50% { transform: scaleY(1); } }
         .card-audio-btn.loading::after {
             content: ''; width: 14px; height: 14px; border-radius: 50%;
@@ -1872,11 +1874,37 @@
             }
         }
 
+                let userInteracted = false;
+
+        function cardsTabActive() {
+            const el = document.getElementById('cards');
+            return !!el && el.classList.contains('active');
+        }
+
+        function currentCardKorean() {
+            const c = currentCards[currentCardIndex];
+            if (!c) return '';
+            return extractKorean(c.word) || extractKorean(c.translation);
+        }
+
         function autoPlayCard(word) {
             if (!cardsAutoplay || !soundOn || autoplayBlocked || !word) return;
+            // Звук только когда карточки реально на экране и был жест пользователя:
+            // фоновая загрузка при старте приложения не должна ничего озвучивать.
+            if (!userInteracted || !cardsTabActive()) return;
             const btn = document.querySelector('#cards-content .flashcard-front .card-audio-btn');
             if (btn) playCardWord(btn);
         }
+
+        function onFirstGesture() {
+            if (userInteracted) return;
+            userInteracted = true;
+            window.removeEventListener('pointerdown', onFirstGesture);
+            window.removeEventListener('keydown', onFirstGesture);
+            if (cardsTabActive()) autoPlayCard(currentCardKorean());
+        }
+        window.addEventListener('pointerdown', onFirstGesture, { passive: true });
+        window.addEventListener('keydown', onFirstGesture);
 
         function toggleAutoplay() {
             cardsAutoplay = !cardsAutoplay;
@@ -2340,6 +2368,10 @@
                 tab.classList.add('active');
                 const sec = document.getElementById(tab.dataset.section);
                 sec.classList.add('active', 'fade-in');
+                if (tab.dataset.section === 'cards') {
+                    userInteracted = true;
+                    autoPlayCard(currentCardKorean());
+                }
             });
         });
 
