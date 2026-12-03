@@ -178,6 +178,10 @@ async def init_db():
                     PRIMARY KEY (user_id, day)
                 )
             """)
+        await conn.execute("ALTER TABLE vocabulary ADD COLUMN IF NOT EXISTS topic TEXT")
+        await conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_vocabulary_user_topic ON vocabulary (user_id, topic)"
+        )
     logging.info("Подключение к Supabase установлено.")
 
 # --- Авторизация Mini App (initData HMAC + сессионные токены) ---
@@ -308,15 +312,24 @@ async def text_to_speech(text: str = Query(...)):
 
 # --- Словарь ---
 @api.get("/api/vocabulary")
-async def get_vocabulary(user_id: int = Depends(require_user)):
-    """Возвращает последние 20 слов пользователя."""
+async def get_vocabulary(user_id: int = Depends(require_user), topic: str | None = Query(None)):
+    """Возвращает словарь пользователя (до 500 слов) с id и темой."""
     async with db_pool.acquire() as conn:
-        rows = await conn.fetch(
-            "SELECT word, translation, next_review FROM vocabulary WHERE user_id = $1 ORDER BY id DESC LIMIT 20",
-            user_id
-        )
+        if topic:
+            rows = await conn.fetch(
+                "SELECT id, word, translation, next_review, topic FROM vocabulary "
+                "WHERE user_id = $1 AND topic = $2 ORDER BY id DESC LIMIT 500",
+                user_id, topic
+            )
+        else:
+            rows = await conn.fetch(
+                "SELECT id, word, translation, next_review, topic FROM vocabulary "
+                "WHERE user_id = $1 ORDER BY id DESC LIMIT 500",
+                user_id
+            )
         return [
-            {"word": r["word"], "translation": r["translation"], "next_review": str(r["next_review"])}
+            {"id": r["id"], "word": r["word"], "translation": r["translation"],
+             "next_review": str(r["next_review"]), "topic": r["topic"]}
             for r in rows
         ]
 
@@ -452,7 +465,7 @@ async def complete_challenge(data: dict, identity: int = Depends(require_user)):
         return challenge_payload(row["completed"], day)
 
 # --- Экспорт / импорт словаря ---
-EXPORT_COLUMNS = ["word", "translation", "interval", "next_review", "created_at"]
+EXPORT_COLUMNS = ["word", "translation", "interval", "next_review", "created_at", "topic"]
 IMPORT_MAX_WORDS = 2000
 
 
@@ -473,11 +486,15 @@ def _parse_import_word(item: dict) -> dict | None:
             next_review = datetime.fromisoformat(str(raw_nr).replace("Z", "+00:00")).replace(tzinfo=None)
         except ValueError:
             pass
+    topic = item.get("topic")
+    if topic not in TOPICS:
+        topic = guess_topic(word, translation)
     return {
         "word": word[:200],
         "translation": translation[:200],
         "interval": interval,
         "next_review": next_review,
+        "topic": topic,
     }
 
 
@@ -488,7 +505,7 @@ async def export_vocabulary(user_id: int = Depends(require_user), format: str = 
         raise HTTPException(status_code=400, detail="format must be csv or json")
     async with db_pool.acquire() as conn:
         rows = await conn.fetch(
-            "SELECT word, translation, interval, next_review, created_at "
+            "SELECT word, translation, interval, next_review, created_at, topic "
             "FROM vocabulary WHERE user_id = $1 ORDER BY id",
             user_id
         )
@@ -502,6 +519,7 @@ async def export_vocabulary(user_id: int = Depends(require_user), format: str = 
                 r["word"], r["translation"], r["interval"],
                 r["next_review"].isoformat() if r["next_review"] else "",
                 r["created_at"].isoformat() if r["created_at"] else "",
+                r["topic"] or "",
             ])
         content, media, ext = buf.getvalue(), "text/csv; charset=utf-8", "csv"
     else:
@@ -512,6 +530,7 @@ async def export_vocabulary(user_id: int = Depends(require_user), format: str = 
                 "interval": r["interval"],
                 "next_review": r["next_review"].isoformat() if r["next_review"] else None,
                 "created_at": r["created_at"].isoformat() if r["created_at"] else None,
+                "topic": r["topic"],
             }
             for r in rows
         ], ensure_ascii=False, indent=2)
@@ -553,13 +572,14 @@ async def import_vocabulary(data: dict, identity: int = Depends(require_user)):
             if mode == "replace":
                 await conn.execute("DELETE FROM vocabulary WHERE user_id = $1", user_id)
             await conn.executemany(
-                """INSERT INTO vocabulary (user_id, word, translation, interval, next_review)
-                   VALUES ($1, $2, $3, $4, $5)
+                """INSERT INTO vocabulary (user_id, word, translation, interval, next_review, topic)
+                   VALUES ($1, $2, $3, $4, $5, $6)
                    ON CONFLICT (user_id, word)
                    DO UPDATE SET translation = EXCLUDED.translation,
                                  interval = EXCLUDED.interval,
-                                 next_review = EXCLUDED.next_review""",
-                [(user_id, p["word"], p["translation"], p["interval"], p["next_review"]) for p in parsed]
+                                 next_review = EXCLUDED.next_review,
+                                 topic = EXCLUDED.topic""",
+                [(user_id, p["word"], p["translation"], p["interval"], p["next_review"], p["topic"]) for p in parsed]
             )
     return {"imported": len(parsed), "skipped": skipped, "mode": mode}
 
@@ -591,6 +611,44 @@ async def dictation_check(data: dict, user_id: int = Depends(require_user)):
     given = normalize_hangul(data.get("answer") or "")
     target = normalize_hangul(r["word"])
     return {"correct": bool(given) and given == target, "target": r["word"], "translation": r["translation"]}
+
+# --- Темы словаря ---
+@api.get("/api/topics")
+async def get_topics(user_id: int = Depends(require_user)):
+    async with db_pool.acquire() as conn:
+        rows = await conn.fetch(
+            "SELECT topic, COUNT(*) AS c FROM vocabulary WHERE user_id=$1 GROUP BY topic", user_id
+        )
+    counts = {r["topic"]: r["c"] for r in rows}
+    out = [
+        {"key": k, "label": t["label"], "emoji": t["emoji"],
+         "count": counts.get(k, 0), "pack": len(t["words"])}
+        for k, t in TOPICS.items()
+    ]
+    out.append({"key": None, "label": "Без темы", "emoji": "🏷", "count": counts.get(None, 0), "pack": 0})
+    return out
+
+
+@api.post("/api/topics/learn")
+async def learn_topic_api(data: dict, user_id: int = Depends(require_user)):
+    return await learn_topic(user_id, data.get("topic"))
+
+
+@api.post("/api/vocabulary/topic")
+async def set_word_topic(data: dict, user_id: int = Depends(require_user)):
+    word_id = data.get("word_id")
+    topic = data.get("topic")
+    if topic is not None and topic not in TOPICS:
+        raise HTTPException(status_code=400, detail="unknown topic")
+    if not word_id:
+        raise HTTPException(status_code=400, detail="missing word_id")
+    async with db_pool.acquire() as conn:
+        res = await conn.execute(
+            "UPDATE vocabulary SET topic=$1 WHERE id=$2 AND user_id=$3", topic, word_id, user_id
+        )
+    if res == "UPDATE 0":
+        raise HTTPException(status_code=404, detail="word not found")
+    return {"success": True, "topic": topic}
 
 # ============================================
 # 3. GROQ API (LLM)
@@ -673,7 +731,7 @@ DICTATION_POOL = [
 MENU_LABELS = {
     "📖 Перевод слова", "🗣 Объясни грамматику", "💬 Режим диалога",
     "🎲 Случайное слово", "📚 Мои слова", "🔄 Повторить слова",
-    "🔔 Напоминания", "📱 Приложение",
+    "🔔 Напоминания", "📱 Приложение", "🗂 Темы",
 }
 DICTATION_ROUNDS: dict = {}
 
@@ -701,6 +759,77 @@ async def pick_dictation_word(user_id: int):
     return random.choice(pool)
 
 # ============================================
+# 4c. ТЕМЫ СЛОВАРЯ
+# ============================================
+TOPICS = {
+    "food": {"label": "Еда", "emoji": "🍚", "words": [
+        ("밥", "рис/еда"), ("물", "вода"), ("빵", "хлеб"), ("우유", "молоко"),
+        ("사과", "яблоко"), ("고기", "мясо"), ("생선", "рыба"), ("채소", "овощи"),
+        ("과일", "фрукты"), ("커피", "кофе"), ("차", "чай"), ("계란", "яйцо"),
+        ("소금", "соль"), ("설탕", "сахар"), ("식당", "ресторан"),
+    ]},
+    "family": {"label": "Семья", "emoji": "👪", "words": [
+        ("가족", "семья"), ("아버지", "отец"), ("어머니", "мать"), ("부모님", "родители"),
+        ("형", "старший брат (у м.)"), ("누나", "старшая сестра (у м.)"),
+        ("오빠", "старший брат (у ж.)"), ("언니", "старшая сестра (у ж.)"),
+        ("동생", "младший брат/сестра"), ("아들", "сын"), ("딸", "дочь"),
+        ("남편", "муж"), ("아내", "жена"), ("할머니", "бабушка"), ("할아버지", "дедушка"),
+    ]},
+    "transport": {"label": "Транспорт", "emoji": "🚌", "words": [
+        ("버스", "автобус"), ("지하철", "метро"), ("택시", "такси"), ("기차", "поезд"),
+        ("비행기", "самолёт"), ("자전거", "велосипед"), ("자동차", "автомобиль"),
+        ("역", "станция"), ("정류장", "остановка"), ("표", "билет"), ("길", "дорога"),
+    ]},
+    "work": {"label": "Работа", "emoji": "💼", "words": [
+        ("회사", "компания"), ("일", "работа/дело"), ("직장", "место работы"),
+        ("사무실", "офис"), ("회의", "собрание"), ("월급", "зарплата"),
+        ("사장님", "начальник"), ("동료", "коллега"), ("출근", "приход на работу"),
+        ("퇴근", "уход с работы"), ("휴가", "отпуск"), ("컴퓨터", "компьютер"),
+        ("책상", "стол"), ("의자", "стул"),
+    ]},
+}
+TOPIC_KEYWORDS = {
+    "food": ["밥", "먹", "물", "차", "커피", "빵", "사과", "우유", "맛", "식당", "고기", "생선", "채소", "과일", "계란", "소금", "설탕", "음식", "요리"],
+    "family": ["가족", "아버지", "어머니", "부모", "형", "누나", "오빠", "언니", "동생", "아들", "딸", "남편", "아내", "할머니", "할아버지"],
+    "transport": ["버스", "지하철", "택시", "기차", "비행기", "자전거", "자동차", "역", "정류장", "표", "길", "교통", "운전"],
+    "work": ["회사", "일", "직장", "사무실", "회의", "월급", "사장", "동료", "출근", "퇴근", "휴가", "컴퓨터", "책상", "의자", "업무"],
+}
+_TOPIC_SEED_LOOKUP = {}
+for _k, _t in TOPICS.items():
+    for _kr, _ru in _t["words"]:
+        _TOPIC_SEED_LOOKUP[_kr] = _k
+        _TOPIC_SEED_LOOKUP[_ru.lower()] = _k
+
+
+def guess_topic(word: str, translation: str) -> str | None:
+    w = (word or "").strip()
+    t = (translation or "").strip().lower()
+    if w in _TOPIC_SEED_LOOKUP:
+        return _TOPIC_SEED_LOOKUP[w]
+    if t in _TOPIC_SEED_LOOKUP:
+        return _TOPIC_SEED_LOOKUP[t]
+    for key, kws in TOPIC_KEYWORDS.items():
+        if any(k in w for k in kws) or any(k in t for k in kws):
+            return key
+    return None
+
+
+async def learn_topic(user_id: int, topic: str) -> dict:
+    if topic not in TOPICS:
+        raise HTTPException(status_code=400, detail="unknown topic")
+    words = TOPICS[topic]["words"]
+    async with db_pool.acquire() as conn:
+        before = await conn.fetchval("SELECT COUNT(*) FROM vocabulary WHERE user_id=$1", user_id) or 0
+        await conn.executemany(
+            """INSERT INTO vocabulary (user_id, word, translation, interval, next_review, topic)
+               VALUES ($1,$2,$3,1,$4,$5)
+               ON CONFLICT (user_id, word) DO UPDATE SET topic = EXCLUDED.topic""",
+            [(user_id, kr, ru, datetime.now() + timedelta(days=1), topic) for kr, ru in words]
+        )
+        after = await conn.fetchval("SELECT COUNT(*) FROM vocabulary WHERE user_id=$1", user_id) or 0
+    return {"added": after - before, "total": after, "topic": topic}
+
+# ============================================
 # 5. РАБОТА С БАЗОЙ ДАННЫХ (Supabase)
 # ============================================
 async def save_message(user_id: int, role: str, content: str):
@@ -723,15 +852,15 @@ async def get_history_messages(user_id: int, limit: int = 10) -> list:
         return [{"role": r["role"], "content": r["content"]} for r in rows]
 
 
-async def save_word(user_id: int, word: str, translation: str):
+async def save_word(user_id: int, word: str, translation: str, topic: str | None = None):
     """Сохраняет новое слово в словарь."""
     next_review = datetime.now() + timedelta(days=1)
     async with db_pool.acquire() as conn:
         await conn.execute(
-            """INSERT INTO vocabulary (user_id, word, translation, interval, next_review)
-               VALUES ($1, $2, $3, $4, $5)
+            """INSERT INTO vocabulary (user_id, word, translation, interval, next_review, topic)
+               VALUES ($1, $2, $3, $4, $5, $6)
                ON CONFLICT (user_id, word) DO NOTHING""",
-            user_id, word.strip(), translation.strip(), 1, next_review
+            user_id, word.strip(), translation.strip(), 1, next_review, topic
         )
 
 
@@ -815,7 +944,10 @@ async def process_and_reply(message: types.Message, user_id: int, prompt_text: s
             korean = m.group(0) if m else word_to_save
             parts = re.split(r'\s*[—–-]\s*', first, maxsplit=1)
             translation = parts[1].strip() if len(parts) > 1 else first
-            await save_word(user_id, korean, translation[:100])
+            topic = guess_topic(korean, translation)
+            await save_word(user_id, korean, translation[:100], topic)
+            if topic:
+                cleaned += f"\n🏷 Тема: {TOPICS[topic]['emoji']} {TOPICS[topic]['label']}"
 
         try:
             await message.answer(to_html(cleaned), parse_mode="HTML")
@@ -851,6 +983,7 @@ def get_main_keyboard():
         [KeyboardButton(text="💬 Режим диалога"), KeyboardButton(text="🎲 Случайное слово")],
         [KeyboardButton(text="📚 Мои слова"), KeyboardButton(text="🔄 Повторить слова")],
         [KeyboardButton(text="✍️ Диктант"), KeyboardButton(text="🔔 Напоминания")],
+        [KeyboardButton(text="🗂 Темы")],
     ]
     if MINI_APP_URL:
         rows.append([KeyboardButton(text="📱 Приложение", web_app=WebAppInfo(url=MINI_APP_URL))])
@@ -1004,6 +1137,57 @@ async def dictation_answer(message: types.Message, state: FSMContext):
         )
     await state.update_data(score=score, streak=streak)
     await send_dictation_round(message, message.from_user.id, state)
+
+@dp.message(lambda msg: msg.text == "🗂 Темы")
+async def topics_menu(message: types.Message, state: FSMContext):
+    await state.clear()
+    async with db_pool.acquire() as conn:
+        rows = await conn.fetch(
+            "SELECT topic, COUNT(*) c FROM vocabulary WHERE user_id=$1 GROUP BY topic",
+            message.from_user.id
+        )
+    counts = {r["topic"]: r["c"] for r in rows}
+    lines = ["🗂 <b>Темы словаря</b>\n"]
+    kb = []
+    for k, t in TOPICS.items():
+        lines.append(f"{t['emoji']} <b>{t['label']}</b> — {counts.get(k, 0)} слов (пакет {len(t['words'])})")
+        kb.append([
+            InlineKeyboardButton(text=f"{t['emoji']} {t['label']} · {counts.get(k, 0)}", callback_data=f"topic:show:{k}"),
+            InlineKeyboardButton(text="➕ Выучить", callback_data=f"topic:learn:{k}"),
+        ])
+    lines.append(f"🏷 Без темы — {counts.get(None, 0)}")
+    kb.append([InlineKeyboardButton(text=f"🏷 Без темы · {counts.get(None, 0)}", callback_data="topic:show:none")])
+    await message.answer("\n".join(lines), parse_mode="HTML", reply_markup=InlineKeyboardMarkup(inline_keyboard=kb))
+
+
+@dp.callback_query(F.data.startswith("topic:"))
+async def topics_callback(cb: types.CallbackQuery):
+    parts = cb.data.split(":")
+    action, key = parts[1], parts[2]
+    uid = cb.from_user.id
+    if action == "learn":
+        r = await learn_topic(uid, key)
+        note = f"Добавлено {r['added']} слов темы «{TOPICS[key]['label']}»"
+        await cb.message.answer(f"➕ Тема «{TOPICS[key]['label']}»: добавлено {r['added']} новых слов, всего {r['total']}.")
+    else:
+        topic = None if key == "none" else key
+        async with db_pool.acquire() as conn:
+            if topic is None:
+                rows = await conn.fetch(
+                    "SELECT word, translation FROM vocabulary WHERE user_id=$1 AND topic IS NULL ORDER BY id DESC LIMIT 15", uid
+                )
+            else:
+                rows = await conn.fetch(
+                    "SELECT word, translation FROM vocabulary WHERE user_id=$1 AND topic=$2 ORDER BY id DESC LIMIT 15", uid, topic
+                )
+        title = "🏷 Без темы" if topic is None else f"{TOPICS[topic]['emoji']} {TOPICS[topic]['label']}"
+        if not rows:
+            await cb.message.answer(f"{title}: пока пусто. Нажми «➕ Выучить».")
+        else:
+            text = f"<b>{title}</b>\n\n" + "\n".join(f"• <b>{r['word']}</b> — {r['translation'][:30]}" for r in rows)
+            await cb.message.answer(text, parse_mode="HTML")
+        note = "Готово"
+    await cb.answer(note)
 
 @dp.message(F.text)
 async def chat_handler(message: types.Message, state: FSMContext) -> None:

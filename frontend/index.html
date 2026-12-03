@@ -337,6 +337,21 @@
         .dict-key { flex: 0 0 auto; min-width: 34px; padding: 8px 6px; border: 1px solid var(--tg-theme-hint-color); border-radius: 8px; background: var(--tg-theme-bg-color); color: var(--tg-theme-text-color); font-size: 16px; cursor: pointer; }
         .dict-key.sel { background: var(--tg-theme-button-color); color: var(--tg-theme-button-text-color); border-color: var(--tg-theme-button-color); }
         .dict-legend { margin-top: 8px; font-size: 12px; color: var(--tg-theme-hint-color); }
+        .topic-bar { display: flex; gap: 8px; overflow-x: auto; padding: 4px 2px 10px; }
+        .topic-bar::-webkit-scrollbar { height: 6px; }
+        .topic-bar::-webkit-scrollbar-track { background: var(--tg-theme-bg-color); border-radius: 6px; }
+        .topic-bar::-webkit-scrollbar-thumb { background: var(--tg-theme-button-color); border-radius: 6px; }
+        .topic-chip { flex: 0 0 auto; display: inline-flex; align-items: center; gap: 6px; padding: 8px 12px; border-radius: 999px; border: 1px solid var(--tg-theme-hint-color); background: var(--tg-theme-secondary-bg-color); color: var(--tg-theme-text-color); font-size: 13px; font-weight: 600; cursor: pointer; transition: all .2s; }
+        .topic-chip.sel { background: var(--tg-theme-button-color); color: var(--tg-theme-button-text-color); border-color: var(--tg-theme-button-color); }
+        .topic-chip .cnt { font-size: 11px; opacity: .8; }
+        .topic-badge { display: inline-flex; align-items: center; gap: 4px; margin-top: 4px; padding: 2px 8px; border-radius: 999px; border: 1px solid var(--tg-theme-hint-color); background: var(--tg-theme-bg-color); color: var(--tg-theme-link-color); font-size: 11px; font-weight: 600; cursor: pointer; }
+        .topic-badge.none { color: var(--tg-theme-hint-color); }
+        .tag-list { display: flex; flex-direction: column; gap: 8px; }
+        .tag-option { display: flex; align-items: center; gap: 10px; padding: 12px; border-radius: 12px; border: 1px solid var(--tg-theme-hint-color); background: var(--tg-theme-secondary-bg-color); color: var(--tg-theme-text-color); font-size: 14px; font-weight: 600; cursor:pointer; }
+        .tag-option.sel { border-color: var(--tg-theme-button-color); background: var(--tg-theme-button-color); color: var(--tg-theme-button-text-color); }
+        .topic-learn-row { display: flex; align-items: center; gap: 10px; padding: 10px; border-radius: 12px; background: var(--tg-theme-secondary-bg-color); border: 1px solid var(--tg-theme-hint-color); }
+        .topic-learn-row .grow { flex: 1; font-size: 14px; font-weight: 600; }
+        .topic-learn-row button { padding: 8px 12px; border: none; border-radius: 8px; background: var(--tg-theme-button-color); color: var(--tg-theme-button-text-color); font-size: 13px; font-weight: 600; cursor: pointer; }
         .dict-actions { display: flex; gap: 10px; margin-top: 12px; flex-wrap: wrap; }
         .dict-feedback { margin-top: 12px; }
         .dict-ok { background: rgba(39,174,96,.15); border: 1px solid #27ae60; color: #27ae60; border-radius: 10px; padding: 10px; font-size: 14px; }
@@ -793,9 +808,11 @@
             <button class="tool-btn" onclick="exportVocab('csv')">⬇ CSV</button>
             <button class="tool-btn" onclick="exportVocab('json')">⬇ JSON</button>
             <button class="tool-btn" onclick="document.getElementById('import-file').click()">⬆ Импорт</button>
+            <button class="tool-btn" onclick="openTopicsModal()">🗂 Темы</button>
             <input type="file" id="import-file" accept=".csv,.json,application/json,text/csv"
                    style="display:none" onchange="importVocabFile(this)">
         </div>
+        <div class="topic-bar" id="topic-bar"></div>
         <div id="vocab-content" class="loading">Загрузка данных...</div>
     </div>
     <!-- /vocab -->
@@ -1011,6 +1028,26 @@
         <div id="stats-content" class="loading">Загрузка...</div>
     </div>
     <!-- /stats -->
+    <div id="tag-modal" class="import-modal">
+        <div class="import-card">
+            <h3>Тема слова</h3>
+            <p>Выбери тему — слово попадёт в фильтр и в ботовский список темы.</p>
+            <div class="tag-list" id="tag-list"></div>
+            <div class="import-actions" style="margin-top:12px">
+                <button class="card-btn" style="background:var(--tg-theme-secondary-bg-color);color:var(--tg-theme-text-color)" onclick="closeTagModal()">Закрыть</button>
+            </div>
+        </div>
+    </div>
+    <div id="topics-modal" class="import-modal">
+        <div class="import-card">
+            <h3>Темы словаря</h3>
+            <p>Готовые пакеты слов. «Выучить» добавляет пакет в твой словарь с тегом темы.</p>
+            <div class="tag-list" id="topics-list"></div>
+            <div class="import-actions" style="margin-top:12px">
+                <button class="card-btn" style="background:var(--tg-theme-secondary-bg-color);color:var(--tg-theme-text-color)" onclick="closeTopicsModal()">Закрыть</button>
+            </div>
+        </div>
+    </div>
     <div id="import-modal" class="import-modal">
         <div class="import-card">
             <h3>Импорт словаря</h3>
@@ -1654,6 +1691,7 @@
         }
 
         function renderVocabTable(list) {
+            renderTopicBar();
             const container = document.getElementById('vocab-content');
             if (!list || list.length === 0) {
                 container.innerHTML = '<p class="empty">Ничего не найдено 🔍</p>';
@@ -1664,8 +1702,12 @@
                 const dateStr = w.next_review
                     ? w.next_review.split(/[T ]/)[0].split('-').reverse().join('.') : '—';
                 const korean = extractKorean(w.word) || extractKorean(w.translation);
+                const t = w.topic && TOPICS[w.topic] ? TOPICS[w.topic] : null;
+                const badge = (w.id != null)
+                    ? `<button class="topic-badge ${t ? '' : 'none'}" onclick="openTagModal(${w.id})">${t ? t.emoji + ' ' + t.label : '🏷 тема'}</button>`
+                    : '';
                 html += `<tr>
-                    <td class="kr-word">${w.word}<br><span class="roman">${romanize(korean || w.word)}</span></td>
+                    <td class="kr-word">${w.word}<br><span class="roman">${romanize(korean || w.word)}</span><br>${badge}</td>
                     <td>${w.translation}</td>
                     <td class="date">${dateStr}</td>
                     <td>${korean ? `<button class="speak-btn" data-word="${korean}">🔊</button>` : ''}</td>
@@ -1678,15 +1720,9 @@
                     const text = btn.dataset.word;
                     btn.disabled = true;
                     try {
-                        if (!playFromCache(text)) {
-                            await getAudioBlob(text);
-                            playFromCache(text);
-                        }
-                    } catch (err) {
-                        console.error('TTS error:', err);
-                    } finally {
-                        btn.disabled = false;
-                    }
+                        if (!playFromCache(text)) { await getAudioBlob(text); playFromCache(text); }
+                    } catch (err) { console.error('TTS error:', err); }
+                    finally { btn.disabled = false; }
                 };
             });
         }
@@ -1694,21 +1730,103 @@
         function filterVocab() {
             const raw = document.getElementById('search').value.trim();
             const q = norm(raw);
-            if (!q) { renderVocabTable(allWords); return; }
-
-            const jamoQuery = expandJamo(decomposeHangul(raw));
-
-            const filtered = allWords.filter(w => {
-                const korean = extractKorean(w.word) || extractKorean(w.translation);
-                const jamoWord = expandJamo(decomposeHangul(korean || w.word));
-                return norm(w.word).includes(q) ||
-                       norm(w.translation).includes(q) ||
-                       norm(korean).includes(q) ||
-                       norm(romanize(korean || w.word)).includes(q) ||
-                       jamoWord.includes(jamoQuery);
-            });
-            renderVocabTable(filtered);
+            let list = allWords;
+            if (activeTopic !== 'all') list = list.filter(w => (w.topic || 'none') === activeTopic);
+            if (q) {
+                const jamoQuery = expandJamo(decomposeHangul(raw));
+                list = list.filter(w => {
+                    const korean = extractKorean(w.word) || extractKorean(w.translation);
+                    const jamoWord = expandJamo(decomposeHangul(korean || w.word));
+                    return norm(w.word).includes(q) || norm(w.translation).includes(q) ||
+                           norm(korean).includes(q) || norm(romanize(korean || w.word)).includes(q) ||
+                           jamoWord.includes(jamoQuery);
+                });
+            }
+            renderVocabTable(list);
         }
+
+        // ===== ТЕМЫ СЛОВАРЯ =====
+        const TOPICS = {
+            food: { label: 'Еда', emoji: '🍚' },
+            family: { label: 'Семья', emoji: '👪' },
+            transport: { label: 'Транспорт', emoji: '🚌' },
+            work: { label: 'Работа', emoji: '💼' }
+        };
+        let activeTopic = 'all';
+        let tagWordId = null;
+
+        function topicCounts() {
+            const c = { all: allWords.length, none: 0 };
+            Object.keys(TOPICS).forEach(k => { c[k] = 0; });
+            allWords.forEach(w => { const t = w.topic || 'none'; c[t] = (c[t] || 0) + 1; });
+            return c;
+        }
+        function renderTopicBar() {
+            const bar = document.getElementById('topic-bar');
+            if (!bar) return;
+            const c = topicCounts();
+            const chips = [{ key: 'all', label: 'Все', emoji: '📚' }]
+                .concat(Object.keys(TOPICS).map(k => ({ key: k, label: TOPICS[k].label, emoji: TOPICS[k].emoji })))
+                .concat([{ key: 'none', label: 'Без темы', emoji: '🏷' }]);
+            bar.innerHTML = chips.map(ch =>
+                `<button class="topic-chip ${activeTopic === ch.key ? 'sel' : ''}" onclick="setTopic('${ch.key}')">${ch.emoji} ${ch.label} <span class="cnt">${c[ch.key] || 0}</span></button>`).join('');
+        }
+        function setTopic(key) { activeTopic = key; filterVocab(); haptic('light'); }
+
+        function openTagModal(id) {
+            tagWordId = id;
+            const w = allWords.find(x => x.id === id);
+            const cur = w && w.topic ? w.topic : null;
+            const opts = Object.keys(TOPICS).map(k =>
+                `<button class="tag-option ${cur === k ? 'sel' : ''}" onclick="setWordTopic(${id},'${k}')">${TOPICS[k].emoji} ${TOPICS[k].label}</button>`).join('');
+            document.getElementById('tag-list').innerHTML = opts +
+                `<button class="tag-option ${cur === null ? 'sel' : ''}" onclick="setWordTopic(${id},null)">🏷 Без темы</button>`;
+            document.getElementById('tag-modal').classList.add('show');
+        }
+        function closeTagModal() { document.getElementById('tag-modal').classList.remove('show'); tagWordId = null; }
+        async function setWordTopic(id, topic) {
+            try {
+                const res = await fetch(`${API_URL}/api/vocabulary/topic`, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json', ...authHeaders() },
+                    body: JSON.stringify({ word_id: id, topic })
+                });
+                if (!res.ok) throw new Error('HTTP ' + res.status);
+                const w = allWords.find(x => x.id === id); if (w) w.topic = topic;
+                const v = allVocabWords.find(x => x.id === id); if (v) v.topic = topic;
+                store.set('vocab_' + userId, { ts: Date.now(), words: allVocabWords });
+                closeTagModal(); filterVocab(); haptic('success'); showToast('Тема обновлена ✓');
+            } catch (e) { haptic('error'); showToast('Не удалось сменить тему: ' + e.message); }
+        }
+
+        async function openTopicsModal() {
+            document.getElementById('topics-modal').classList.add('show');
+            await renderTopicsModal();
+        }
+        function closeTopicsModal() { document.getElementById('topics-modal').classList.remove('show'); }
+        async function renderTopicsModal() {
+            const box = document.getElementById('topics-list');
+            box.innerHTML = '<p class="loading">Загрузка…</p>';
+            try {
+                const list = await fetchJSON(`${API_URL}/api/topics?user_id=${userId}`);
+                box.innerHTML = list.filter(t => t.key).map(t =>
+                    `<div class="topic-learn-row"><span class="grow">${t.emoji} ${t.label} · ${t.count} слов</span><button onclick="learnTopic('${t.key}')">➕ Выучить (${t.pack})</button></div>`).join('');
+            } catch (e) { box.innerHTML = '<p class="error">Темы недоступны: ' + e.message + '</p>'; }
+        }
+        async function learnTopic(key) {
+            try {
+                const res = await fetch(`${API_URL}/api/topics/learn`, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json', ...authHeaders() },
+                    body: JSON.stringify({ topic: key })
+                });
+                if (!res.ok) throw new Error('HTTP ' + res.status);
+                const r = await res.json();
+                haptic('success'); showToast(`Добавлено ${r.added} слов темы «${TOPICS[key].label}»`);
+                await loadVocabulary(); await renderTopicsModal();
+            } catch (e) { haptic('error'); showToast('Не удалось выучить тему: ' + e.message); }
+        }
+
 
         // ===== ЭКСПОРТ / ИМПОРТ СЛОВАРЯ =====
         let importPending = null;
@@ -1814,7 +1932,8 @@
                 word: (r[wi] || '').trim(),
                 translation: (r[ti] || '').trim(),
                 interval: idx('interval') !== -1 ? r[idx('interval')] : undefined,
-                next_review: idx('next_review') !== -1 ? r[idx('next_review')] : undefined
+                next_review: idx('next_review') !== -1 ? r[idx('next_review')] : undefined,
+                topic: idx('topic') !== -1 ? r[idx('topic')] : undefined
             }));
         }
 
