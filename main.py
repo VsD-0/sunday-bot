@@ -916,7 +916,9 @@ _LEVEL_PACKS = {
         "학교", "책", "사람", "이름", "오늘", "내일", "지금", "아침", "저녁", "크다", "작다", "좋다",
         "가다", "오다", "먹다", "마시다", "보다", "하다", "있다", "없다", "사랑", "친구", "선생님", "학생",
         "하나", "둘", "셋", "고기", "생선", "채소", "과일", "계란", "소금", "설탕", "식당",
-        "형", "누나", "동생", "아들", "딸", "남편", "아내", "할머니", "할아버지", "부모님"],
+        "형", "누나", "동생", "아들", "딸", "남편", "아내", "할머니", "할아버지", "부모님",
+        "불", "딸기", "수박", "아이스크림", "바나나", "포도", "복숭아", "오렌지", "김치", "국",
+        "찌개", "라면", "김밥", "떡", "물고기", "새우", "게", "닭", "돼지", "소"],
     2: ["버스", "지하철", "택시", "기차", "비행기", "자전거", "자동차", "역", "정류장", "표", "길", "교통",
         "운전", "날씨", "비", "눈", "바다", "산", "문", "창문", "손", "발", "머리", "마음", "행복", "감사",
         "영화", "음악", "노래", "춤", "그림", "사진", "전화", "텔레비전"],
@@ -955,22 +957,27 @@ async def guess_level(word: str, translation: str) -> int | None:
     w = (word or "").strip()
     if w in LEVEL_SEED:
         return LEVEL_SEED[w]
-    try:
-        resp = await client.chat.completions.create(
-            model=MODEL_NAME,
-            messages=[{"role": "user", "content": (
-                f"Оцени сложность корейского слова '{w}' (перевод: {translation}) по шкале TOPIK 1-6: "
-                f"1-2 базовые бытовые слова, 3-4 средние, 5-6 продвинутые/редкие. "
-                f"Верни ТОЛЬКО одно целое число 1-6."
-            )}],
-            temperature=0.1,
-            max_tokens=16,
-            extra_body={"reasoning_effort": "low"},
-        )
-        return clamp_level((resp.choices[0].message.content or "").strip())
-    except Exception as e:
-        logging.error(f"level guess: {e}")
-        return None
+    prompt = (
+        f"Оцени сложность корейского слова '{w}' (перевод: {translation}) по шкале TOPIK 1-6: "
+        f"1-2 базовые бытовые слова, 3-4 средние, 5-6 продвинутые/редкие. "
+        f"Ответь ОДНИМ числом от 1 до 6, без слов и знаков."
+    )
+    for extra in ({"reasoning_effort": "low"}, {}):
+        try:
+            resp = await client.chat.completions.create(
+                model=MODEL_NAME,
+                messages=[{"role": "user", "content": prompt}],
+                temperature=0.1,
+                max_tokens=64,
+                extra_body=extra,
+            )
+            text = (resp.choices[0].message.content or "").strip()
+            m = re.search(r"[1-6]", text)
+            if m:
+                return int(m.group(0))
+        except Exception as e:
+            logging.error(f"level guess: {e}")
+    return None
 
 
 async def ensure_level(word_id: int, word: str, translation: str) -> int | None:
