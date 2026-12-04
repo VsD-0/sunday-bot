@@ -337,6 +337,13 @@
         .dict-key { flex: 0 0 auto; min-width: 34px; padding: 8px 6px; border: 1px solid var(--tg-theme-hint-color); border-radius: 8px; background: var(--tg-theme-bg-color); color: var(--tg-theme-text-color); font-size: 16px; cursor: pointer; }
         .dict-key.sel { background: var(--tg-theme-button-color); color: var(--tg-theme-button-text-color); border-color: var(--tg-theme-button-color); }
         .dict-legend { margin-top: 8px; font-size: 12px; color: var(--tg-theme-hint-color); }
+        .card-examples { width: 100%; max-width: 320px; margin-top: 16px; display: flex; flex-direction: column; gap: 8px; }
+        .ex-title { font-size: 13px; font-weight: 700; color: var(--tg-theme-hint-color); text-transform: uppercase; letter-spacing: .5px; }
+        .ex-loading, .ex-empty { font-size: 13px; color: var(--tg-theme-hint-color); text-align: center; padding: 8px; }
+        .example-item { position: relative; background: var(--tg-theme-secondary-bg-color); border: 1px solid var(--tg-theme-hint-color); border-radius: 12px; padding: 10px 44px 10px 12px; }
+        .example-kr { font-size: 15px; font-weight: 600; color: var(--tg-theme-link-color); margin-bottom: 2px; }
+        .example-ru { font-size: 13px; color: var(--tg-theme-text-color); }
+        .ex-speak { position: absolute; right: 8px; top: 8px; width: 28px; height: 28px; font-size: 13px; }
         .topic-bar { display: flex; gap: 8px; overflow-x: auto; padding: 4px 2px 10px; }
         .topic-bar::-webkit-scrollbar { height: 6px; }
         .topic-bar::-webkit-scrollbar-track { background: var(--tg-theme-bg-color); border-radius: 6px; }
@@ -2185,12 +2192,14 @@
                         <button class="card-btn wrong" onclick="markCard(false)">❌ Не знаю</button>
                         <button class="card-btn correct" onclick="markCard(true)">✅ Знаю</button>
                     </div>
+                    <div class="card-examples" id="card-examples"></div>
                 </div>
             `;
 
             const fc = document.getElementById('flashcard');
             fc.onclick = () => fc.classList.toggle('flipped');
 
+            loadCardExamples(card.id);
             stopCardAudio();
             autoPlayCard(korean);
             const next = currentCards[currentCardIndex + 1];
@@ -2231,6 +2240,39 @@
                 console.error('Error updating SRS:', error);
             }
         }
+
+        // ===== ПРИМЕРЫ ПРЕДЛОЖЕНИЙ В КАРТОЧКАХ =====
+        async function loadCardExamples(wordId) {
+            const box = document.getElementById('card-examples');
+            if (!box) return;
+            box.innerHTML = '<div class="ex-loading">⏳ Примеры…</div>';
+            try {
+                const list = await fetchJSON(`${API_URL}/api/examples?word_id=${wordId}&user_id=${userId}`);
+                if (!Array.isArray(list) || !list.length) {
+                    box.innerHTML = '<div class="ex-empty">Примеров пока нет</div>';
+                    return;
+                }
+                box.innerHTML = '<div class="ex-title">📖 Примеры</div>' + list.map(e => `
+                    <div class="example-item">
+                        <div class="example-kr">${e.kr}</div>
+                        <div class="example-ru">${e.ru}</div>
+                        <button class="speak-btn ex-speak" data-text="${e.kr}">🔊</button>
+                    </div>`).join('');
+                box.querySelectorAll('.ex-speak').forEach(btn => {
+                    btn.onclick = async () => {
+                        const t = btn.dataset.text;
+                        btn.disabled = true;
+                        try {
+                            if (!playFromCache(t)) { await getAudioBlob(t); playFromCache(t); }
+                        } catch (err) { console.error('TTS error:', err); }
+                        finally { btn.disabled = false; }
+                    };
+                });
+            } catch (e) {
+                box.innerHTML = '<div class="ex-empty">Примеры недоступны</div>';
+            }
+        }
+
 
         // ===== ДИКТАНТ =====
         let dictRound = null;

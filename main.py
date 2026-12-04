@@ -182,6 +182,19 @@ async def init_db():
         await conn.execute(
             "CREATE INDEX IF NOT EXISTS idx_vocabulary_user_topic ON vocabulary (user_id, topic)"
         )
+        await conn.execute("""
+            CREATE TABLE IF NOT EXISTS examples (
+                id BIGSERIAL PRIMARY KEY,
+                word_id INTEGER NOT NULL REFERENCES vocabulary(id) ON DELETE CASCADE,
+                kr TEXT NOT NULL,
+                ru TEXT NOT NULL,
+                created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+                UNIQUE (word_id, kr)
+            )
+        """)
+        await conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_examples_word ON examples (word_id)"
+        )
     logging.info("Подключение к Supabase установлено.")
 
 # --- Авторизация Mini App (initData HMAC + сессионные токены) ---
@@ -827,6 +840,12 @@ async def learn_topic(user_id: int, topic: str) -> dict:
             [(user_id, kr, ru, datetime.now() + timedelta(days=1), topic) for kr, ru in words]
         )
         after = await conn.fetchval("SELECT COUNT(*) FROM vocabulary WHERE user_id=$1", user_id) or 0
+        rows = await conn.fetch(
+            "SELECT id, word, translation FROM vocabulary WHERE user_id=$1 AND word = ANY($2::text[])",
+            user_id, [kr for kr, _ in words]
+        )
+    for r in rows:
+        asyncio.create_task(ensure_examples(r["id"], r["word"], r["translation"]))
     return {"added": after - before, "total": after, "topic": topic}
 
 # ============================================
@@ -852,16 +871,20 @@ async def get_history_messages(user_id: int, limit: int = 10) -> list:
         return [{"role": r["role"], "content": r["content"]} for r in rows]
 
 
-async def save_word(user_id: int, word: str, translation: str, topic: str | None = None):
-    """Сохраняет новое слово в словарь."""
+async def save_word(user_id: int, word: str, translation: str, topic: str | None = None) -> int | None:
+    """Сохраняет слово (upsert) и возвращает его id для генерации примеров."""
     next_review = datetime.now() + timedelta(days=1)
     async with db_pool.acquire() as conn:
-        await conn.execute(
+        row = await conn.fetchrow(
             """INSERT INTO vocabulary (user_id, word, translation, interval, next_review, topic)
                VALUES ($1, $2, $3, $4, $5, $6)
-               ON CONFLICT (user_id, word) DO NOTHING""",
+               ON CONFLICT (user_id, word)
+               DO UPDATE SET translation = EXCLUDED.translation,
+                             topic = COALESCE(EXCLUDED.topic, vocabulary.topic)
+               RETURNING id""",
             user_id, word.strip(), translation.strip(), 1, next_review, topic
         )
+        return row["id"] if row else None
 
 
 async def get_due_words(user_id: int):
@@ -897,6 +920,92 @@ async def generate_voice(text: str) -> str:
     await communicate.save(filename)
     return filename
 
+# --- Примеры предложений ---
+_examples_sem = asyncio.Semaphore(2)
+
+
+def parse_examples_payload(text: str) -> list[dict]:
+    """Достаёт JSON-массив примеров из ответа LLM (терпит markdown-обёртки и мусор)."""
+    if not text:
+        return []
+    t = text.strip()
+    t = re.sub(r"^```(?:json)?\s*", "", t)
+    t = re.sub(r"\s*```$", "", t)
+    m = re.search(r"\[.*\]", t, re.S)
+    if not m:
+        return []
+    try:
+        data = json.loads(m.group(0))
+    except Exception:
+        return []
+    out = []
+    if isinstance(data, list):
+        for item in data[:3]:
+            if not isinstance(item, dict):
+                continue
+            kr = str(item.get("kr") or "").strip()
+            ru = str(item.get("ru") or "").strip()
+            if kr and ru and HANGUL_RE.search(kr):
+                out.append({"kr": kr[:200], "ru": ru[:200]})
+    return out
+
+
+async def generate_examples(word: str, translation: str) -> list[dict]:
+    prompt = (
+        f"Корейское слово: {word} (перевод: {translation}). "
+        f"Придумай 2-3 простых примера предложения с этим словом для новичка. "
+        f'Верни ТОЛЬКО JSON-массив вида [{{"kr": "...", "ru": "..."}}] '
+        f"без пояснений и без markdown."
+    )
+    try:
+        resp = await client.chat.completions.create(
+            model=MODEL_NAME,
+            messages=[{"role": "user", "content": prompt}],
+            temperature=0.7,
+            max_tokens=400,
+        )
+        return parse_examples_payload(resp.choices[0].message.content or "")
+    except Exception as e:
+        logging.error(f"examples generation: {e}")
+        return []
+
+
+async def ensure_examples(word_id: int, word: str, translation: str) -> list[dict]:
+    """Возвращает примеры слова; если их нет — генерирует и сохраняет (идемпотентно)."""
+    async with db_pool.acquire() as conn:
+        rows = await conn.fetch(
+            "SELECT kr, ru FROM examples WHERE word_id=$1 ORDER BY id", word_id
+        )
+    if rows:
+        return [{"kr": r["kr"], "ru": r["ru"]} for r in rows]
+    async with _examples_sem:
+        async with db_pool.acquire() as conn:
+            rows = await conn.fetch(
+                "SELECT kr, ru FROM examples WHERE word_id=$1 ORDER BY id", word_id
+            )
+        if rows:
+            return [{"kr": r["kr"], "ru": r["ru"]} for r in rows]
+        items = await generate_examples(word, translation)
+        if items:
+            async with db_pool.acquire() as conn:
+                await conn.executemany(
+                    "INSERT INTO examples (word_id, kr, ru) VALUES ($1,$2,$3) "
+                    "ON CONFLICT (word_id, kr) DO NOTHING",
+                    [(word_id, i["kr"], i["ru"]) for i in items]
+                )
+        return items
+
+
+@api.get("/api/examples")
+async def get_examples(word_id: int = Query(...), user_id: int = Depends(require_user)):
+    async with db_pool.acquire() as conn:
+        row = await conn.fetchrow(
+            "SELECT id, word, translation FROM vocabulary WHERE id=$1 AND user_id=$2",
+            word_id, user_id
+        )
+    if not row:
+        raise HTTPException(status_code=404, detail="word not found")
+    return await ensure_examples(row["id"], row["word"], row["translation"])
 
 # ============================================
 # 7. ОБРАБОТКА СООБЩЕНИЙ (LLM)
@@ -945,7 +1054,9 @@ async def process_and_reply(message: types.Message, user_id: int, prompt_text: s
             parts = re.split(r'\s*[—–-]\s*', first, maxsplit=1)
             translation = parts[1].strip() if len(parts) > 1 else first
             topic = guess_topic(korean, translation)
-            await save_word(user_id, korean, translation[:100], topic)
+            wid = await save_word(user_id, korean, translation[:100], topic)
+            if wid:
+                asyncio.create_task(ensure_examples(wid, korean, translation[:100]))
             if topic:
                 cleaned += f"\n🏷 Тема: {TOPICS[topic]['emoji']} {TOPICS[topic]['label']}"
 
