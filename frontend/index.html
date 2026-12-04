@@ -354,6 +354,13 @@
         .rel-group .rel-label { font-size: 12px; font-weight: 700; color: var(--tg-theme-hint-color); min-width: 76px; }
         .rel-input { width: 100%; padding: 10px; border-radius: 8px; border: 1px solid var(--tg-theme-hint-color); background: var(--tg-theme-bg-color); color: var(--tg-theme-text-color); font-size: 14px; margin-bottom: 10px; }
         .rel-field-label { font-size: 12px; font-weight: 600; color: var(--tg-theme-hint-color); margin-bottom: 4px; display: block; }
+        .lvl-badge { display: inline-flex; align-items: center; padding: 2px 8px; margin-top: 4px; margin-left: 4px; border-radius: 999px; border: 1px solid currentColor; background: var(--tg-theme-bg-color); font-size: 11px; font-weight: 700; cursor: pointer; }
+        .lvl-list { display: flex; flex-direction: column; gap: 10px; }
+        .lvl-row { display: flex; align-items: center; gap: 10px; }
+        .lvl-label { flex: 0 0 84px; font-size: 13px; font-weight: 700; }
+        .lvl-bar { flex: 1; height: 10px; border-radius: 6px; background: var(--tg-theme-bg-color); border: 1px solid var(--tg-theme-hint-color); overflow: hidden; }
+        .lvl-fill { height: 100%; border-radius: 6px; transition: width .4s ease; }
+        .lvl-count { flex: 0 0 56px; text-align: right; font-size: 12px; color: var(--tg-theme-hint-color); }
         .rel-headrow { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 6px; }
         .rel-status { display: flex; align-items: center; gap: 8px; font-size: 12px; margin: 0 0 10px; min-height: 18px; color: var(--tg-theme-hint-color); }
         .rel-status.ok { color: #27ae60; }
@@ -839,6 +846,7 @@
                    style="display:none" onchange="importVocabFile(this)">
         </div>
         <div class="topic-bar" id="topic-bar"></div>
+        <div class="topic-bar" id="level-bar"></div>
         <div id="vocab-content" class="loading">Загрузка данных...</div>
     </div>
     <!-- /vocab -->
@@ -1089,6 +1097,16 @@
             <div class="import-actions">
                 <button class="quiz-start-btn" style="margin-top:0" id="rel-save" onclick="saveRelations()">Сохранить</button>
                 <button class="card-btn" style="background:var(--tg-theme-secondary-bg-color);color:var(--tg-theme-text-color)" onclick="closeRelModal()">Отмена</button>
+            </div>
+        </div>
+    </div>
+    <div id="level-modal" class="import-modal">
+        <div class="import-card">
+            <h3>Уровень слова (TOPIK)</h3>
+            <p>1–2 — базовые, 3–4 — средние, 5–6 — продвинутые. «Авто» определит бот.</p>
+            <div class="tag-list" id="level-list"></div>
+            <div class="import-actions" style="margin-top:12px">
+                <button class="card-btn" style="background:var(--tg-theme-secondary-bg-color);color:var(--tg-theme-text-color)" onclick="closeLevelModal()">Закрыть</button>
             </div>
         </div>
     </div>
@@ -1736,6 +1754,7 @@
 
         function renderVocabTable(list) {
             renderTopicBar();
+            renderLevelBar();
             const container = document.getElementById('vocab-content');
             if (!list || list.length === 0) {
                 container.innerHTML = '<p class="empty">Ничего не найдено 🔍</p>';
@@ -1748,7 +1767,7 @@
                 const korean = extractKorean(w.word) || extractKorean(w.translation);
                 const t = w.topic && TOPICS[w.topic] ? TOPICS[w.topic] : null;
                 const badge = (w.id != null)
-                    ? `<button class="topic-badge ${t ? '' : 'none'}" onclick="openTagModal(${w.id})">${t ? t.emoji + ' ' + t.label : '🏷 тема'}</button>`
+                    ? `<button class="topic-badge ${t ? '' : 'none'}" onclick="openTagModal(${w.id})">${t ? t.emoji + ' ' + t.label : '🏷 тема'}</button>${levelBadge(w)}`
                     : '';
                 const rels = ((w.synonyms || []).length || (w.antonyms || []).length)
                     ? `<div class="rel-line">${relChips(w.synonyms, 'syn', false)}${relChips(w.antonyms, 'ant', false)}</div>`
@@ -1783,6 +1802,7 @@
             const q = norm(raw);
             let list = allWords;
             if (activeTopic !== 'all') list = list.filter(w => (w.topic || 'none') === activeTopic);
+            if (activeLevel !== 'all') list = list.filter(w => String(w.level || 'none') === activeLevel);
             if (q) {
                 const jamoQuery = expandJamo(decomposeHangul(raw));
                 list = list.filter(w => {
@@ -1986,7 +2006,8 @@
                 next_review: idx('next_review') !== -1 ? r[idx('next_review')] : undefined,
                 topic: idx('topic') !== -1 ? r[idx('topic')] : undefined,
                 synonyms: idx('synonyms') !== -1 ? r[idx('synonyms')] : undefined,
-                antonyms: idx('antonyms') !== -1 ? r[idx('antonyms')] : undefined
+                antonyms: idx('antonyms') !== -1 ? r[idx('antonyms')] : undefined,
+                level: idx('level') !== -1 ? r[idx('level')] : undefined
             }));
         }
 
@@ -2223,6 +2244,7 @@
                         <div class="flashcard" id="flashcard">
                             <div class="flashcard-face flashcard-front">
                                 <div class="flashcard-word">${card.word}</div>
+                                <div>${card.level ? `<span class="lvl-badge" style="color:${LEVEL_COLORS[card.level]}">TOPIK ${card.level}</span>` : ''}</div>
                                 <div class="flashcard-roman">${roman}</div>
                                 <div class="flashcard-hint">Нажмите, чтобы увидеть перевод</div>
                                 ${korean ? audioBtn : ''}
@@ -2288,6 +2310,82 @@
                 console.error('Error updating SRS:', error);
             }
         }
+
+        // ===== УРОВНИ TOPIK =====
+        const LEVEL_COLORS = { 1: '#4cd964', 2: '#34aadc', 3: '#5288c1', 4: '#f5a623', 5: '#ff6b5e', 6: '#cd2e3a' };
+        let activeLevel = 'all';
+        let levelWordId = null;
+
+        function levelCounts() {
+            const c = { all: allWords.length, none: 0 };
+            for (let i = 1; i <= 6; i++) c[i] = 0;
+            allWords.forEach(w => { const l = w.level || 'none'; c[l] = (c[l] || 0) + 1; });
+            return c;
+        }
+        function renderLevelBar() {
+            const bar = document.getElementById('level-bar');
+            if (!bar) return;
+            const c = levelCounts();
+            let html = `<button class="topic-chip ${activeLevel === 'all' ? 'sel' : ''}" onclick="setLevel('all')">🎚 Все <span class="cnt">${c.all}</span></button>`;
+            for (let i = 1; i <= 6; i++) {
+                const sel = activeLevel === String(i);
+                html += `<button class="topic-chip ${sel ? 'sel' : ''}" style="${sel ? '' : 'border-color:' + LEVEL_COLORS[i] + ';color:' + LEVEL_COLORS[i]}" onclick="setLevel('${i}')">T${i} <span class="cnt">${c[i] || 0}</span></button>`;
+            }
+            html += `<button class="topic-chip ${activeLevel === 'none' ? 'sel' : ''}" onclick="setLevel('none')">🎚 ? <span class="cnt">${c.none || 0}</span></button>`;
+            bar.innerHTML = html;
+        }
+        function setLevel(k) { activeLevel = k; filterVocab(); haptic('light'); }
+        function levelBadge(w) {
+            if (w.id == null) return '';
+            const lv = w.level;
+            const color = lv ? LEVEL_COLORS[lv] : 'var(--tg-theme-hint-color)';
+            return `<button class="lvl-badge" style="color:${color}" onclick="openLevelModal(${w.id})">${lv ? 'T' + lv : 'T?'}</button>`;
+        }
+        function openLevelModal(id) {
+            levelWordId = id;
+            const w = allWords.find(x => x.id === id);
+            const cur = w ? w.level : null;
+            let html = '';
+            for (let i = 1; i <= 6; i++) {
+                html += `<button class="tag-option ${cur === i ? 'sel' : ''}" style="${cur === i ? '' : 'color:' + LEVEL_COLORS[i]}" onclick="setWordLevel(${id},${i})">TOPIK ${i}</button>`;
+            }
+            html += `<button class="tag-option ${cur == null ? 'sel' : ''}" onclick="setWordLevel(${id},null)">🎚 Не указан</button>`;
+            html += `<button class="tag-option" onclick="setWordLevelAuto(${id})">🤖 Определить автоматически</button>`;
+            document.getElementById('level-list').innerHTML = html;
+            document.getElementById('level-modal').classList.add('show');
+        }
+        function closeLevelModal() { document.getElementById('level-modal').classList.remove('show'); levelWordId = null; }
+        async function applyLevel(id, lv) {
+            const w = allWords.find(x => x.id === id); if (w) w.level = lv;
+            const v = allVocabWords.find(x => x.id === id); if (v) v.level = lv;
+            store.set('vocab_' + userId, { ts: Date.now(), words: allVocabWords });
+            closeLevelModal(); filterVocab(); haptic('success');
+            showToast(lv ? 'Уровень: TOPIK ' + lv : 'Уровень сброшен');
+        }
+        async function setWordLevel(id, lv) {
+            try {
+                const res = await fetch(`${API_URL}/api/vocabulary/level`, {
+                    method: 'POST', headers: { 'Content-Type': 'application/json', ...authHeaders() },
+                    body: JSON.stringify({ word_id: id, level: lv })
+                });
+                if (!res.ok) throw new Error('HTTP ' + res.status);
+                const r = await res.json();
+                await applyLevel(id, r.level);
+            } catch (e) { haptic('error'); showToast('Не удалось.set уровень: ' + e.message); }
+        }
+        async function setWordLevelAuto(id) {
+            showToast('Определяю уровень…');
+            try {
+                const res = await fetch(`${API_URL}/api/vocabulary/level`, {
+                    method: 'POST', headers: { 'Content-Type': 'application/json', ...authHeaders() },
+                    body: JSON.stringify({ word_id: id, auto: true })
+                });
+                if (!res.ok) throw new Error('HTTP ' + res.status);
+                const r = await res.json();
+                await applyLevel(id, r.level);
+            } catch (e) { haptic('error'); showToast('Не удалось определить: ' + e.message); }
+        }
+
 
         // ===== СИНОНИМЫ И АНТОНИМЫ =====
         let relWordId = null;
@@ -2581,6 +2679,7 @@
                     <div class="stat-card"><span class="value">${Math.min(100, Math.round(stats.total))}%</span><span class="label">Прогресс (цель: 100)</span></div>
                 </div>
                 <div class="chart-container"><h3>Прогресс за неделю</h3><div class="chart" id="weekly-chart"></div></div>
+                <div class="chart-container"><h3>Прогресс по уровням TOPIK</h3><div class="lvl-list" id="lvl-list"></div></div>
             `;
             const chart = document.getElementById('weekly-chart');
             const weekly = stats.weekly || [];
@@ -2592,6 +2691,20 @@
                 bar.innerHTML = `<span class="count">${day.count}</span><span class="day">${day.day}</span>`;
                 chart.appendChild(bar);
             });
+            const levels = stats.levels || [];
+            const order = [1, 2, 3, 4, 5, 6, null];
+            document.getElementById('lvl-list').innerHTML = order.map(lv => {
+                const row = levels.find(x => (x.level == null ? null : x.level) === lv) || { total: 0, learned: 0 };
+                const total = row.total || 0, learned = row.learned || 0;
+                const pct = total ? Math.round(learned / total * 100) : 0;
+                const color = lv == null ? 'var(--tg-theme-hint-color)' : LEVEL_COLORS[lv];
+                const label = lv == null ? 'Без уровня' : 'TOPIK ' + lv;
+                return `<div class="lvl-row">
+                    <span class="lvl-label" style="color:${color}">${label}</span>
+                    <div class="lvl-bar"><div class="lvl-fill" style="width:${pct}%;background:${color}"></div></div>
+                    <span class="lvl-count">${learned}/${total}</span>
+                </div>`;
+            }).join('');
         }
 
         async function loadStats() {

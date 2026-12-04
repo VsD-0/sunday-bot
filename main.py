@@ -197,6 +197,10 @@ async def init_db():
         )
         await conn.execute("ALTER TABLE vocabulary ADD COLUMN IF NOT EXISTS synonyms TEXT")
         await conn.execute("ALTER TABLE vocabulary ADD COLUMN IF NOT EXISTS antonyms TEXT")
+        await conn.execute("ALTER TABLE vocabulary ADD COLUMN IF NOT EXISTS level SMALLINT")
+        await conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_vocabulary_user_level ON vocabulary (user_id, level)"
+        )
     logging.info("Подключение к Supabase установлено.")
 
 # --- Авторизация Mini App (initData HMAC + сессионные токены) ---
@@ -332,7 +336,7 @@ async def get_vocabulary(user_id: int = Depends(require_user), topic: str | None
     async with db_pool.acquire() as conn:
         if topic:
             rows = await conn.fetch(
-                "SELECT id, word, translation, next_review, topic, synonyms, antonyms FROM vocabulary "
+                "SELECT id, word, translation, next_review, topic, synonyms, antonyms, level FROM vocabulary "
                 "WHERE user_id = $1 AND topic = $2 ORDER BY id DESC LIMIT 500",
                 user_id, topic
             )
@@ -345,7 +349,8 @@ async def get_vocabulary(user_id: int = Depends(require_user), topic: str | None
         return [
             {"id": r["id"], "word": r["word"], "translation": r["translation"],
              "next_review": str(r["next_review"]), "topic": r["topic"],
-             "synonyms": parse_relations(r["synonyms"]), "antonyms": parse_relations(r["antonyms"])}
+             "synonyms": parse_relations(r["synonyms"]), "antonyms": parse_relations(r["antonyms"]),
+             "level": r["level"]}
             for r in rows
         ]
 
@@ -356,7 +361,7 @@ async def get_due_words_api(user_id: int = Depends(require_user)):
     """Возвращает слова для повторения (next_review <= now())."""
     async with db_pool.acquire() as conn:
         rows = await conn.fetch(
-            "SELECT id, word, translation, interval, next_review FROM vocabulary WHERE user_id = $1 AND next_review <= now() ORDER BY next_review ASC LIMIT 20",
+            "SELECT id, word, translation, interval, next_review, level FROM vocabulary WHERE user_id = $1 AND next_review <= now() ORDER BY next_review ASC LIMIT 20",
             user_id
         )
         return [
@@ -365,7 +370,8 @@ async def get_due_words_api(user_id: int = Depends(require_user)):
                 "word": r["word"],
                 "translation": r["translation"],
                 "interval": r["interval"],
-                "next_review": str(r["next_review"])
+                "next_review": str(r["next_review"]),
+                "level": r["level"]
             }
             for r in rows
         ]
@@ -439,7 +445,18 @@ async def get_stats(user_id: int = Depends(require_user)):
             count = next((r['count'] for r in week_data if r['day'] == day), 0)
             weekly.append({'day': day.strftime('%d.%m'), 'count': count})
 
-        return {"total": total, "due_today": due, "streak": streak, "weekly": weekly}
+        lvl_rows = await conn.fetch(
+            "SELECT level, COUNT(*) AS total, "
+            "COUNT(*) FILTER (WHERE interval >= 4) AS learned, "
+            "COUNT(*) FILTER (WHERE next_review <= now()) AS due "
+            "FROM vocabulary WHERE user_id = $1 GROUP BY level ORDER BY level",
+            user_id
+        )
+        levels = [
+            {"level": r["level"], "total": r["total"], "learned": r["learned"], "due": r["due"]}
+            for r in lvl_rows
+        ]
+        return {"total": total, "due_today": due, "streak": streak, "weekly": weekly, "levels": levels}
 
 
 # --- Челлендж (серверный прогресс) ---
@@ -481,7 +498,7 @@ async def complete_challenge(data: dict, identity: int = Depends(require_user)):
         return challenge_payload(row["completed"], day)
 
 # --- Экспорт / импорт словаря ---
-EXPORT_COLUMNS = ["word", "translation", "interval", "next_review", "created_at", "topic", "synonyms", "antonyms"]
+EXPORT_COLUMNS = ["word", "translation", "interval", "next_review", "created_at", "topic", "synonyms", "antonyms", "level"]
 IMPORT_MAX_WORDS = 2000
 
 
@@ -514,6 +531,7 @@ def _parse_import_word(item: dict) -> dict | None:
             "topic": topic,
             "synonyms": format_relations(syn) if syn is not None else None,
             "antonyms": format_relations(ant) if ant is not None else None,
+            "level": clamp_level(item.get("level")),
         }
 
 
@@ -524,7 +542,7 @@ async def export_vocabulary(user_id: int = Depends(require_user), format: str = 
         raise HTTPException(status_code=400, detail="format must be csv or json")
     async with db_pool.acquire() as conn:
         rows = await conn.fetch(
-            "SELECT word, translation, interval, next_review, created_at, topic, synonyms, antonyms "
+            "SELECT word, translation, interval, next_review, created_at, topic, synonyms, antonyms, level "
             "FROM vocabulary WHERE user_id = $1 ORDER BY id",
             user_id
         )
@@ -541,6 +559,7 @@ async def export_vocabulary(user_id: int = Depends(require_user), format: str = 
                 r["topic"] or "",
                 relations_to_text(parse_relations(r["synonyms"])),
                 relations_to_text(parse_relations(r["antonyms"])),
+                r["level"] if r["level"] is not None else "",
             ])
         content, media, ext = buf.getvalue(), "text/csv; charset=utf-8", "csv"
     else:
@@ -554,6 +573,7 @@ async def export_vocabulary(user_id: int = Depends(require_user), format: str = 
                 "topic": r["topic"],
                 "synonyms": parse_relations(r["synonyms"]),
                 "antonyms": parse_relations(r["antonyms"]),
+                "level": r["level"],
             }
             for r in rows
         ], ensure_ascii=False, indent=2)
@@ -595,17 +615,18 @@ async def import_vocabulary(data: dict, identity: int = Depends(require_user)):
             if mode == "replace":
                 await conn.execute("DELETE FROM vocabulary WHERE user_id = $1", user_id)
             await conn.executemany(
-                """INSERT INTO vocabulary (user_id, word, translation, interval, next_review, topic, synonyms, antonyms)
-                   VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+                """INSERT INTO vocabulary (user_id, word, translation, interval, next_review, topic, synonyms, antonyms, level)
+                   VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
                    ON CONFLICT (user_id, word)
                    DO UPDATE SET translation = EXCLUDED.translation,
                                  interval = EXCLUDED.interval,
                                  next_review = EXCLUDED.next_review,
                                  topic = EXCLUDED.topic,
                                  synonyms = COALESCE(EXCLUDED.synonyms, vocabulary.synonyms),
-                                 antonyms = COALESCE(EXCLUDED.antonyms, vocabulary.antonyms)""",
+                                 antonyms = COALESCE(EXCLUDED.antonyms, vocabulary.antonyms),
+                                 level = COALESCE(EXCLUDED.level, vocabulary.level)""",
                 [(user_id, p["word"], p["translation"], p["interval"], p["next_review"],
-                  p["topic"], p["synonyms"], p["antonyms"]) for p in parsed]
+                  p["topic"], p["synonyms"], p["antonyms"], p["level"]) for p in parsed]
             )
     return {"imported": len(parsed), "skipped": skipped, "mode": mode}
 
@@ -860,7 +881,86 @@ async def learn_topic(user_id: int, topic: str) -> dict:
     for r in rows:
         asyncio.create_task(ensure_examples(r["id"], r["word"], r["translation"]))
         asyncio.create_task(ensure_relations(r["id"], r["word"], r["translation"]))
+        asyncio.create_task(ensure_level(r["id"], r["word"], r["translation"]))
     return {"added": after - before, "total": after, "topic": topic}
+
+# ============================================
+# 4d. УРОВНИ СЛОЖНОСТИ (TOPIK 1-6)
+# ============================================
+_LEVEL_PACKS = {
+    1: ["물", "밥", "빵", "집", "개", "고양이", "사과", "우유", "차", "커피", "가족", "아버지", "어머니",
+        "학교", "책", "사람", "이름", "오늘", "내일", "지금", "아침", "저녁", "크다", "작다", "좋다",
+        "가다", "오다", "먹다", "마시다", "보다", "하다", "있다", "없다", "사랑", "친구", "선생님", "학생",
+        "하나", "둘", "셋", "고기", "생선", "채소", "과일", "계란", "소금", "설탕", "식당",
+        "형", "누나", "동생", "아들", "딸", "남편", "아내", "할머니", "할아버지", "부모님"],
+    2: ["버스", "지하철", "택시", "기차", "비행기", "자전거", "자동차", "역", "정류장", "표", "길", "교통",
+        "운전", "날씨", "비", "눈", "바다", "산", "문", "창문", "손", "발", "머리", "마음", "행복", "감사",
+        "영화", "음악", "노래", "춤", "그림", "사진", "전화", "텔레비전"],
+    3: ["회사", "일", "직장", "사무실", "회의", "월급", "사장님", "동료", "출근", "퇴근", "휴가", "컴퓨터",
+        "책상", "의자", "업무", "경제", "시장", "가격", "돈", "은행", "카드", "영수증", "계약", "서류",
+        "보고서", "발표", "준비", "계획", "목표", "성공", "실패"],
+    4: ["환경", "오염", "쓰레기", "재활용", "에너지", "자원", "기후", "온난화", "인구", "출산", "고령화",
+        "복지", "보험", "세금", "투자", "주식", "부동산", "대출", "이자", "환율", "무역", "수출", "수입",
+        "경쟁", "독점", "규제", "정책", "법률", "판결", "변호사", "검사"],
+    5: ["철학", "윤리", "도덕", "양심", "정의", "평등", "자유", "민주주의", "독재", "혁명", "이념", "사상",
+        "종교", "신념", "미신", "전통", "풍습", "유산", "문명", "제국", "왕조", "귀족", "평민", "노예",
+        "해방", "식민", "침략", "저항", "동맹", "조약"],
+    6: ["형이상학", "존재론", "인식론", "변증법", "유물론", "관념론", "실증주의", "해석학", "기호학", "담론",
+        "패러다임", "알레고리", "은유", "환유", "역설", "아이러니", "카타르시스", "미메시스", "아포리아", "헤게모니"],
+}
+LEVEL_SEED = {}
+for _lv, _ws in _LEVEL_PACKS.items():
+    for _w in _ws:
+        LEVEL_SEED.setdefault(_w, _lv)
+for _key, _lv in (("food", 1), ("family", 1), ("transport", 2), ("work", 3)):
+    for _kr, _ru in TOPICS[_key]["words"]:
+        LEVEL_SEED.setdefault(_kr, _lv)
+for _kr, _ru in DICTATION_POOL:
+    LEVEL_SEED.setdefault(_kr, 1)
+
+
+def clamp_level(v) -> int | None:
+    try:
+        n = int(v)
+    except (TypeError, ValueError):
+        return None
+    return n if 1 <= n <= 6 else None
+
+
+async def guess_level(word: str, translation: str) -> int | None:
+    w = (word or "").strip()
+    if w in LEVEL_SEED:
+        return LEVEL_SEED[w]
+    try:
+        resp = await client.chat.completions.create(
+            model=MODEL_NAME,
+            messages=[{"role": "user", "content": (
+                f"Оцени сложность корейского слова '{w}' (перевод: {translation}) по шкале TOPIK 1-6: "
+                f"1-2 базовые бытовые слова, 3-4 средние, 5-6 продвинутые/редкие. "
+                f"Верни ТОЛЬКО одно целое число 1-6."
+            )}],
+            temperature=0.1,
+            max_tokens=16,
+            extra_body={"reasoning_effort": "low"},
+        )
+        return clamp_level((resp.choices[0].message.content or "").strip())
+    except Exception as e:
+        logging.error(f"level guess: {e}")
+        return None
+
+
+async def ensure_level(word_id: int, word: str, translation: str) -> int | None:
+    async with db_pool.acquire() as conn:
+        row = await conn.fetchrow("SELECT level FROM vocabulary WHERE id=$1", word_id)
+    if not row:
+        return None
+    if row["level"] is not None:
+        return row["level"]
+    lv = await guess_level(word, translation)
+    if lv is not None:
+        async with db_pool.acquire() as conn:
+            await conn.execute("UPDATE vocabulary SET level=$1 WHERE id=$2", lv, word_id)
+    return lv
 
 # ============================================
 # 5. РАБОТА С БАЗОЙ ДАННЫХ (Supabase)
@@ -885,18 +985,20 @@ async def get_history_messages(user_id: int, limit: int = 10) -> list:
         return [{"role": r["role"], "content": r["content"]} for r in rows]
 
 
-async def save_word(user_id: int, word: str, translation: str, topic: str | None = None) -> int | None:
-    """Сохраняет слово (upsert) и возвращает его id для генерации примеров."""
+async def save_word(user_id: int, word: str, translation: str, topic: str | None = None,
+                    level: int | None = None) -> int | None:
+    """Сохраняет слово (upsert) и возвращает его id."""
     next_review = datetime.now() + timedelta(days=1)
     async with db_pool.acquire() as conn:
         row = await conn.fetchrow(
-            """INSERT INTO vocabulary (user_id, word, translation, interval, next_review, topic)
-               VALUES ($1, $2, $3, $4, $5, $6)
+            """INSERT INTO vocabulary (user_id, word, translation, interval, next_review, topic, level)
+               VALUES ($1, $2, $3, $4, $5, $6, $7)
                ON CONFLICT (user_id, word)
                DO UPDATE SET translation = EXCLUDED.translation,
-                             topic = COALESCE(EXCLUDED.topic, vocabulary.topic)
+                             topic = COALESCE(EXCLUDED.topic, vocabulary.topic),
+                             level = COALESCE(EXCLUDED.level, vocabulary.level)
                RETURNING id""",
-            user_id, word.strip(), translation.strip(), 1, next_review, topic
+            user_id, word.strip(), translation.strip(), 1, next_review, topic, level
         )
         return row["id"] if row else None
 
@@ -1219,6 +1321,28 @@ async def ensure_relations(word_id: int, word: str, translation: str, force: boo
             )
         return {"synonyms": syn, "antonyms": ant, "status": "ok" if (syn or ant) else "empty"}
 
+@api.post("/api/vocabulary/level")
+async def set_word_level(data: dict, user_id: int = Depends(require_user)):
+    word_id = data.get("word_id")
+    if not word_id:
+        raise HTTPException(status_code=400, detail="missing word_id")
+    async with db_pool.acquire() as conn:
+        row = await conn.fetchrow(
+            "SELECT word, translation FROM vocabulary WHERE id=$1 AND user_id=$2", word_id, user_id
+        )
+    if not row:
+        raise HTTPException(status_code=404, detail="word not found")
+    if data.get("auto"):
+        async with db_pool.acquire() as conn:
+            await conn.execute("UPDATE vocabulary SET level=NULL WHERE id=$1", word_id)
+        lv = await ensure_level(word_id, row["word"], row["translation"])
+    else:
+        lv = clamp_level(data.get("level"))
+        async with db_pool.acquire() as conn:
+            await conn.execute(
+                "UPDATE vocabulary SET level=$1 WHERE id=$2 AND user_id=$3", lv, word_id, user_id
+            )
+    return {"level": lv}
 
 @api.get("/api/relations")
 async def get_relations(
@@ -1309,10 +1433,15 @@ async def process_and_reply(message: types.Message, user_id: int, prompt_text: s
             parts = re.split(r'\s*[—–-]\s*', first, maxsplit=1)
             translation = parts[1].strip() if len(parts) > 1 else first
             topic = guess_topic(korean, translation)
-            wid = await save_word(user_id, korean, translation[:100], topic)
+            seed_level = LEVEL_SEED.get(korean)
+            wid = await save_word(user_id, korean, translation[:100], topic, seed_level)
             if wid:
                 asyncio.create_task(ensure_examples(wid, korean, translation[:100]))
                 asyncio.create_task(ensure_relations(wid, korean, translation[:100]))
+                if seed_level is None:
+                    asyncio.create_task(ensure_level(wid, korean, translation[:100]))
+            if seed_level:
+                cleaned += f"\n🎚 Уровень: TOPIK {seed_level}"
             if topic:
                 cleaned += f"\n🏷 Тема: {TOPICS[topic]['emoji']} {TOPICS[topic]['label']}"
 
