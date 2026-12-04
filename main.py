@@ -218,6 +218,10 @@ async def init_db():
         if seed_updates:
             await conn.executemany("UPDATE vocabulary SET level=$1 WHERE id=$2", seed_updates)
             logging.info(f"level seed backfill: {len(seed_updates)} words")
+        await conn.execute("ALTER TABLE vocabulary ADD COLUMN IF NOT EXISTS fav BOOLEAN NOT NULL DEFAULT FALSE")
+        await conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_vocabulary_user_fav ON vocabulary (user_id, fav) WHERE fav"
+        )
     logging.info("Подключение к Supabase установлено.")
 
 # --- Авторизация Mini App (initData HMAC + сессионные токены) ---
@@ -371,6 +375,7 @@ async def get_vocabulary(user_id: int = Depends(require_user), topic: str | None
             "synonyms": parse_relations(d.get("synonyms")),
             "antonyms": parse_relations(d.get("antonyms")),
             "level": d.get("level"),
+            "fav": bool(d.get("fav")),
         })
     return out
 
@@ -522,7 +527,7 @@ async def complete_challenge(data: dict, identity: int = Depends(require_user)):
         return challenge_payload(row["completed"], day)
 
 # --- Экспорт / импорт словаря ---
-EXPORT_COLUMNS = ["word", "translation", "interval", "next_review", "created_at", "topic", "synonyms", "antonyms", "level"]
+EXPORT_COLUMNS = ["word", "translation", "interval", "next_review", "created_at", "topic", "synonyms", "antonyms", "level", "fav"]
 IMPORT_MAX_WORDS = 2000
 
 
@@ -556,8 +561,8 @@ def _parse_import_word(item: dict) -> dict | None:
             "synonyms": format_relations(syn) if syn is not None else None,
             "antonyms": format_relations(ant) if ant is not None else None,
             "level": clamp_level(item.get("level")),
+            "fav": None if item.get("fav") is None else str(item.get("fav")).lower() in ("1", "true", "да", "yes"),
         }
-
 
 @api.get("/api/export")
 async def export_vocabulary(user_id: int = Depends(require_user), format: str = Query("json")):
@@ -584,6 +589,7 @@ async def export_vocabulary(user_id: int = Depends(require_user), format: str = 
                 relations_to_text(parse_relations(r["synonyms"])),
                 relations_to_text(parse_relations(r["antonyms"])),
                 r["level"] if r["level"] is not None else "",
+                1 if r["fav"] else 0,
             ])
         content, media, ext = buf.getvalue(), "text/csv; charset=utf-8", "csv"
     else:
@@ -598,6 +604,7 @@ async def export_vocabulary(user_id: int = Depends(require_user), format: str = 
                 "synonyms": parse_relations(r["synonyms"]),
                 "antonyms": parse_relations(r["antonyms"]),
                 "level": r["level"],
+                "fav": bool(r["fav"]),
             }
             for r in rows
         ], ensure_ascii=False, indent=2)
@@ -639,8 +646,8 @@ async def import_vocabulary(data: dict, identity: int = Depends(require_user)):
             if mode == "replace":
                 await conn.execute("DELETE FROM vocabulary WHERE user_id = $1", user_id)
             await conn.executemany(
-                """INSERT INTO vocabulary (user_id, word, translation, interval, next_review, topic, synonyms, antonyms, level)
-                   VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+                """INSERT INTO vocabulary (user_id, word, translation, interval, next_review, topic, synonyms, antonyms, level, fav)
+                   VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
                    ON CONFLICT (user_id, word)
                    DO UPDATE SET translation = EXCLUDED.translation,
                                  interval = EXCLUDED.interval,
@@ -648,9 +655,10 @@ async def import_vocabulary(data: dict, identity: int = Depends(require_user)):
                                  topic = EXCLUDED.topic,
                                  synonyms = COALESCE(EXCLUDED.synonyms, vocabulary.synonyms),
                                  antonyms = COALESCE(EXCLUDED.antonyms, vocabulary.antonyms),
-                                 level = COALESCE(EXCLUDED.level, vocabulary.level)""",
+                                 level = COALESCE(EXCLUDED.level, vocabulary.level)
+                                 fav = COALESCE(EXCLUDED.fav, vocabulary.fav)""",
                 [(user_id, p["word"], p["translation"], p["interval"], p["next_review"],
-                  p["topic"], p["synonyms"], p["antonyms"], p["level"]) for p in parsed]
+                  p["topic"], p["synonyms"], p["antonyms"], p["level"], p["fav"]) for p in parsed]
             )
     return {"imported": len(parsed), "skipped": skipped, "mode": mode}
 
@@ -1374,6 +1382,20 @@ async def set_word_level(data: dict, user_id: int = Depends(require_user)):
                 "UPDATE vocabulary SET level=$1 WHERE id=$2 AND user_id=$3", lv, word_id, user_id
             )
     return {"level": lv}
+
+@api.post("/api/vocabulary/fav")
+async def set_word_fav(data: dict, user_id: int = Depends(require_user)):
+    word_id = data.get("word_id")
+    if not word_id:
+        raise HTTPException(status_code=400, detail="missing word_id")
+    fav = bool(data.get("fav"))
+    async with db_pool.acquire() as conn:
+        res = await conn.execute(
+            "UPDATE vocabulary SET fav=$1 WHERE id=$2 AND user_id=$3", fav, word_id, user_id
+        )
+    if res == "UPDATE 0":
+        raise HTTPException(status_code=404, detail="word not found")
+    return {"fav": fav}
 
 @api.post("/api/levels/backfill")
 async def backfill_levels(user_id: int = Depends(require_user)):

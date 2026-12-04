@@ -361,6 +361,11 @@
         .lvl-bar { flex: 1; height: 10px; border-radius: 6px; background: var(--tg-theme-bg-color); border: 1px solid var(--tg-theme-hint-color); overflow: hidden; }
         .lvl-fill { height: 100%; border-radius: 6px; transition: width .4s ease; }
         .lvl-count { flex: 0 0 56px; text-align: right; font-size: 12px; color: var(--tg-theme-hint-color); }
+        .fav-btn { background: transparent; color: var(--tg-theme-hint-color); border: none; font-size: 16px; cursor: pointer; padding: 2px 4px; transition: transform .15s, color .2s; }
+        .fav-btn.on { color: #f5c518; }
+        .fav-btn:active { transform: scale(1.25); }
+        .fav-count { font-size: 13px; color: var(--tg-theme-hint-color); margin-top: -8px; }
+        .fav-empty { text-align: center; color: var(--tg-theme-hint-color); padding: 30px 10px; font-size: 14px; line-height: 1.6; }
         .rel-headrow { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 6px; }
         .rel-status { display: flex; align-items: center; gap: 8px; font-size: 12px; margin: 0 0 10px; min-height: 18px; color: var(--tg-theme-hint-color); }
         .rel-status.ok { color: #27ae60; }
@@ -823,6 +828,7 @@
     <!-- ============================================ -->
     <div class="tabs">
         <button class="tab active" data-section="vocab">📚 Мои слова</button>
+        <button class="tab" data-section="fav">★ Избранное</button>
         <button class="tab" data-section="hangul">🔤 Хангыль</button>
         <button class="tab" data-section="cards">🎴 Карточки</button>
         <button class="tab" data-section="rules">📖 Правила</button>
@@ -856,6 +862,13 @@
         <div id="vocab-content" class="loading">Загрузка данных...</div>
     </div>
     <!-- /vocab -->
+
+    <div id="fav" class="section">
+        <h2>★ Избранные слова</h2>
+        <p class="fav-count" id="fav-count"></p>
+        <div id="fav-content" class="loading">Загрузка...</div>
+    </div>
+    <!-- /fav -->
 
     <!-- ============================================ -->
     <!-- СЕКЦИЯ 2: ХАНГЫЛЬ (Алфавит) -->
@@ -1751,6 +1764,7 @@
                 allVocabWords = cached.words;
                 allWords = cached.words;
                 renderVocabTable(allWords);
+                syncFavView();
             } else {
                 document.getElementById('vocab-content').innerHTML =
                     '<p class="loading">Подключаемся к серверу…</p>';
@@ -1761,6 +1775,7 @@
                 allWords = words;
                 store.set(cacheKey, { ts: Date.now(), words });
                 renderVocabTable(allWords);
+                syncFavView();
                 setNetState('online');
             } catch (error) {
                 if (/вход/i.test(error.message)) { renderLoginPrompt('vocab-content'); return; }
@@ -1774,12 +1789,13 @@
             }
         }
 
-        function renderVocabTable(list) {
-            renderTopicBar();
-            renderLevelBar();
-            const container = document.getElementById('vocab-content');
+        function renderVocabTable(list, containerId = 'vocab-content') {
+            if (containerId === 'vocab-content') { renderTopicBar(); renderLevelBar(); }
+            const container = document.getElementById(containerId);
             if (!list || list.length === 0) {
-                container.innerHTML = '<p class="empty">Ничего не найдено 🔍</p>';
+                container.innerHTML = containerId === 'fav-content'
+                    ? '<p class="fav-empty">Пока нет избранных слов.<br>Нажми ★ рядом со словом во вкладке «Мои слова», чтобы добавить его сюда.</p>'
+                    : '<p class="empty">Ничего не найдено 🔍</p>';
                 return;
             }
             let html = `<table><tr><th>Слово</th><th>Перевод</th><th>Повтор</th><th></th></tr>`;
@@ -1796,11 +1812,13 @@
                     : '';
                 const relEdit = (w.id != null)
                     ? `<button class="speak-btn rel-edit" data-id="${w.id}" title="Синонимы/антонимы">↔</button>` : '';
+                const favBtn = (w.id != null)
+                    ? `<button class="fav-btn ${w.fav ? 'on' : ''}" data-id="${w.id}" title="${w.fav ? 'Убрать из избранного' : 'В избранное'}">${w.fav ? '★' : '☆'}</button>` : '';
                 html += `<tr>
                     <td class="kr-word">${w.word}<br><span class="roman">${romanize(korean || w.word)}</span><br>${badge}</td>
                     <td>${w.translation}${rels}</td>
                     <td class="date">${dateStr}</td>
-                    <td>${korean ? `<button class="speak-btn" data-word="${korean}">🔊</button>` : ''}${relEdit}</td>
+                    <td>${favBtn}${korean ? `<button class="speak-btn" data-word="${korean}">🔊</button>` : ''}${relEdit}</td>
                 </tr>`;
             });
             html += `</table>`;
@@ -1816,6 +1834,9 @@
             });
             container.querySelectorAll('.rel-edit').forEach(btn => {
                 btn.onclick = () => openRelModal(Number(btn.dataset.id));
+            });
+            container.querySelectorAll('.fav-btn').forEach(btn => {
+                btn.onclick = () => toggleFav(Number(btn.dataset.id));
             });
         }
 
@@ -2029,7 +2050,8 @@
                 topic: idx('topic') !== -1 ? r[idx('topic')] : undefined,
                 synonyms: idx('synonyms') !== -1 ? r[idx('synonyms')] : undefined,
                 antonyms: idx('antonyms') !== -1 ? r[idx('antonyms')] : undefined,
-                level: idx('level') !== -1 ? r[idx('level')] : undefined
+                level: idx('level') !== -1 ? r[idx('level')] : undefined,
+                fav: idx('fav') !== -1 ? r[idx('fav')] : undefined
             }));
         }
 
@@ -2355,6 +2377,49 @@
             showToast('Повторяю запрос…');
             fetch(API_URL + '/health', { cache: 'no-store' }).catch(() => {});
             loadVocabulary(); loadCards(); loadStats(); loadChallenge();
+        }
+
+        // ===== ИЗБРАННОЕ =====
+        function favWords() { return allWords.filter(w => w.fav); }
+        function syncFavView() {
+            const sec = document.getElementById('fav');
+            if (sec && sec.classList.contains('active')) renderFav();
+            else {
+                const cnt = document.getElementById('fav-count');
+                if (cnt) cnt.textContent = favWords().length ? `Избранных слов: ${favWords().length}` : '';
+            }
+        }
+        function renderFav() {
+            const list = favWords();
+            const cnt = document.getElementById('fav-count');
+            if (cnt) cnt.textContent = list.length ? `Избранных слов: ${list.length}` : '';
+            renderVocabTable(list, 'fav-content');
+        }
+        function refreshTables() { filterVocab(); syncFavView(); }
+        async function toggleFav(id) {
+            const w = allWords.find(x => x.id === id);
+            if (!w) return;
+            const next = !w.fav;
+            w.fav = next;
+            const v = allVocabWords.find(x => x.id === id); if (v) v.fav = next;
+            store.set('vocab_' + userId, { ts: Date.now(), words: allVocabWords });
+            haptic(next ? 'success' : 'light');
+            refreshTables();
+            try {
+                const res = await fetch(`${API_URL}/api/vocabulary/fav`, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json', ...authHeaders() },
+                    body: JSON.stringify({ word_id: id, fav: next })
+                });
+                if (!res.ok) throw new Error('HTTP ' + res.status);
+                showToast(next ? 'Добавлено в избранное ★' : 'Убрано из избранного');
+            } catch (e) {
+                w.fav = !next; if (v) v.fav = !next;
+                store.set('vocab_' + userId, { ts: Date.now(), words: allVocabWords });
+                refreshTables();
+                haptic('error');
+                showToast('Не удалось изменить избранное: ' + e.message);
+            }
         }
 
 
@@ -3059,6 +3124,7 @@
                     userInteracted = true;
                     if (!dictRound) nextDictation();
                 }
+                if (tab.dataset.section === 'fav') renderFav();
             });
         });
 
