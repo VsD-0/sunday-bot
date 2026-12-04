@@ -800,6 +800,10 @@
         .offline-pill.waking { background: #f39c12; }
         .offline-pill.show { display: block; }
         .offline-pill.show { cursor: pointer; }
+        .net-info { display: flex; flex-direction: column; gap: 6px; margin-bottom: 10px; }
+        .net-row { display: flex; justify-content: space-between; gap: 10px; font-size: 12px; color: var(--tg-theme-hint-color); }
+        .net-row b { color: var(--tg-theme-text-color); font-weight: 600; text-align: right; word-break: break-all; }
+        .net-ping { margin: 0 0 12px; padding: 10px; border-radius: 10px; background: var(--tg-theme-bg-color); border: 1px solid var(--tg-theme-hint-color); font: 500 11px/1.6 ui-monospace, Consolas, monospace; color: var(--tg-theme-link-color); white-space: pre-wrap; max-height: 120px; overflow: auto; }
 
         /* Скроллбары в палитре приложения */
         ::-webkit-scrollbar { width: 8px; height: 8px; }
@@ -1099,6 +1103,19 @@
             <div class="import-actions">
                 <button class="quiz-start-btn" style="margin-top:0" id="rel-save" onclick="saveRelations()">Сохранить</button>
                 <button class="card-btn" style="background:var(--tg-theme-secondary-bg-color);color:var(--tg-theme-text-color)" onclick="closeRelModal()">Отмена</button>
+            </div>
+        </div>
+    </div>
+    <div id="net-modal" class="import-modal">
+        <div class="import-card">
+            <h3>Диагностика сети</h3>
+            <div id="net-info" class="net-info"></div>
+            <pre id="net-ping" class="net-ping"></pre>
+            <div class="import-actions">
+                <button class="quiz-start-btn" style="margin-top:0" onclick="pingNet('/health')">Пинг /health</button>
+                <button class="card-btn" style="background:var(--tg-theme-secondary-bg-color);color:var(--tg-theme-text-color)" onclick="pingNet('/api/version')">Пинг /api/version</button>
+                <button class="card-btn" style="background:var(--tg-theme-secondary-bg-color);color:var(--tg-theme-text-color)" onclick="retryServer();closeNetModal()">Повторить загрузку</button>
+                <button class="card-btn" style="background:var(--tg-theme-secondary-bg-color);color:var(--tg-theme-text-color)" onclick="closeNetModal()">Закрыть</button>
             </div>
         </div>
     </div>
@@ -1746,7 +1763,8 @@
                 setNetState('online');
             } catch (error) {
                 if (/вход/i.test(error.message)) { renderLoginPrompt('vocab-content'); return; }
-                setNetState(navigator.onLine ? 'stale' : 'offline');
+                setNetState(navigator.onLine ? 'stale' : 'offline', null, error.message);
+                scheduleAutoRetry();
                 if (!cached || !cached.words) {
                     document.getElementById('vocab-content').innerHTML =
                         `<p class="error">Не удалось получить слова.<br><small>${error.message}</small><br>
@@ -2334,6 +2352,7 @@
         }
         function retryServer() {
             showToast('Повторяю запрос…');
+            fetch(API_URL + '/health', { cache: 'no-store' }).catch(() => {});
             loadVocabulary(); loadCards(); loadStats(); loadChallenge();
         }
 
@@ -3089,10 +3108,31 @@
         }
 
         // ===== СЕТЬ С ПОВТОРАМИ (бесплатный Render засыпает) =====
-        async function fetchJSON(url, { retries = 4, timeout = 45000 } = {}) {
+                let lastNetError = '';
+        let autoRetryTimer = null;
+
+        function shortErr(e) {
+            e = String(e);
+            const http = e.match(/HTTP \d+/);
+            if (http) return http[0];
+            if (/abort/i.test(e)) return 'таймаут';
+            if (/Failed to fetch|NetworkError|load failed/i.test(e)) return 'сеть';
+            if (/вход/i.test(e)) return 'вход';
+            return e.slice(0, 24);
+        }
+        function scheduleAutoRetry() {
+            if (autoRetryTimer) return;
+            autoRetryTimer = setTimeout(() => {
+                autoRetryTimer = null;
+                if (navigator.onLine && userId) { loadVocabulary(); loadStats(); }
+            }, 20000);
+        }
+
+        async function fetchJSON(url, { retries = 6, timeout = 75000 } = {}) {
             if (!navigator.onLine) throw new Error('Офлайн');
             let lastErr;
             for (let i = 0; i <= retries; i++) {
+                if (i === 0) fetch(API_URL + '/health', { cache: 'no-store' }).catch(() => {});
                 const ctrl = new AbortController();
                 const timer = setTimeout(() => ctrl.abort(), timeout);
                 try {
@@ -3100,12 +3140,12 @@
                         signal: ctrl.signal,
                         headers: { 'ngrok-skip-browser-warning': 'true', ...authHeaders() }
                     });
+                    clearTimeout(timer);
                     if (res.status === 401) {
                         sessionToken = null; store.set('sunday_session', null);
                         userId = null; updateAuthUI();
                         throw new Error('Требуется вход через Telegram');
                     }
-                    clearTimeout(timer);
                     if (res.status === 503) {
                         let body = null;
                         try { body = await res.clone().json(); } catch (e) {}
@@ -3116,34 +3156,71 @@
                 } catch (e) {
                     clearTimeout(timer);
                     lastErr = e;
-                    if (e.message === 'Офлайн' || !navigator.onLine) break;
+                    if (e.message === 'Офлайн' || /вход/i.test(e.message) || !navigator.onLine) break;
                     if (i < retries) {
                         setNetState('waking', i + 1);
-                        await new Promise(r => setTimeout(r, 3000 + i * 2000));
+                        await new Promise(r => setTimeout(r, 4000 + i * 3000));
                     }
                 }
             }
             throw lastErr;
         }
 
-        function setNetState(state, attempt) {
+        function setNetState(state, attempt, detail) {
             const pill = document.getElementById('offline-pill');
             pill.classList.remove('waking');
-            if (state === 'online') { pill.classList.remove('show'); return; }
+            if (detail) lastNetError = detail;
+            if (state === 'online') {
+                pill.classList.remove('show');
+                lastNetError = '';
+                if (autoRetryTimer) { clearTimeout(autoRetryTimer); autoRetryTimer = null; }
+                return;
+            }
             const cached = store.get('vocab_' + userId);
             const time = cached?.ts
                 ? new Date(cached.ts).toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' })
                 : '';
+            let text;
             if (state === 'waking') {
-                pill.textContent = `Сервер просыпается… попытка ${attempt}`;
+                text = `Сервер просыпается… попытка ${attempt}`;
                 pill.classList.add('waking');
             } else if (state === 'offline') {
-                pill.textContent = time ? `Офлайн · слова от ${time}` : 'Офлайн';
+                text = time ? `Офлайн · слова от ${time}` : 'Офлайн';
             } else {
-                pill.textContent = time ? `Сервер недоступен · слова от ${time}` : 'Сервер недоступен';
+                text = time ? `Сервер недоступен · слова от ${time}` : 'Сервер недоступен';
                 pill.classList.add('waking');
             }
+            if (state !== 'waking' && lastNetError) text += ' · ' + shortErr(lastNetError);
+            pill.textContent = text;
+            pill.title = lastNetError || '';
             pill.classList.add('show');
+        }
+
+        function netRow(k, v) {
+            return `<div class="net-row"><span>${k}</span><b>${String(v).replace(/</g, '&lt;')}</b></div>`;
+        }
+        function renderNetInfo() {
+            const cached = store.get('vocab_' + userId);
+            document.getElementById('net-info').innerHTML =
+                netRow('API', API_URL) +
+                netRow('Последняя ошибка', lastNetError || '—') +
+                netRow('Сеть', navigator.onLine ? 'online' : 'offline') +
+                netRow('user_id', userId ?? '—') +
+                netRow('Кэш слов', cached?.ts ? new Date(cached.ts).toLocaleString('ru-RU') : '—');
+        }
+        function openNetModal() { document.getElementById('net-modal').classList.add('show'); renderNetInfo(); }
+        function closeNetModal() { document.getElementById('net-modal').classList.remove('show'); }
+        async function pingNet(path) {
+            const out = document.getElementById('net-ping');
+            out.textContent = 'Пингую ' + path + '…';
+            const t0 = Date.now();
+            try {
+                const res = await fetch(API_URL + path, { cache: 'no-store', headers: authHeaders() });
+                const txt = (await res.text()).slice(0, 160);
+                out.textContent = `${path} → HTTP ${res.status} за ${Date.now() - t0}мс\n${txt}`;
+            } catch (e) {
+                out.textContent = `${path} → ${e.message} за ${Date.now() - t0}мс`;
+            }
         }
 
         window.addEventListener('online', () => {
@@ -3368,6 +3445,11 @@
             soundBtn.innerHTML = '<span class="sound-ic">🔊</span><span class="sound-label">Звук: вкл</span>';
             soundBtn.onclick = toggleSound;
             installBar.appendChild(soundBtn);
+            const diagBtn = document.createElement('button');
+            diagBtn.className = 'audio-toggle';
+            diagBtn.innerHTML = '<span>🩺</span><span>Диагностика сети</span>';
+            diagBtn.onclick = openNetModal;
+            installBar.appendChild(diagBtn);
             updateSoundUI();
         })();
 
