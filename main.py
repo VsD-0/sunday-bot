@@ -195,6 +195,8 @@ async def init_db():
         await conn.execute(
             "CREATE INDEX IF NOT EXISTS idx_examples_word ON examples (word_id)"
         )
+        await conn.execute("ALTER TABLE vocabulary ADD COLUMN IF NOT EXISTS synonyms TEXT")
+        await conn.execute("ALTER TABLE vocabulary ADD COLUMN IF NOT EXISTS antonyms TEXT")
     logging.info("Подключение к Supabase установлено.")
 
 # --- Авторизация Mini App (initData HMAC + сессионные токены) ---
@@ -326,23 +328,24 @@ async def text_to_speech(text: str = Query(...)):
 # --- Словарь ---
 @api.get("/api/vocabulary")
 async def get_vocabulary(user_id: int = Depends(require_user), topic: str | None = Query(None)):
-    """Возвращает словарь пользователя (до 500 слов) с id и темой."""
+    """Возвращает словарь пользователя (до 500 слов) с id, темой и связями."""
     async with db_pool.acquire() as conn:
         if topic:
             rows = await conn.fetch(
-                "SELECT id, word, translation, next_review, topic FROM vocabulary "
+                "SELECT id, word, translation, next_review, topic, synonyms, antonyms FROM vocabulary "
                 "WHERE user_id = $1 AND topic = $2 ORDER BY id DESC LIMIT 500",
                 user_id, topic
             )
         else:
             rows = await conn.fetch(
-                "SELECT id, word, translation, next_review, topic FROM vocabulary "
+                "SELECT id, word, translation, next_review, topic, synonyms, antonyms FROM vocabulary "
                 "WHERE user_id = $1 ORDER BY id DESC LIMIT 500",
                 user_id
             )
         return [
             {"id": r["id"], "word": r["word"], "translation": r["translation"],
-             "next_review": str(r["next_review"]), "topic": r["topic"]}
+             "next_review": str(r["next_review"]), "topic": r["topic"],
+             "synonyms": parse_word_list(r["synonyms"]), "antonyms": parse_word_list(r["antonyms"])}
             for r in rows
         ]
 
@@ -478,7 +481,7 @@ async def complete_challenge(data: dict, identity: int = Depends(require_user)):
         return challenge_payload(row["completed"], day)
 
 # --- Экспорт / импорт словаря ---
-EXPORT_COLUMNS = ["word", "translation", "interval", "next_review", "created_at", "topic"]
+EXPORT_COLUMNS = ["word", "translation", "interval", "next_review", "created_at", "topic", "synonyms", "antonyms"]
 IMPORT_MAX_WORDS = 2000
 
 
@@ -502,12 +505,16 @@ def _parse_import_word(item: dict) -> dict | None:
     topic = item.get("topic")
     if topic not in TOPICS:
         topic = guess_topic(word, translation)
+    syn = parse_word_list(item.get("synonyms")) if item.get("synonyms") is not None else None
+    ant = parse_word_list(item.get("antonyms")) if item.get("antonyms") is not None else None
     return {
         "word": word[:200],
         "translation": translation[:200],
         "interval": interval,
         "next_review": next_review,
         "topic": topic,
+        "synonyms": format_word_list(syn) if syn is not None else None,
+        "antonyms": format_word_list(ant) if ant is not None else None,
     }
 
 
@@ -518,7 +525,7 @@ async def export_vocabulary(user_id: int = Depends(require_user), format: str = 
         raise HTTPException(status_code=400, detail="format must be csv or json")
     async with db_pool.acquire() as conn:
         rows = await conn.fetch(
-            "SELECT word, translation, interval, next_review, created_at, topic "
+            "SELECT word, translation, interval, next_review, created_at, topic, synonyms, antonyms "
             "FROM vocabulary WHERE user_id = $1 ORDER BY id",
             user_id
         )
@@ -533,6 +540,8 @@ async def export_vocabulary(user_id: int = Depends(require_user), format: str = 
                 r["next_review"].isoformat() if r["next_review"] else "",
                 r["created_at"].isoformat() if r["created_at"] else "",
                 r["topic"] or "",
+                r["synonyms"] or "",
+                r["antonyms"] or "",
             ])
         content, media, ext = buf.getvalue(), "text/csv; charset=utf-8", "csv"
     else:
@@ -544,6 +553,8 @@ async def export_vocabulary(user_id: int = Depends(require_user), format: str = 
                 "next_review": r["next_review"].isoformat() if r["next_review"] else None,
                 "created_at": r["created_at"].isoformat() if r["created_at"] else None,
                 "topic": r["topic"],
+                "synonyms": parse_word_list(r["synonyms"]),
+                "antonyms": parse_word_list(r["antonyms"]),
             }
             for r in rows
         ], ensure_ascii=False, indent=2)
@@ -585,14 +596,17 @@ async def import_vocabulary(data: dict, identity: int = Depends(require_user)):
             if mode == "replace":
                 await conn.execute("DELETE FROM vocabulary WHERE user_id = $1", user_id)
             await conn.executemany(
-                """INSERT INTO vocabulary (user_id, word, translation, interval, next_review, topic)
-                   VALUES ($1, $2, $3, $4, $5, $6)
+                """INSERT INTO vocabulary (user_id, word, translation, interval, next_review, topic, synonyms, antonyms)
+                   VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
                    ON CONFLICT (user_id, word)
                    DO UPDATE SET translation = EXCLUDED.translation,
                                  interval = EXCLUDED.interval,
                                  next_review = EXCLUDED.next_review,
-                                 topic = EXCLUDED.topic""",
-                [(user_id, p["word"], p["translation"], p["interval"], p["next_review"], p["topic"]) for p in parsed]
+                                 topic = EXCLUDED.topic,
+                                 synonyms = COALESCE(EXCLUDED.synonyms, vocabulary.synonyms),
+                                 antonyms = COALESCE(EXCLUDED.antonyms, vocabulary.antonyms)""",
+                [(user_id, p["word"], p["translation"], p["interval"], p["next_review"],
+                  p["topic"], p["synonyms"], p["antonyms"]) for p in parsed]
             )
     return {"imported": len(parsed), "skipped": skipped, "mode": mode}
 
@@ -846,6 +860,7 @@ async def learn_topic(user_id: int, topic: str) -> dict:
         )
     for r in rows:
         asyncio.create_task(ensure_examples(r["id"], r["word"], r["translation"]))
+        asyncio.create_task(ensure_relations(r["id"], r["word"], r["translation"]))
     return {"added": after - before, "total": after, "topic": topic}
 
 # ============================================
@@ -995,6 +1010,114 @@ async def ensure_examples(word_id: int, word: str, translation: str) -> list[dic
                 )
         return items
 
+# --- Синонимы и антонимы ---
+_relations_sem = asyncio.Semaphore(2)
+
+
+def parse_word_list(value) -> list[str]:
+    if value is None:
+        return []
+    parts = [str(x) for x in value] if isinstance(value, list | tuple) else re.split(r"[,;\n]+", str(value))
+    out = []
+    for p in parts:
+        p = p.strip()
+        if p and HANGUL_RE.search(p) and p not in out:
+            out.append(p[:60])
+    return out[:6]
+
+
+def format_word_list(lst) -> str:
+    return ", ".join(lst or [])
+
+
+def parse_relations_payload(text: str) -> dict:
+    empty = {"synonyms": [], "antonyms": []}
+    if not text:
+        return empty
+    t = text.strip()
+    t = re.sub(r"^```(?:json)?\s*", "", t)
+    t = re.sub(r"\s*```$", "", t)
+    m = re.search(r"\{.*\}", t, re.S)
+    if not m:
+        return empty
+    try:
+        data = json.loads(m.group(0))
+    except Exception:
+        return empty
+    if not isinstance(data, dict):
+        return empty
+    return {
+        "synonyms": parse_word_list(data.get("synonyms")),
+        "antonyms": parse_word_list(data.get("antonyms")),
+    }
+
+
+async def generate_relations(word: str, translation: str) -> dict:
+    prompt = (
+        f"Корейское слово: {word} (перевод: {translation}). "
+        f"Укажи до 3 синонимов и до 3 антонимов этого слова (если есть). "
+        f'Верни ТОЛЬКО JSON вида {{"synonyms": ["..."], "antonyms": ["..."]}} '
+        f"с корейскими словами хангылем, без пояснений и без markdown. "
+        f"Если синонимов/антонимов нет — пустой массив."
+    )
+    try:
+        resp = await client.chat.completions.create(
+            model=MODEL_NAME,
+            messages=[{"role": "user", "content": prompt}],
+            temperature=0.5,
+            max_tokens=200,
+        )
+        return parse_relations_payload(resp.choices[0].message.content or "")
+    except Exception as e:
+        logging.error(f"relations generation: {e}")
+        return {"synonyms": [], "antonyms": []}
+
+
+async def ensure_relations(word_id: int, word: str, translation: str) -> dict:
+    async with db_pool.acquire() as conn:
+        row = await conn.fetchrow("SELECT synonyms, antonyms FROM vocabulary WHERE id=$1", word_id)
+    if row and (row["synonyms"] is not None or row["antonyms"] is not None):
+        return {"synonyms": parse_word_list(row["synonyms"]), "antonyms": parse_word_list(row["antonyms"])}
+    async with _relations_sem:
+        async with db_pool.acquire() as conn:
+            row = await conn.fetchrow("SELECT synonyms, antonyms FROM vocabulary WHERE id=$1", word_id)
+        if row and (row["synonyms"] is not None or row["antonyms"] is not None):
+            return {"synonyms": parse_word_list(row["synonyms"]), "antonyms": parse_word_list(row["antonyms"])}
+        rel = await generate_relations(word, translation)
+        async with db_pool.acquire() as conn:
+            await conn.execute(
+                "UPDATE vocabulary SET synonyms=$1, antonyms=$2 WHERE id=$3",
+                format_word_list(rel["synonyms"]), format_word_list(rel["antonyms"]), word_id
+            )
+        return rel
+
+
+@api.get("/api/relations")
+async def get_relations(word_id: int = Query(...), user_id: int = Depends(require_user)):
+    async with db_pool.acquire() as conn:
+        row = await conn.fetchrow(
+            "SELECT id, word, translation FROM vocabulary WHERE id=$1 AND user_id=$2", word_id, user_id
+        )
+    if not row:
+        raise HTTPException(status_code=404, detail="word not found")
+    return await ensure_relations(row["id"], row["word"], row["translation"])
+
+
+@api.post("/api/vocabulary/relations")
+async def set_relations(data: dict, user_id: int = Depends(require_user)):
+    word_id = data.get("word_id")
+    if not word_id:
+        raise HTTPException(status_code=400, detail="missing word_id")
+    syn = parse_word_list(data.get("synonyms"))
+    ant = parse_word_list(data.get("antonyms"))
+    async with db_pool.acquire() as conn:
+        res = await conn.execute(
+            "UPDATE vocabulary SET synonyms=$1, antonyms=$2 WHERE id=$3 AND user_id=$4",
+            format_word_list(syn), format_word_list(ant), word_id, user_id
+        )
+    if res == "UPDATE 0":
+        raise HTTPException(status_code=404, detail="word not found")
+    return {"synonyms": syn, "antonyms": ant}
 
 @api.get("/api/examples")
 async def get_examples(word_id: int = Query(...), user_id: int = Depends(require_user)):
@@ -1057,6 +1180,7 @@ async def process_and_reply(message: types.Message, user_id: int, prompt_text: s
             wid = await save_word(user_id, korean, translation[:100], topic)
             if wid:
                 asyncio.create_task(ensure_examples(wid, korean, translation[:100]))
+                asyncio.create_task(ensure_relations(wid, korean, translation[:100]))
             if topic:
                 cleaned += f"\n🏷 Тема: {TOPICS[topic]['emoji']} {TOPICS[topic]['label']}"
 

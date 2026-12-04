@@ -344,6 +344,16 @@
         .example-kr { font-size: 15px; font-weight: 600; color: var(--tg-theme-link-color); margin-bottom: 2px; }
         .example-ru { font-size: 13px; color: var(--tg-theme-text-color); }
         .ex-speak { position: absolute; right: 8px; top: 8px; width: 28px; height: 28px; font-size: 13px; }
+        .rel-line { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 4px; }
+        .rel-chip { display: inline-flex; align-items: center; gap: 4px; padding: 2px 8px; border-radius: 999px; font-size: 11px; font-weight: 600; cursor: pointer; border: 1px solid var(--tg-theme-hint-color); background: var(--tg-theme-bg-color); }
+        .rel-chip.syn { color: #27ae60; border-color: #27ae60; }
+        .rel-chip.ant { color: #e74c3c; border-color: #e74c3c; }
+        .rel-edit { background: var(--tg-theme-secondary-bg-color); color: var(--tg-theme-link-color); }
+        .card-relations { width: 100%; max-width: 320px; margin-top: 12px; display: flex; flex-direction: column; gap: 6px; }
+        .rel-group { display: flex; align-items: flex-start; gap: 6px; flex-wrap: wrap; }
+        .rel-group .rel-label { font-size: 12px; font-weight: 700; color: var(--tg-theme-hint-color); min-width: 76px; }
+        .rel-input { width: 100%; padding: 10px; border-radius: 8px; border: 1px solid var(--tg-theme-hint-color); background: var(--tg-theme-bg-color); color: var(--tg-theme-text-color); font-size: 14px; margin-bottom: 10px; }
+        .rel-field-label { font-size: 12px; font-weight: 600; color: var(--tg-theme-hint-color); margin-bottom: 4px; display: block; }
         .topic-bar { display: flex; gap: 8px; overflow-x: auto; padding: 4px 2px 10px; }
         .topic-bar::-webkit-scrollbar { height: 6px; }
         .topic-bar::-webkit-scrollbar-track { background: var(--tg-theme-bg-color); border-radius: 6px; }
@@ -1055,6 +1065,20 @@
             </div>
         </div>
     </div>
+    <div id="rel-modal" class="import-modal">
+        <div class="import-card">
+            <h3>Синонимы и антонимы</h3>
+            <p>Слова через запятую. Пустое поле = «нет».</p>
+            <label class="rel-field-label">↔ Синонимы</label>
+            <input type="text" id="rel-syn" class="rel-input" placeholder="예: 아버지, 아빠">
+            <label class="rel-field-label">⇄ Антонимы</label>
+            <input type="text" id="rel-ant" class="rel-input" placeholder="예: 크다 ↔ 작다">
+            <div class="import-actions">
+                <button class="quiz-start-btn" style="margin-top:0" onclick="saveRelations()">Сохранить</button>
+                <button class="card-btn" style="background:var(--tg-theme-secondary-bg-color);color:var(--tg-theme-text-color)" onclick="closeRelModal()">Отмена</button>
+            </div>
+        </div>
+    </div>
     <div id="import-modal" class="import-modal">
         <div class="import-card">
             <h3>Импорт словаря</h3>
@@ -1713,24 +1737,31 @@
                 const badge = (w.id != null)
                     ? `<button class="topic-badge ${t ? '' : 'none'}" onclick="openTagModal(${w.id})">${t ? t.emoji + ' ' + t.label : '🏷 тема'}</button>`
                     : '';
+                const rels = ((w.synonyms || []).length || (w.antonyms || []).length)
+                    ? `<div class="rel-line">${relChips(w.synonyms, 'syn', false)}${relChips(w.antonyms, 'ant', false)}</div>`
+                    : '';
+                const relEdit = (w.id != null)
+                    ? `<button class="speak-btn rel-edit" data-id="${w.id}" title="Синонимы/антонимы">↔</button>` : '';
                 html += `<tr>
                     <td class="kr-word">${w.word}<br><span class="roman">${romanize(korean || w.word)}</span><br>${badge}</td>
-                    <td>${w.translation}</td>
+                    <td>${w.translation}${rels}</td>
                     <td class="date">${dateStr}</td>
-                    <td>${korean ? `<button class="speak-btn" data-word="${korean}">🔊</button>` : ''}</td>
+                    <td>${korean ? `<button class="speak-btn" data-word="${korean}">🔊</button>` : ''}${relEdit}</td>
                 </tr>`;
             });
             html += `</table>`;
             container.innerHTML = html;
-            container.querySelectorAll('.speak-btn').forEach(btn => {
+            container.querySelectorAll('.speak-btn[data-word]').forEach(btn => {
                 btn.onclick = async () => {
                     const text = btn.dataset.word;
                     btn.disabled = true;
-                    try {
-                        if (!playFromCache(text)) { await getAudioBlob(text); playFromCache(text); }
-                    } catch (err) { console.error('TTS error:', err); }
+                    try { if (!playFromCache(text)) { await getAudioBlob(text); playFromCache(text); } }
+                    catch (err) { console.error('TTS error:', err); }
                     finally { btn.disabled = false; }
                 };
+            });
+            container.querySelectorAll('.rel-edit').forEach(btn => {
+                btn.onclick = () => openRelModal(Number(btn.dataset.id));
             });
         }
 
@@ -1940,7 +1971,9 @@
                 translation: (r[ti] || '').trim(),
                 interval: idx('interval') !== -1 ? r[idx('interval')] : undefined,
                 next_review: idx('next_review') !== -1 ? r[idx('next_review')] : undefined,
-                topic: idx('topic') !== -1 ? r[idx('topic')] : undefined
+                topic: idx('topic') !== -1 ? r[idx('topic')] : undefined,
+                synonyms: idx('synonyms') !== -1 ? r[idx('synonyms')] : undefined,
+                antonyms: idx('antonyms') !== -1 ? r[idx('antonyms')] : undefined
             }));
         }
 
@@ -2192,6 +2225,7 @@
                         <button class="card-btn wrong" onclick="markCard(false)">❌ Не знаю</button>
                         <button class="card-btn correct" onclick="markCard(true)">✅ Знаю</button>
                     </div>
+                    <div class="card-relations" id="card-relations"></div>
                     <div class="card-examples" id="card-examples"></div>
                 </div>
             `;
@@ -2200,6 +2234,7 @@
             fc.onclick = () => fc.classList.toggle('flipped');
 
             loadCardExamples(card.id);
+            loadCardRelations(card.id);
             stopCardAudio();
             autoPlayCard(korean);
             const next = currentCards[currentCardIndex + 1];
@@ -2240,6 +2275,78 @@
                 console.error('Error updating SRS:', error);
             }
         }
+
+        // ===== СИНОНИМЫ И АНТОНИМЫ =====
+        let relWordId = null;
+
+        function relChips(list, kind, forCards) {
+            return (list || []).map(w => forCards
+                ? `<button class="rel-chip ${kind}" data-word="${w}" onclick="speakRel(this)">${kind === 'syn' ? '↔' : '⇄'} ${w}</button>`
+                : `<button class="rel-chip ${kind}" onclick="relSearch('${w}')">${kind === 'syn' ? '↔' : '⇄'} ${w}</button>`).join('');
+        }
+        function relSearch(w) {
+            document.getElementById('search').value = w;
+            activeTopic = 'all';
+            filterVocab(); haptic('light');
+        }
+        async function speakRel(btn) {
+            const t = btn.dataset.word;
+            btn.disabled = true;
+            try { if (!playFromCache(t)) { await getAudioBlob(t); playFromCache(t); } }
+            catch (e) { console.error('TTS error:', e); }
+            finally { btn.disabled = false; }
+        }
+        async function openRelModal(id) {
+            relWordId = id;
+            document.getElementById('rel-syn').value = '';
+            document.getElementById('rel-ant').value = '';
+            document.getElementById('rel-modal').classList.add('show');
+            const w = allWords.find(x => x.id === id);
+            if (w && ((w.synonyms || []).length || (w.antonyms || []).length)) {
+                document.getElementById('rel-syn').value = (w.synonyms || []).join(', ');
+                document.getElementById('rel-ant').value = (w.antonyms || []).join(', ');
+            } else {
+                try {
+                    const r = await fetchJSON(`${API_URL}/api/relations?word_id=${id}&user_id=${userId}`);
+                    document.getElementById('rel-syn').value = (r.synonyms || []).join(', ');
+                    document.getElementById('rel-ant').value = (r.antonyms || []).join(', ');
+                    if (w) { w.synonyms = r.synonyms; w.antonyms = r.antonyms; }
+                } catch (e) {}
+            }
+        }
+        function closeRelModal() { document.getElementById('rel-modal').classList.remove('show'); relWordId = null; }
+        async function saveRelations() {
+            if (relWordId == null) return;
+            const syn = document.getElementById('rel-syn').value;
+            const ant = document.getElementById('rel-ant').value;
+            try {
+                const res = await fetch(`${API_URL}/api/vocabulary/relations`, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json', ...authHeaders() },
+                    body: JSON.stringify({ word_id: relWordId, synonyms: syn, antonyms: ant })
+                });
+                if (!res.ok) throw new Error('HTTP ' + res.status);
+                const r = await res.json();
+                const w = allWords.find(x => x.id === relWordId); if (w) { w.synonyms = r.synonyms; w.antonyms = r.antonyms; }
+                const v = allVocabWords.find(x => x.id === relWordId); if (v) { v.synonyms = r.synonyms; v.antonyms = r.antonyms; }
+                store.set('vocab_' + userId, { ts: Date.now(), words: allVocabWords });
+                closeRelModal(); filterVocab(); haptic('success'); showToast('Связи сохранены ✓');
+            } catch (e) { haptic('error'); showToast('Не удалось сохранить: ' + e.message); }
+        }
+        async function loadCardRelations(wordId) {
+            const box = document.getElementById('card-relations');
+            if (!box) return;
+            box.innerHTML = '<div class="ex-loading">⏳ Связи…</div>';
+            try {
+                const r = await fetchJSON(`${API_URL}/api/relations?word_id=${wordId}&user_id=${userId}`);
+                const syn = r.synonyms || [], ant = r.antonyms || [];
+                if (!syn.length && !ant.length) { box.innerHTML = ''; return; }
+                box.innerHTML =
+                    (syn.length ? `<div class="rel-group"><span class="rel-label">↔ синонимы</span>${relChips(syn, 'syn', true)}</div>` : '') +
+                    (ant.length ? `<div class="rel-group"><span class="rel-label">⇄ антонимы</span>${relChips(ant, 'ant', true)}</div>` : '');
+            } catch (e) { box.innerHTML = ''; }
+        }
+
 
         // ===== ПРИМЕРЫ ПРЕДЛОЖЕНИЙ В КАРТОЧКАХ =====
         async function loadCardExamples(wordId) {
