@@ -1861,12 +1861,30 @@ async def topics_callback(cb: types.CallbackQuery):
         note = "Готово"
     await cb.answer(note)
 
+@dp.message(lambda msg: msg.text == "🎧 Аудио-повторы")
+async def audio_menu(message: types.Message, state: FSMContext):
+    await state.clear()
+    s = await get_settings(message.from_user.id)
+    await message.answer(audio_text(s), parse_mode="HTML", reply_markup=audio_keyboard(s))
+
+
+@dp.message(Command("audio_now"))
+async def audio_now(message: types.Message):
+    """Ручной тест: прислать подборку прямо сейчас."""
+    n = await send_audio_repeats_for(message.from_user.id, "morning")
+    await message.answer(f"🎧 Отправлено слов: {n}")
+
+
+
 @dp.message(F.text)
 async def chat_handler(message: types.Message, state: FSMContext) -> None:
     """Обработчик обычных сообщений."""
     user_id = message.from_user.id
     user_text = message.text
     if not user_text:
+        return
+    if user_text.startswith("/"):
+        await message.answer("Неизвестная команда — используй кнопки меню.")
         return
 
     if user_text == "🔔 Напоминания":
@@ -1989,14 +2007,6 @@ def audio_keyboard(s: dict) -> InlineKeyboardMarkup:
         ],
     ])
 
-
-@dp.message(lambda msg: msg.text == "🎧 Аудио-повторы")
-async def audio_menu(message: types.Message, state: FSMContext):
-    await state.clear()
-    s = await get_settings(message.from_user.id)
-    await message.answer(audio_text(s), parse_mode="HTML", reply_markup=audio_keyboard(s))
-
-
 @dp.callback_query(F.data.startswith("audio:"))
 async def audio_callback(cb: types.CallbackQuery):
     uid = cb.from_user.id
@@ -2026,13 +2036,6 @@ async def audio_callback(cb: types.CallbackQuery):
         await cb.message.edit_text(audio_text(s), parse_mode="HTML", reply_markup=audio_keyboard(s))
     except TelegramBadRequest:
         pass
-
-
-@dp.message(Command("audio_now"))
-async def audio_now(message: types.Message):
-    """Ручной тест: прислать подборку прямо сейчас."""
-    n = await send_audio_repeats_for(message.from_user.id, "morning")
-    await message.answer(f"🎧 Отправлено слов: {n}")
 
 # ============================================
 # 11. ГОЛОСОВЫЕ СООБЩЕНИЯ
