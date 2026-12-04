@@ -1033,8 +1033,12 @@ def parse_relations(value) -> list[dict]:
     out, seen = [], set()
     for item in value:
         if isinstance(item, dict):
-            kr = str(item.get("kr") or "").strip()
-            ru = str(item.get("ru") or "").strip()
+            kr = str(
+                item.get("kr") or item.get("korean") or item.get("word") or item.get("term") or ""
+            ).strip()
+            ru = str(
+                item.get("ru") or item.get("russian") or item.get("translation") or item.get("meaning") or ""
+            ).strip()
         else:
             text = str(item or "").strip()
             if not text:
@@ -1068,22 +1072,27 @@ def relations_to_text(items) -> str:
     return ", ".join(i["kr"] + (" — " + i["ru"] if i["ru"] else "") for i in (items or []))
 
 
-def parse_relations_payload(text: str) -> dict:
-    empty = {"synonyms": [], "antonyms": []}
+def parse_relations_payload(text: str) -> dict | None:
+    """None = ответ нечитаем (не кэшируем как «нет»); dict = валидный JSON, даже с пустыми массивами."""
     if not text:
-        return empty
+        return None
     t = text.strip()
     t = re.sub(r"^```(?:json)?\s*", "", t)
     t = re.sub(r"\s*```$", "", t)
     m = re.search(r"\{.*\}", t, re.S)
     if not m:
-        return empty
+        return None
     try:
         data = json.loads(m.group(0))
     except Exception:
-        return empty
+        return None
     if not isinstance(data, dict):
-        return empty
+        return None
+    if "synonyms" not in data and "antonyms" not in data:
+        for v in data.values():
+            if isinstance(v, dict) and ("synonyms" in v or "antonyms" in v):
+                data = v
+                break
     return {
         "synonyms": parse_relations(data.get("synonyms")),
         "antonyms": parse_relations(data.get("antonyms")),
@@ -1137,23 +1146,37 @@ async def resolve_relation_translations(user_id: int, items: list[dict]) -> list
 async def generate_relations(word: str, translation: str) -> dict | None:
     prompt = (
         f"Корейское слово: {word} (перевод: {translation}). "
-        f"Укажи до 3 синонимов и до 3 антонимов (если есть). "
-        f'Верни ТОЛЬКО JSON вида {{"synonyms": [{{"kr": "...", "ru": "..."}}], '
-        f'"antonyms": [{{"kr": "...", "ru": "..."}}]}} '
-        f"с коротким русским переводом каждого слова, без пояснений и без markdown. "
-        f"Если синонимов/антонимов нет — пустой массив."
+        f"Подбери для начинающего ученика:\n"
+        f"1) до 3 синонимов или близких по смыслу слов "
+        f"(для огонь/불 это 화염 — пламя, 불꽃 — огонёк);\n"
+        f"2) до 3 антонимов или противоположностей, включая смысловые пары "
+        f"(для огонь/불 противоположность 물 — вода; для 크다 — 작다).\n"
+        f"Каждое слово — хангылем с коротким русским переводом. "
+        f'Верни ТОЛЬКО JSON: {{"synonyms": [{{"kr": "...", "ru": "..."}}], '
+        f'"antonyms": [{{"kr": "...", "ru": "..."}}]}}. '
+        f"Не оставляй массив пустым, если есть хотя бы одно близкое слово или противоположность. "
+        f"Без пояснений и без markdown."
     )
-    try:
-        resp = await client.chat.completions.create(
-            model=MODEL_NAME,
-            messages=[{"role": "user", "content": prompt}],
-            temperature=0.5,
-            max_tokens=300,
-        )
-        return parse_relations_payload(resp.choices[0].message.content or "")
-    except Exception as e:
-        logging.error(f"relations generation: {e}")
-        return None
+    fallback = None
+    for extra in ({"reasoning_effort": "low"}, {}):
+        try:
+            resp = await client.chat.completions.create(
+                model=MODEL_NAME,
+                messages=[{"role": "user", "content": prompt}],
+                temperature=0.4,
+                max_tokens=1200,
+                extra_body=extra,
+            )
+            parsed = parse_relations_payload(resp.choices[0].message.content or "")
+        except Exception as e:
+            logging.error(f"relations generation: {e}")
+            continue
+        if parsed is None:
+            continue
+        if parsed["synonyms"] or parsed["antonyms"]:
+            return parsed
+        fallback = parsed
+    return fallback
 
 
 async def ensure_relations(word_id: int, word: str, translation: str, force: bool = False) -> dict:

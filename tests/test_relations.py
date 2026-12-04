@@ -34,7 +34,16 @@ def test_parse_relations_fenced():
 
 
 def test_parse_relations_garbage():
-    assert main.parse_relations_payload("нет") == {"synonyms": [], "antonyms": []}
+    assert main.parse_relations_payload("нет") is None
+
+
+def test_parse_relations_alt_keys():
+    txt = '{"synonyms":[{"korean":"화염","russian":"пламя"}],"antonyms":[{"word":"물","translation":"вода"}]}'
+    r = main.parse_relations_payload(txt)
+    assert r["synonyms"][0]["kr"] == "화염"
+    assert r["synonyms"][0]["ru"] == "пламя"
+    assert r["antonyms"][0]["kr"] == "물"
+    assert r["antonyms"][0]["ru"] == "вода"
 
 
 def test_relations_to_text():
