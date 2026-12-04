@@ -48,7 +48,7 @@ from dotenv import load_dotenv
 from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.gzip import GZipMiddleware
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, JSONResponse
 from openai import AsyncOpenAI
 from starlette.background import BackgroundTask
 
@@ -80,6 +80,11 @@ api.add_middleware(
 )
 
 api.add_middleware(GZipMiddleware, minimum_size=500)
+
+@api.exception_handler(Exception)
+async def unhandled_exception_handler(request: Request, exc: Exception):
+    logging.exception("API error on %s", request.url.path)
+    return JSONResponse(status_code=500, content={"error": "internal", "detail": str(exc)[:300]})
 
 APP_VERSION = os.getenv("APP_VERSION", "1.0.0")
 RENDER_COMMIT = os.getenv("RENDER_GIT_COMMIT", "local")

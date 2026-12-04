@@ -1112,7 +1112,8 @@
             <div id="net-info" class="net-info"></div>
             <pre id="net-ping" class="net-ping"></pre>
             <div class="import-actions">
-                <button class="quiz-start-btn" style="margin-top:0" onclick="pingNet('/health')">Пинг /health</button>
+                <button class="quiz-start-btn" style="margin-top:0" onclick="pingNet('/api/vocabulary?user_id=' + userId)">Пинг словаря</button>
+                <button class="card-btn" style="background:var(--tg-theme-secondary-bg-color);color:var(--tg-theme-text-color)" onclick="pingNet('/health')">Пинг /health</button>
                 <button class="card-btn" style="background:var(--tg-theme-secondary-bg-color);color:var(--tg-theme-text-color)" onclick="pingNet('/api/version')">Пинг /api/version</button>
                 <button class="card-btn" style="background:var(--tg-theme-secondary-bg-color);color:var(--tg-theme-text-color)" onclick="retryServer();closeNetModal()">Повторить загрузку</button>
                 <button class="card-btn" style="background:var(--tg-theme-secondary-bg-color);color:var(--tg-theme-text-color)" onclick="closeNetModal()">Закрыть</button>
@@ -3114,11 +3115,14 @@
         function shortErr(e) {
             e = String(e);
             const http = e.match(/HTTP \d+/);
-            if (http) return http[0];
+            if (http) {
+                const rest = e.split('·')[1];
+                return http[0] + (rest ? ' ' + rest.trim().slice(0, 30) : '');
+            }
             if (/abort/i.test(e)) return 'таймаут';
             if (/Failed to fetch|NetworkError|load failed/i.test(e)) return 'сеть';
             if (/вход/i.test(e)) return 'вход';
-            return e.slice(0, 24);
+            return e.slice(0, 30);
         }
         function scheduleAutoRetry() {
             if (autoRetryTimer) return;
@@ -3151,11 +3155,16 @@
                         try { body = await res.clone().json(); } catch (e) {}
                         if (body && body.offline) throw new Error('Офлайн');
                     }
-                    if (!res.ok) throw new Error('HTTP ' + res.status);
+                    if (!res.ok) {
+                        let detail = '';
+                        try { const j = await res.clone().json(); detail = j.detail || j.error || ''; } catch (e) {}
+                        throw new Error('HTTP ' + res.status + (detail ? ' · ' + String(detail).slice(0, 90) : ''));
+                    }
                     return await res.json();
                 } catch (e) {
                     clearTimeout(timer);
                     lastErr = e;
+                    lastNetError = e.message;
                     if (e.message === 'Офлайн' || /вход/i.test(e.message) || !navigator.onLine) break;
                     if (i < retries) {
                         setNetState('waking', i + 1);
@@ -3183,6 +3192,7 @@
             let text;
             if (state === 'waking') {
                 text = `Сервер просыпается… попытка ${attempt}`;
+                if (lastNetError) text += ' · ' + shortErr(lastNetError);
                 pill.classList.add('waking');
             } else if (state === 'offline') {
                 text = time ? `Офлайн · слова от ${time}` : 'Офлайн';
@@ -3208,7 +3218,11 @@
                 netRow('user_id', userId ?? '—') +
                 netRow('Кэш слов', cached?.ts ? new Date(cached.ts).toLocaleString('ru-RU') : '—');
         }
-        function openNetModal() { document.getElementById('net-modal').classList.add('show'); renderNetInfo(); }
+        function openNetModal() {
+            document.getElementById('net-modal').classList.add('show');
+            renderNetInfo();
+            pingNet('/api/vocabulary?user_id=' + userId);
+        }
         function closeNetModal() { document.getElementById('net-modal').classList.remove('show'); }
         async function pingNet(path) {
             const out = document.getElementById('net-ping');
