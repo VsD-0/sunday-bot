@@ -201,6 +201,12 @@ async def init_db():
         await conn.execute(
             "CREATE INDEX IF NOT EXISTS idx_vocabulary_user_level ON vocabulary (user_id, level)"
         )
+        # Дешёвый бэкфилл слов из встроенного TOPIK-словаря (без LLM)
+        null_rows = await conn.fetch("SELECT id, word FROM vocabulary WHERE level IS NULL")
+        seed_updates = [(LEVEL_SEED[r["word"]], r["id"]) for r in null_rows if r["word"] in LEVEL_SEED]
+        if seed_updates:
+            await conn.executemany("UPDATE vocabulary SET level=$1 WHERE id=$2", seed_updates)
+            logging.info(f"level seed backfill: {len(seed_updates)} words")
     logging.info("Подключение к Supabase установлено.")
 
 # --- Авторизация Mini App (initData HMAC + сессионные токены) ---
@@ -1343,6 +1349,29 @@ async def set_word_level(data: dict, user_id: int = Depends(require_user)):
                 "UPDATE vocabulary SET level=$1 WHERE id=$2 AND user_id=$3", lv, word_id, user_id
             )
     return {"level": lv}
+
+@api.post("/api/levels/backfill")
+async def backfill_levels(user_id: int = Depends(require_user)):
+    """Присваивает уровни всем словам пользователя без уровня (seed → LLM)."""
+    async with db_pool.acquire() as conn:
+        rows = await conn.fetch(
+            "SELECT id, word, translation FROM vocabulary WHERE user_id=$1 AND level IS NULL",
+            user_id
+        )
+    assigned = 0
+    sem = asyncio.Semaphore(3)
+
+    async def one(r):
+        nonlocal assigned
+        async with sem:
+            lv = await guess_level(r["word"], r["translation"])
+        if lv is not None:
+            async with db_pool.acquire() as conn:
+                await conn.execute("UPDATE vocabulary SET level=$1 WHERE id=$2", lv, r["id"])
+            assigned += 1
+
+    await asyncio.gather(*(one(r) for r in rows))
+    return {"assigned": assigned, "remaining": len(rows) - assigned}
 
 @api.get("/api/relations")
 async def get_relations(

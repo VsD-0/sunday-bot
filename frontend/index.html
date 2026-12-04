@@ -799,6 +799,7 @@
         }
         .offline-pill.waking { background: #f39c12; }
         .offline-pill.show { display: block; }
+        .offline-pill.show { cursor: pointer; }
 
         /* Скроллбары в палитре приложения */
         ::-webkit-scrollbar { width: 8px; height: 8px; }
@@ -811,7 +812,7 @@
 <body>
     <div id="ptr" class="ptr"><span class="ptr-icon">↻</span></div>
     <div id="toast" class="toast"></div>
-    <div id="offline-pill" class="offline-pill"></div>
+    <div id="offline-pill" class="offline-pill" onclick="retryServer()" title="Нажми, чтобы повторить запрос"></div>
 
     <!-- ============================================ -->
     <!-- НАВИГАЦИЯ: ТАБЫ ПЕРЕКЛЮЧЕНИЯ СЕКЦИЙ -->
@@ -842,6 +843,7 @@
             <button class="tool-btn" onclick="exportVocab('json')">⬇ JSON</button>
             <button class="tool-btn" onclick="document.getElementById('import-file').click()">⬆ Импорт</button>
             <button class="tool-btn" onclick="openTopicsModal()">🗂 Темы</button>
+            <button class="tool-btn" onclick="backfillLevels()">🎚 Уровни</button>
             <input type="file" id="import-file" accept=".csv,.json,application/json,text/csv"
                    style="display:none" onchange="importVocabFile(this)">
         </div>
@@ -1743,6 +1745,7 @@
                 renderVocabTable(allWords);
                 setNetState('online');
             } catch (error) {
+                if (/вход/i.test(error.message)) { renderLoginPrompt('vocab-content'); return; }
                 setNetState(navigator.onLine ? 'stale' : 'offline');
                 if (!cached || !cached.words) {
                     document.getElementById('vocab-content').innerHTML =
@@ -2310,6 +2313,30 @@
                 console.error('Error updating SRS:', error);
             }
         }
+
+        // ===== БЭКФИЛЛ УРОВНЕЙ И ПОВТОР ЗАПРОСА =====
+        async function backfillLevels() {
+            if (!userId) { renderLoginPrompt('vocab-content'); return; }
+            showToast('Определяю уровни для слов без уровня…');
+            try {
+                const res = await fetch(`${API_URL}/api/levels/backfill?user_id=${userId}`, {
+                    method: 'POST', headers: authHeaders()
+                });
+                if (!res.ok) throw new Error('HTTP ' + res.status);
+                const r = await res.json();
+                haptic('success');
+                showToast(`Уровни присвоены: ${r.assigned}, осталось: ${r.remaining}`);
+                await loadVocabulary();
+            } catch (e) {
+                haptic('error');
+                showToast('Бэкфилл не удался: ' + e.message);
+            }
+        }
+        function retryServer() {
+            showToast('Повторяю запрос…');
+            loadVocabulary(); loadCards(); loadStats(); loadChallenge();
+        }
+
 
         // ===== УРОВНИ TOPIK =====
         const LEVEL_COLORS = { 1: '#4cd964', 2: '#34aadc', 3: '#5288c1', 4: '#f5a623', 5: '#ff6b5e', 6: '#cd2e3a' };
