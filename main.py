@@ -825,7 +825,7 @@ DICTATION_POOL = [
     ("행복", "счастье"), ("감사", "благодарность"),
 ]
 MENU_LABELS = {
-    "📖 Перевод слова", "🗣 Объясни грамматику", "💬 Режим диалога",
+    "📖 Перевод слова", "🗣 Объясни грамматику", "💬 Диалоги",
     "🎲 Случайное слово", "📚 Мои слова", "🔄 Повторить слова",
     "🔔 Напоминания", "📱 Приложение", "🗂 Темы", "🎧 Аудио-повторы",
 }
@@ -1086,6 +1086,79 @@ def match_quality(answer: str, target: str) -> str:
     if levenshtein(a, t) <= max(1, len(t) // 4):
         return "almost"
     return "wrong"
+
+# ============================================
+# 4f. МИНИ-ДИАЛОГИ (ролевые сцены)
+# ============================================
+DIALOG_SCENARIOS = {
+    "cafe": {
+        "title": "В кафе", "emoji": "☕",
+        "bot_role": "официант в кафе в Сеуле",
+        "user_role": "посетитель, который заказывает еду и напитки",
+        "setting": "Небольшое кафе в Сеуле, ученик только что сел за столик.",
+        "opening_kr": "안녕하세요! 뭐 드시겠어요?",
+        "opening_ru": "🇷🇺 Здравствуйте! Что будете заказывать?",
+        "hints": [
+            ("커피 주세요", "커피 주세요 — кофе, пожалуйста"),
+            ("메뉴판 주세요", "메뉴판 주세요 — меню, пожалуйста"),
+            ("계산서 주세요", "계산서 주세요 — счёт, пожалуйста"),
+        ],
+    },
+    "airport": {
+        "title": "В аэропорту", "emoji": "✈️",
+        "bot_role": "сотрудник стойки регистрации в аэропорту Инчхон",
+        "user_role": "пассажир, который регистрируется на рейс",
+        "setting": "Стойка регистрации в аэропорту Инчхон, ученик подходит с паспортом.",
+        "opening_kr": "안녕하세요! 여권 주세요.",
+        "opening_ru": "🇷🇺 Здравствуйте! Паспорт, пожалуйста.",
+        "hints": [
+            ("여기 있어요", "여기 있어요 — вот он"),
+            ("창가 자리 주세요", "창가 자리 주세요 — место у окна, пожалуйста"),
+            ("짐이 두 개예요", "짐이 두 개예요 — у меня два места багажа"),
+        ],
+    },
+    "intro": {
+        "title": "Знакомство", "emoji": "👋",
+        "bot_role": "новый корейский знакомый того же возраста",
+        "user_role": "человек, который знакомится и рассказывает о себе",
+        "setting": "Языковой обмен в Сеуле, нужно познакомиться и поболтать.",
+        "opening_kr": "안녕하세요! 만나서 반가워요. 이름이 뭐예요?",
+        "opening_ru": "🇷🇺 Здравствуйте! Приятно познакомиться. Как вас зовут?",
+        "hints": [
+            ("제 이름은 ...예요", "제 이름은 ...예요 — меня зовут ..."),
+            ("러시아에서 왔어요", "러시아에서 왔어요 — я из России"),
+            ("한국어를 공부해요", "한국어를 공부해요 — я изучаю корейский"),
+        ],
+    },
+}
+
+
+def dialog_system_prompt(sc: dict) -> str:
+    return (
+        "Ты — актёр в ролевой игре для изучающего корейский (уровень новичок). "
+        f"Ситуация: {sc['setting']} "
+        f"Твоя роль: {sc['bot_role']}. Роль ученика: {sc['user_role']}. "
+        "Правила: всегда оставайся в роли; отвечай КОРОТКО (1-2 предложения) на простом корейском; "
+        "первая строка ответа — ТОЛЬКО корейский текст; "
+        "вторая строка — перевод на русский, начинающийся с '🇷🇺 '; "
+        "если ученик ошибся, добавь третью строку с мягким исправлением, начинающуюся с '💡 '; "
+        "завершай ход вопросом или репликой, продолжающей сцену; никаких пояснений вне этих строк."
+    )
+
+
+def parse_dialog_reply(raw: str) -> tuple[str, str, str]:
+    lines = [line.strip() for line in (raw or "").split("\n") if line.strip()]
+    kr = lines[0] if lines else ""
+    ru = next((line for line in lines[1:] if line.startswith("🇷🇺")), "")
+    corr = next((line for line in lines[1:] if line.startswith("💡")), "")
+    return kr, ru, corr
+
+
+def get_dialog_keyboard():
+    return ReplyKeyboardMarkup(
+        keyboard=[[KeyboardButton(text="💡 Подсказка"), KeyboardButton(text="🛑 Завершить диалог")]],
+        resize_keyboard=True
+    )
 
 # ============================================
 # 5. РАБОТА С БАЗОЙ ДАННЫХ (Supabase)
@@ -1636,6 +1709,7 @@ class BotStates(StatesGroup):
     waiting_for_translation = State()
     waiting_for_quiz_answer = State()
     waiting_for_dictation = State()
+    waiting_for_dialog = State()
 
 
 # ============================================
@@ -1644,7 +1718,7 @@ class BotStates(StatesGroup):
 def get_main_keyboard():
     rows = [
         [KeyboardButton(text="📖 Перевод слова"), KeyboardButton(text="🗣 Объясни грамматику")],
-        [KeyboardButton(text="💬 Режим диалога"), KeyboardButton(text="🎲 Случайное слово")],
+        [KeyboardButton(text="💬 Диалоги"), KeyboardButton(text="🎲 Случайное слово")],
         [KeyboardButton(text="📚 Мои слова"), KeyboardButton(text="🔄 Повторить слова")],
         [KeyboardButton(text="✍️ Диктант"), KeyboardButton(text="🔔 Напоминания")],
         [KeyboardButton(text="🗂 Темы"), KeyboardButton(text="🎧 Аудио-повторы")],
@@ -1874,7 +1948,120 @@ async def audio_now(message: types.Message):
     n = await send_audio_repeats_for(message.from_user.id, "morning")
     await message.answer(f"🎧 Отправлено слов: {n}")
 
+async def send_dialog_line(message, sc, kr, ru, corr=""):
+    text = f"<b>{kr}</b>"
+    if ru:
+        text += f"\n{ru}"
+    if corr:
+        text += f"\n{corr}"
+    await message.answer(text, parse_mode="HTML")
+    try:
+        path = await generate_voice(kr)
+        await message.answer_voice(voice=FSInputFile(path))
+        os.remove(path)
+    except Exception as e:
+        logging.error(f"dialog voice: {e}")
 
+
+@dp.message(lambda msg: msg.text == "💬 Диалоги")
+async def dialogs_menu(message: types.Message, state: FSMContext):
+    await state.clear()
+    kb = InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text=f"{sc['emoji']} {sc['title']}", callback_data=f"dialog:start:{key}")]
+        for key, sc in DIALOG_SCENARIOS.items()
+    ])
+    await message.answer(
+        "💬 <b>Мини-диалоги</b>\nВыбери сцену: бот сыграет роль, а ты отвечай на корейском.",
+        parse_mode="HTML", reply_markup=kb
+    )
+
+
+@dp.callback_query(F.data.startswith("dialog:start:"))
+async def dialog_start(cb: types.CallbackQuery, state: FSMContext):
+    key = cb.data.split(":")[2]
+    sc = DIALOG_SCENARIOS.get(key)
+    if not sc:
+        await cb.answer("Сцена не найдена")
+        return
+    await state.set_state(BotStates.waiting_for_dialog)
+    await state.update_data(scenario=key, turns=0, history=[])
+    await cb.message.answer(
+        f"{sc['emoji']} <b>{sc['title']}</b>\n"
+        f"Ты: {sc['user_role']}.\nБот: {sc['bot_role']}.\n"
+        f"Отвечай на корейском. «💡 Подсказка» даст фразу, «🛑 Завершить диалог» выйдет.",
+        parse_mode="HTML", reply_markup=get_dialog_keyboard()
+    )
+    await send_dialog_line(cb.message, sc, sc["opening_kr"], sc["opening_ru"])
+    await cb.answer()
+
+
+@dp.message(StateFilter(BotStates.waiting_for_dialog), lambda msg: msg.text == "💡 Подсказка")
+async def dialog_hint(message: types.Message, state: FSMContext):
+    data = await state.get_data()
+    sc = DIALOG_SCENARIOS.get(data.get("scenario"), {})
+    hints = sc.get("hints", [])
+    if not hints:
+        await message.answer("Подсказок нет.")
+        return
+    kr, ru = random.choice(hints)
+    await message.answer(f"💡 Попробуй: <b>{kr}</b>\n{ru}", parse_mode="HTML")
+    try:
+        path = await generate_voice(kr)
+        await message.answer_voice(voice=FSInputFile(path))
+        os.remove(path)
+    except Exception:
+        pass
+
+
+@dp.message(StateFilter(BotStates.waiting_for_dialog), lambda msg: msg.text == "🛑 Завершить диалог")
+async def dialog_stop(message: types.Message, state: FSMContext):
+    data = await state.get_data()
+    turns = data.get("turns", 0)
+    await state.clear()
+    await message.answer(
+        f"🛑 Диалог завершён. Реплик: {turns}. Отличная практика — возвращайся ещё!",
+        reply_markup=get_main_keyboard()
+    )
+
+
+@dp.message(StateFilter(BotStates.waiting_for_dialog), F.text)
+async def dialog_answer(message: types.Message, state: FSMContext):
+    text = (message.text or "").strip()
+    if text in MENU_LABELS:
+        await state.clear()
+        await message.answer("Диалог завершён.", reply_markup=get_main_keyboard())
+        return
+    data = await state.get_data()
+    sc = DIALOG_SCENARIOS.get(data.get("scenario"))
+    if not sc:
+        await state.clear()
+        await message.answer("Сцена потеряна — начни диалог заново.", reply_markup=get_main_keyboard())
+        return
+    history = data.get("history", [])
+    turns = data.get("turns", 0)
+    messages = [{"role": "system", "content": dialog_system_prompt(sc)}]
+    messages += history[-8:]
+    messages.append({"role": "user", "content": text})
+    await message.bot.send_chat_action(chat_id=message.chat.id, action="typing")
+    try:
+        resp = await client.chat.completions.create(
+            model=MODEL_NAME, messages=messages, temperature=0.7, max_tokens=300
+        )
+        raw = resp.choices[0].message.content or ""
+    except Exception as e:
+        logging.error(f"dialog llm: {e}")
+        await message.answer("Не получилось ответить, попробуй ещё раз.")
+        return
+    kr, ru, corr = parse_dialog_reply(raw)
+    history += [{"role": "user", "content": text}, {"role": "assistant", "content": raw}]
+    turns += 1
+    await state.update_data(history=history[-12:], turns=turns)
+    await send_dialog_line(message, sc, kr, ru, corr)
+    if turns >= 10:
+        await state.clear()
+        await message.answer(
+            "🎬 Сцена завершена — 10 реплик! Отличная работа.", reply_markup=get_main_keyboard()
+        )
 
 @dp.message(F.text)
 async def chat_handler(message: types.Message, state: FSMContext) -> None:
@@ -1894,8 +2081,6 @@ async def chat_handler(message: types.Message, state: FSMContext) -> None:
 
     if user_text == "🗣 Объясни грамматику":
         user_text = "Ученик хочет разобрать грамматику. Предложи популярную тему для начинающих и объясни ее."
-    elif user_text == "💬 Режим диалога":
-        user_text = "Давай устроим диалог на корейском! Начни с простой фразы на корейском, напиши перевод и жди моего ответа."
     elif user_text == "🎲 Случайное слово":
         user_text = "Дай мне одно полезное случайное корейское слово на сегодня. Напиши его на корейском, транскрипцию, перевод и пример."
 
