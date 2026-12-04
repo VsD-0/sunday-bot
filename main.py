@@ -1134,7 +1134,7 @@ async def resolve_relation_translations(user_id: int, items: list[dict]) -> list
     return items
 
 
-async def generate_relations(word: str, translation: str) -> dict:
+async def generate_relations(word: str, translation: str) -> dict | None:
     prompt = (
         f"Корейское слово: {word} (перевод: {translation}). "
         f"Укажи до 3 синонимов и до 3 антонимов (если есть). "
@@ -1153,18 +1153,18 @@ async def generate_relations(word: str, translation: str) -> dict:
         return parse_relations_payload(resp.choices[0].message.content or "")
     except Exception as e:
         logging.error(f"relations generation: {e}")
-        return {"synonyms": [], "antonyms": []}
+        return None
 
 
-async def ensure_relations(word_id: int, word: str, translation: str) -> dict:
+async def ensure_relations(word_id: int, word: str, translation: str, force: bool = False) -> dict:
     async with db_pool.acquire() as conn:
         row = await conn.fetchrow(
             "SELECT user_id, synonyms, antonyms FROM vocabulary WHERE id=$1", word_id
         )
     if not row:
-        return {"synonyms": [], "antonyms": []}
+        return {"synonyms": [], "antonyms": [], "status": "error"}
     uid = row["user_id"]
-    if row["synonyms"] is not None or row["antonyms"] is not None:
+    if not force and (row["synonyms"] is not None or row["antonyms"] is not None):
         syn = await resolve_relation_translations(uid, parse_relations(row["synonyms"]))
         ant = await resolve_relation_translations(uid, parse_relations(row["antonyms"]))
         if format_relations(syn) != (row["synonyms"] or "") or format_relations(ant) != (row["antonyms"] or ""):
@@ -1173,15 +1173,20 @@ async def ensure_relations(word_id: int, word: str, translation: str) -> dict:
                     "UPDATE vocabulary SET synonyms=$1, antonyms=$2 WHERE id=$3",
                     format_relations(syn), format_relations(ant), word_id
                 )
-        return {"synonyms": syn, "antonyms": ant}
+        return {"synonyms": syn, "antonyms": ant, "status": "ok" if (syn or ant) else "empty"}
     async with _relations_sem:
-        async with db_pool.acquire() as conn:
-            row = await conn.fetchrow(
-                "SELECT synonyms, antonyms FROM vocabulary WHERE id=$1", word_id
-            )
-        if row and (row["synonyms"] is not None or row["antonyms"] is not None):
-            return {"synonyms": parse_relations(row["synonyms"]), "antonyms": parse_relations(row["antonyms"])}
+        if not force:
+            async with db_pool.acquire() as conn:
+                row = await conn.fetchrow(
+                    "SELECT synonyms, antonyms FROM vocabulary WHERE id=$1", word_id
+                )
+            if row and (row["synonyms"] is not None or row["antonyms"] is not None):
+                syn = parse_relations(row["synonyms"])
+                ant = parse_relations(row["antonyms"])
+                return {"synonyms": syn, "antonyms": ant, "status": "ok" if (syn or ant) else "empty"}
         rel = await generate_relations(word, translation)
+        if rel is None:
+            return {"synonyms": [], "antonyms": [], "status": "error"}
         syn = await resolve_relation_translations(uid, rel["synonyms"])
         ant = await resolve_relation_translations(uid, rel["antonyms"])
         async with db_pool.acquire() as conn:
@@ -1189,18 +1194,22 @@ async def ensure_relations(word_id: int, word: str, translation: str) -> dict:
                 "UPDATE vocabulary SET synonyms=$1, antonyms=$2 WHERE id=$3",
                 format_relations(syn), format_relations(ant), word_id
             )
-        return {"synonyms": syn, "antonyms": ant}
+        return {"synonyms": syn, "antonyms": ant, "status": "ok" if (syn or ant) else "empty"}
 
 
 @api.get("/api/relations")
-async def get_relations(word_id: int = Query(...), user_id: int = Depends(require_user)):
+async def get_relations(
+    word_id: int = Query(...),
+    user_id: int = Depends(require_user),
+    force: bool = Query(False),
+):
     async with db_pool.acquire() as conn:
         row = await conn.fetchrow(
             "SELECT id, word, translation FROM vocabulary WHERE id=$1 AND user_id=$2", word_id, user_id
         )
     if not row:
         raise HTTPException(status_code=404, detail="word not found")
-    return await ensure_relations(row["id"], row["word"], row["translation"])
+    return await ensure_relations(row["id"], row["word"], row["translation"], force=force)
 
 
 @api.post("/api/vocabulary/relations")

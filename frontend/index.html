@@ -354,6 +354,15 @@
         .rel-group .rel-label { font-size: 12px; font-weight: 700; color: var(--tg-theme-hint-color); min-width: 76px; }
         .rel-input { width: 100%; padding: 10px; border-radius: 8px; border: 1px solid var(--tg-theme-hint-color); background: var(--tg-theme-bg-color); color: var(--tg-theme-text-color); font-size: 14px; margin-bottom: 10px; }
         .rel-field-label { font-size: 12px; font-weight: 600; color: var(--tg-theme-hint-color); margin-bottom: 4px; display: block; }
+        .rel-headrow { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 6px; }
+        .rel-status { display: flex; align-items: center; gap: 8px; font-size: 12px; margin: 0 0 10px; min-height: 18px; color: var(--tg-theme-hint-color); }
+        .rel-status.ok { color: #27ae60; }
+        .rel-status.empty { color: var(--tg-theme-link-color); }
+        .rel-status.error { color: #e74c3c; }
+        .rel-spin { width: 12px; height: 12px; border-radius: 50%; border: 2px solid currentColor; border-top-color: transparent; animation: cardSpin .8s linear infinite; flex: 0 0 12px; }
+        .rel-input:disabled { opacity: .55; }
+        .rel-regen { padding: 8px 12px; border: 1px solid var(--tg-theme-hint-color); border-radius: 8px; background: var(--tg-theme-bg-color); color: var(--tg-theme-link-color); font-size: 12px; font-weight: 600; cursor: pointer; }
+        .rel-regen:disabled { opacity: .5; cursor: default; }
         .topic-bar { display: flex; gap: 8px; overflow-x: auto; padding: 4px 2px 10px; }
         .topic-bar::-webkit-scrollbar { height: 6px; }
         .topic-bar::-webkit-scrollbar-track { background: var(--tg-theme-bg-color); border-radius: 6px; }
@@ -1067,14 +1076,18 @@
     </div>
     <div id="rel-modal" class="import-modal">
         <div class="import-card">
-            <h3>Синонимы и антонимы</h3>
+            <div class="rel-headrow">
+                <h3 style="margin:0">Синонимы и антонимы</h3>
+                <button class="rel-regen" id="rel-regen" onclick="regenRelations()">🔄 Подобрать заново</button>
+            </div>
             <p>Формат: <b>слово — перевод</b>, через запятую. Если перевод не указан, бот подставит его сам. Пустое поле = «нет».</p>
+            <div class="rel-status" id="rel-status"></div>
             <label class="rel-field-label">↔ Синонимы</label>
             <input type="text" id="rel-syn" class="rel-input" placeholder="예: 아버지 — отец, 아빠 — папа">
             <label class="rel-field-label">⇄ Антонимы</label>
             <input type="text" id="rel-ant" class="rel-input" placeholder="예: 크다 — большой, 작다 — маленький">
             <div class="import-actions">
-                <button class="quiz-start-btn" style="margin-top:0" onclick="saveRelations()">Сохранить</button>
+                <button class="quiz-start-btn" style="margin-top:0" id="rel-save" onclick="saveRelations()">Сохранить</button>
                 <button class="card-btn" style="background:var(--tg-theme-secondary-bg-color);color:var(--tg-theme-text-color)" onclick="closeRelModal()">Отмена</button>
             </div>
         </div>
@@ -2309,6 +2322,36 @@
                 return ru ? kr + ' — ' + ru : kr;
             }).join(', ');
         }
+                function setRelStatus(kind, text, spinning) {
+            const el = document.getElementById('rel-status');
+            if (!el) return;
+            el.className = 'rel-status ' + kind;
+            el.innerHTML = (spinning ? '<span class="rel-spin"></span>' : '') + '<span>' + text + '</span>';
+        }
+        function setRelBusy(busy) {
+            ['rel-syn', 'rel-ant', 'rel-save', 'rel-regen'].forEach(id => {
+                const el = document.getElementById(id);
+                if (el) el.disabled = busy;
+            });
+        }
+        async function fetchRelations(force) {
+            setRelBusy(true);
+            setRelStatus('loading', force ? 'Подбираю заново…' : 'Подбираю синонимы и антонимы…', true);
+            try {
+                const r = await fetchJSON(`${API_URL}/api/relations?word_id=${relWordId}&user_id=${userId}&force=${force ? 'true' : 'false'}`);
+                document.getElementById('rel-syn').value = relationsToInput(r.synonyms);
+                document.getElementById('rel-ant').value = relationsToInput(r.antonyms);
+                const w = allWords.find(x => x.id === relWordId);
+                if (w) { w.synonyms = r.synonyms; w.antonyms = r.antonyms; }
+                if (r.status === 'error') setRelStatus('error', 'Бот не смог подобрать связи. Попробуй ещё раз или заполни вручную.', false);
+                else if (r.status === 'empty') setRelStatus('empty', 'Для этого слова бот не нашёл синонимов/антонимов. Добавь вручную или нажми «Подобрать заново».', false);
+                else setRelStatus('ok', 'Подобрано ботом. Можно отредактировать и сохранить.', false);
+            } catch (e) {
+                setRelStatus('error', 'Не удалось загрузить связи: ' + e.message, false);
+            } finally {
+                setRelBusy(false);
+            }
+        }
         async function openRelModal(id) {
             relWordId = id;
             document.getElementById('rel-syn').value = '';
@@ -2318,16 +2361,20 @@
             if (w && ((w.synonyms || []).length || (w.antonyms || []).length)) {
                 document.getElementById('rel-syn').value = relationsToInput(w.synonyms);
                 document.getElementById('rel-ant').value = relationsToInput(w.antonyms);
+                setRelStatus('ok', 'Сохранённые связи. Можно отредактировать.', false);
             } else {
-                try {
-                    const r = await fetchJSON(`${API_URL}/api/relations?word_id=${id}&user_id=${userId}`);
-                    document.getElementById('rel-syn').value = relationsToInput(r.synonyms);
-                    document.getElementById('rel-ant').value = relationsToInput(r.antonyms);
-                    if (w) { w.synonyms = r.synonyms; w.antonyms = r.antonyms; }
-                } catch (e) {}
+                await fetchRelations(false);
             }
         }
-        function closeRelModal() { document.getElementById('rel-modal').classList.remove('show'); relWordId = null; }
+        async function regenRelations() {
+            if (relWordId == null) return;
+            await fetchRelations(true);
+        }
+        function closeRelModal() {
+            document.getElementById('rel-modal').classList.remove('show');
+            relWordId = null;
+            setRelStatus('', '', false);
+        }
         async function saveRelations() {
             if (relWordId == null) return;
             const syn = document.getElementById('rel-syn').value;
