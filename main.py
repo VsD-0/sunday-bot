@@ -84,7 +84,13 @@ api.add_middleware(GZipMiddleware, minimum_size=500)
 @api.exception_handler(Exception)
 async def unhandled_exception_handler(request: Request, exc: Exception):
     logging.exception("API error on %s", request.url.path)
-    return JSONResponse(status_code=500, content={"error": "internal", "detail": str(exc)[:300]})
+    resp = JSONResponse(status_code=500, content={"error": "internal", "detail": str(exc)[:300]})
+    origin = request.headers.get("origin")
+    if origin:
+        resp.headers["Access-Control-Allow-Origin"] = origin
+        resp.headers["Access-Control-Allow-Credentials"] = "true"
+        resp.headers["Vary"] = "Origin"
+    return resp
 
 APP_VERSION = os.getenv("APP_VERSION", "1.0.0")
 RENDER_COMMIT = os.getenv("RENDER_GIT_COMMIT", "local")
@@ -343,49 +349,52 @@ async def text_to_speech(text: str = Query(...)):
 # --- Словарь ---
 @api.get("/api/vocabulary")
 async def get_vocabulary(user_id: int = Depends(require_user), topic: str | None = Query(None)):
-    """Возвращает словарь пользователя (до 500 слов) с id, темой и связями."""
     async with db_pool.acquire() as conn:
         if topic:
             rows = await conn.fetch(
-                "SELECT id, word, translation, next_review, topic, synonyms, antonyms, level FROM vocabulary "
-                "WHERE user_id = $1 AND topic = $2 ORDER BY id DESC LIMIT 500",
+                "SELECT * FROM vocabulary WHERE user_id=$1 AND topic=$2 ORDER BY id DESC LIMIT 500",
                 user_id, topic
             )
         else:
             rows = await conn.fetch(
-                "SELECT id, word, translation, next_review, topic, synonyms, antonyms FROM vocabulary "
-                "WHERE user_id = $1 ORDER BY id DESC LIMIT 500",
-                user_id
+                "SELECT * FROM vocabulary WHERE user_id=$1 ORDER BY id DESC LIMIT 500", user_id
             )
-        return [
-            {"id": r["id"], "word": r["word"], "translation": r["translation"],
-             "next_review": str(r["next_review"]), "topic": r["topic"],
-             "synonyms": parse_relations(r["synonyms"]), "antonyms": parse_relations(r["antonyms"]),
-             "level": r["level"]}
-            for r in rows
-        ]
+    out = []
+    for r in rows:
+        d = dict(r)
+        out.append({
+            "id": d.get("id"),
+            "word": d.get("word"),
+            "translation": d.get("translation"),
+            "next_review": str(d.get("next_review")) if d.get("next_review") else None,
+            "topic": d.get("topic"),
+            "synonyms": parse_relations(d.get("synonyms")),
+            "antonyms": parse_relations(d.get("antonyms")),
+            "level": d.get("level"),
+        })
+    return out
 
 
 # --- Карточки (для Mini App) ---
 @api.get("/api/due-words")
 async def get_due_words_api(user_id: int = Depends(require_user)):
-    """Возвращает слова для повторения (next_review <= now())."""
     async with db_pool.acquire() as conn:
         rows = await conn.fetch(
-            "SELECT id, word, translation, interval, next_review, level FROM vocabulary WHERE user_id = $1 AND next_review <= now() ORDER BY next_review ASC LIMIT 20",
+            "SELECT * FROM vocabulary WHERE user_id=$1 AND next_review <= now() ORDER BY next_review ASC LIMIT 20",
             user_id
         )
-        return [
-            {
-                "id": r["id"],
-                "word": r["word"],
-                "translation": r["translation"],
-                "interval": r["interval"],
-                "next_review": str(r["next_review"]),
-                "level": r["level"]
-            }
-            for r in rows
-        ]
+    out = []
+    for r in rows:
+        d = dict(r)
+        out.append({
+            "id": d.get("id"),
+            "word": d.get("word"),
+            "translation": d.get("translation"),
+            "interval": d.get("interval"),
+            "next_review": str(d.get("next_review")) if d.get("next_review") else None,
+            "level": d.get("level"),
+        })
+    return out
 
 
 @api.post("/api/update-srs")
@@ -456,17 +465,21 @@ async def get_stats(user_id: int = Depends(require_user)):
             count = next((r['count'] for r in week_data if r['day'] == day), 0)
             weekly.append({'day': day.strftime('%d.%m'), 'count': count})
 
-        lvl_rows = await conn.fetch(
-            "SELECT level, COUNT(*) AS total, "
-            "COUNT(*) FILTER (WHERE interval >= 4) AS learned, "
-            "COUNT(*) FILTER (WHERE next_review <= now()) AS due "
-            "FROM vocabulary WHERE user_id = $1 GROUP BY level ORDER BY level",
-            user_id
-        )
-        levels = [
-            {"level": r["level"], "total": r["total"], "learned": r["learned"], "due": r["due"]}
-            for r in lvl_rows
-        ]
+        try:
+            lvl_rows = await conn.fetch(
+                "SELECT level, COUNT(*) AS total, "
+                "COUNT(*) FILTER (WHERE interval >= 4) AS learned, "
+                "COUNT(*) FILTER (WHERE next_review <= now()) AS due "
+                "FROM vocabulary WHERE user_id = $1 GROUP BY level ORDER BY level",
+                user_id
+            )
+            levels = [
+                {"level": r["level"], "total": r["total"], "learned": r["learned"], "due": r["due"]}
+                for r in lvl_rows
+            ]
+        except Exception as e:
+            logging.error(f"stats levels: {e}")
+            levels = []
         return {"total": total, "due_today": due, "streak": streak, "weekly": weekly, "levels": levels}
 
 
