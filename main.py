@@ -32,7 +32,7 @@ import edge_tts
 import uvicorn
 from aiogram import Bot, Dispatcher, F, types
 from aiogram.exceptions import TelegramBadRequest
-from aiogram.filters import CommandStart, StateFilter
+from aiogram.filters import Command, CommandStart, StateFilter
 from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import State, StatesGroup
 from aiogram.types import (
@@ -224,6 +224,12 @@ async def init_db():
         )
         await conn.execute("ALTER TABLE vocabulary ADD COLUMN IF NOT EXISTS ef REAL NOT NULL DEFAULT 2.5")
         await conn.execute("ALTER TABLE vocabulary ADD COLUMN IF NOT EXISTS reps INTEGER NOT NULL DEFAULT 0")
+
+        await conn.execute("ALTER TABLE user_settings ADD COLUMN IF NOT EXISTS audio_enabled BOOLEAN NOT NULL DEFAULT TRUE")
+        await conn.execute("ALTER TABLE user_settings ADD COLUMN IF NOT EXISTS audio_morning INTEGER NOT NULL DEFAULT 8")
+        await conn.execute("ALTER TABLE user_settings ADD COLUMN IF NOT EXISTS audio_evening INTEGER NOT NULL DEFAULT 20")
+        await conn.execute("ALTER TABLE user_settings ADD COLUMN IF NOT EXISTS last_audio_morning DATE")
+        await conn.execute("ALTER TABLE user_settings ADD COLUMN IF NOT EXISTS last_audio_evening DATE")
     logging.info("Подключение к Supabase установлено.")
 
 # --- Авторизация Mini App (initData HMAC + сессионные токены) ---
@@ -821,7 +827,7 @@ DICTATION_POOL = [
 MENU_LABELS = {
     "📖 Перевод слова", "🗣 Объясни грамматику", "💬 Режим диалога",
     "🎲 Случайное слово", "📚 Мои слова", "🔄 Повторить слова",
-    "🔔 Напоминания", "📱 Приложение", "🗂 Темы",
+    "🔔 Напоминания", "📱 Приложение", "🗂 Темы", "🎧 Аудио-повторы",
 }
 DICTATION_ROUNDS: dict = {}
 
@@ -1641,7 +1647,7 @@ def get_main_keyboard():
         [KeyboardButton(text="💬 Режим диалога"), KeyboardButton(text="🎲 Случайное слово")],
         [KeyboardButton(text="📚 Мои слова"), KeyboardButton(text="🔄 Повторить слова")],
         [KeyboardButton(text="✍️ Диктант"), KeyboardButton(text="🔔 Напоминания")],
-        [KeyboardButton(text="🗂 Темы")],
+        [KeyboardButton(text="🗂 Темы"), KeyboardButton(text="🎧 Аудио-повторы")],
     ]
     if MINI_APP_URL:
         rows.append([KeyboardButton(text="📱 Приложение", web_app=WebAppInfo(url=MINI_APP_URL))])
@@ -1951,6 +1957,83 @@ async def reminders_callback(cb: types.CallbackQuery):
     except TelegramBadRequest:
         pass
 
+def audio_text(s: dict) -> str:
+    sign = '+' if s['tz_offset'] >= 0 else ''
+    return (
+        "🎧 <b>Аудио-повторы</b>\n\n"
+        f"Статус: {'включены ✅' if s['audio_enabled'] else 'выключены 🔕'}\n"
+        f"☀️ Утро: {s['audio_morning']}:00 · 🌙 Вечер: {s['audio_evening']}:00 (UTC{sign}{s['tz_offset']})\n\n"
+        "Бот пришлёт 5 слов голосом: сначала те, что пора повторить, затем случайные."
+    )
+
+
+def audio_keyboard(s: dict) -> InlineKeyboardMarkup:
+    morn = [7, 8, 9, 10]
+    even = [18, 20, 21, 22]
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(
+            text="🎧 Включены" if s['audio_enabled'] else "🔕 Выключены",
+            callback_data="audio:toggle"
+        )],
+        [InlineKeyboardButton(text="☀️", callback_data="audio:noop")] + [
+            InlineKeyboardButton(
+                text=(f"•{h}•" if h == s['audio_morning'] else str(h)),
+                callback_data=f"audio:morn:{h}"
+            ) for h in morn
+        ],
+        [InlineKeyboardButton(text="🌙", callback_data="audio:noop")] + [
+            InlineKeyboardButton(
+                text=(f"•{h}•" if h == s['audio_evening'] else str(h)),
+                callback_data=f"audio:even:{h}"
+            ) for h in even
+        ],
+    ])
+
+
+@dp.message(lambda msg: msg.text == "🎧 Аудио-повторы")
+async def audio_menu(message: types.Message, state: FSMContext):
+    await state.clear()
+    s = await get_settings(message.from_user.id)
+    await message.answer(audio_text(s), parse_mode="HTML", reply_markup=audio_keyboard(s))
+
+
+@dp.callback_query(F.data.startswith("audio:"))
+async def audio_callback(cb: types.CallbackQuery):
+    uid = cb.from_user.id
+    parts = cb.data.split(":")
+    action = parts[1]
+    async with db_pool.acquire() as conn:
+        await conn.execute(
+            "INSERT INTO user_settings (user_id) VALUES ($1) ON CONFLICT (user_id) DO NOTHING", uid
+        )
+        if action == "toggle":
+            await conn.execute(
+                "UPDATE user_settings SET audio_enabled = NOT audio_enabled WHERE user_id=$1", uid
+            )
+        elif action == "morn":
+            await conn.execute(
+                "UPDATE user_settings SET audio_morning=$1, last_audio_morning=NULL WHERE user_id=$2",
+                int(parts[2]), uid
+            )
+        elif action == "even":
+            await conn.execute(
+                "UPDATE user_settings SET audio_evening=$1, last_audio_evening=NULL WHERE user_id=$2",
+                int(parts[2]), uid
+            )
+    s = await get_settings(uid)
+    await cb.answer("Сохранено")
+    try:
+        await cb.message.edit_text(audio_text(s), parse_mode="HTML", reply_markup=audio_keyboard(s))
+    except TelegramBadRequest:
+        pass
+
+
+@dp.message(Command("audio_now"))
+async def audio_now(message: types.Message):
+    """Ручной тест: прислать подборку прямо сейчас."""
+    n = await send_audio_repeats_for(message.from_user.id, "morning")
+    await message.answer(f"🎧 Отправлено слов: {n}")
+
 # ============================================
 # 11. ГОЛОСОВЫЕ СООБЩЕНИЯ
 # ============================================
@@ -2096,6 +2179,91 @@ async def send_daily_reminders():
         except Exception as e:
             logging.error(f"Ошибка напоминания для {user_id}: {e}")
 
+# ============================================
+# 12b. ИНТЕРВАЛЬНЫЕ АУДИО-ПОВТОРЫ
+# ============================================
+AUDIO_WORDS_COUNT = 5
+
+
+def select_audio_words(due: list, others: list, limit: int = AUDIO_WORDS_COUNT) -> list:
+    """Сначала слова, которые пора повторить, затем случайные; без дублей."""
+    out, seen = [], set()
+    for r in list(due) + list(others):
+        w = r.get("word")
+        if w and w not in seen:
+            seen.add(w)
+            out.append(r)
+        if len(out) >= limit:
+            break
+    return out
+
+
+async def pick_audio_words(user_id: int) -> list:
+    async with db_pool.acquire() as conn:
+        due = await conn.fetch(
+            "SELECT word, translation FROM vocabulary WHERE user_id=$1 AND next_review <= now() "
+            "ORDER BY next_review ASC LIMIT $2",
+            user_id, AUDIO_WORDS_COUNT
+        )
+        others = await conn.fetch(
+            "SELECT word, translation FROM vocabulary WHERE user_id=$1 AND next_review > now() "
+            "ORDER BY random() LIMIT $2",
+            user_id, AUDIO_WORDS_COUNT
+        )
+    return select_audio_words([dict(r) for r in due], [dict(r) for r in others], AUDIO_WORDS_COUNT)
+
+
+async def send_audio_repeats_for(user_id: int, slot: str) -> int:
+    words = await pick_audio_words(user_id)
+    if not words:
+        return 0
+    title = "🎧 Утренние аудио-повторы" if slot == "morning" else "🎧 Вечерние аудио-повторы"
+    await bot.send_message(
+        user_id,
+        f"{title}: слушай и повторяй вслух.\nСлов в подборке: {len(words)}"
+    )
+    for w in words:
+        try:
+            path = await generate_voice(w["word"])
+            await bot.send_voice(
+                chat_id=user_id,
+                voice=FSInputFile(path),
+                caption=f"<b>{w['word']}</b> — {w['translation']}",
+                parse_mode="HTML"
+            )
+            os.remove(path)
+        except Exception as e:
+            logging.error(f"audio repeat send: {e}")
+    return len(words)
+
+
+async def send_audio_repeats():
+    """Проверяется каждый час; шлёт подборку в личный утренний/вечерний час пользователя."""
+    now_utc = datetime.now(UTC).replace(tzinfo=None)
+    async with db_pool.acquire() as conn:
+        rows = await conn.fetch("SELECT * FROM user_settings WHERE audio_enabled = TRUE")
+    for s in rows:
+        uid = s["user_id"]
+        try:
+            local = now_utc + timedelta(hours=s["tz_offset"])
+            today = local.date()
+            slot = None
+            if local.hour == s["audio_morning"] and s["last_audio_morning"] != today:
+                slot = "morning"
+            elif local.hour == s["audio_evening"] and s["last_audio_evening"] != today:
+                slot = "evening"
+            if not slot:
+                continue
+            sent = await send_audio_repeats_for(uid, slot)
+            col = "last_audio_morning" if slot == "morning" else "last_audio_evening"
+            async with db_pool.acquire() as conn:
+                await conn.execute(
+                    f"UPDATE user_settings SET {col}=$1 WHERE user_id=$2", today, uid
+                )
+            if sent:
+                logging.info(f"audio repeats {slot} -> {uid}: {sent} words")
+        except Exception as e:
+            logging.error(f"audio repeats for {uid}: {e}")
 
 # ============================================
 # 13. ЗАПУСК
@@ -2112,6 +2280,7 @@ async def main() -> None:
     """Главная функция запуска."""
     await init_db()
     scheduler.add_job(send_daily_reminders, trigger='cron', minute=0)
+    scheduler.add_job(send_audio_repeats, trigger='cron', minute=0)
     scheduler.start()
     logging.info("Бот и API запущены.")
 
