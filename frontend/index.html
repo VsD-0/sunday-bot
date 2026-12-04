@@ -1068,11 +1068,11 @@
     <div id="rel-modal" class="import-modal">
         <div class="import-card">
             <h3>Синонимы и антонимы</h3>
-            <p>Слова через запятую. Пустое поле = «нет».</p>
+            <p>Формат: <b>слово — перевод</b>, через запятую. Если перевод не указан, бот подставит его сам. Пустое поле = «нет».</p>
             <label class="rel-field-label">↔ Синонимы</label>
-            <input type="text" id="rel-syn" class="rel-input" placeholder="예: 아버지, 아빠">
+            <input type="text" id="rel-syn" class="rel-input" placeholder="예: 아버지 — отец, 아빠 — папа">
             <label class="rel-field-label">⇄ Антонимы</label>
-            <input type="text" id="rel-ant" class="rel-input" placeholder="예: 크다 ↔ 작다">
+            <input type="text" id="rel-ant" class="rel-input" placeholder="예: 크다 — большой, 작다 — маленький">
             <div class="import-actions">
                 <button class="quiz-start-btn" style="margin-top:0" onclick="saveRelations()">Сохранить</button>
                 <button class="card-btn" style="background:var(--tg-theme-secondary-bg-color);color:var(--tg-theme-text-color)" onclick="closeRelModal()">Отмена</button>
@@ -2280,9 +2280,15 @@
         let relWordId = null;
 
         function relChips(list, kind, forCards) {
-            return (list || []).map(w => forCards
-                ? `<button class="rel-chip ${kind}" data-word="${w}" onclick="speakRel(this)">${kind === 'syn' ? '↔' : '⇄'} ${w}</button>`
-                : `<button class="rel-chip ${kind}" onclick="relSearch('${w}')">${kind === 'syn' ? '↔' : '⇄'} ${w}</button>`).join('');
+            return (list || []).map(it => {
+                const kr = typeof it === 'string' ? it : it.kr;
+                const ru = typeof it === 'string' ? '' : (it.ru || '');
+                const label = ru ? kr + ' · ' + ru : kr;
+                const tip = (ru || kr).replace(/"/g, '&quot;');
+                return forCards
+                    ? `<button class="rel-chip ${kind}" data-word="${kr}" title="${tip}" onclick="speakRel(this)">${kind === 'syn' ? '↔' : '⇄'} ${label}</button>`
+                    : `<button class="rel-chip ${kind}" title="${tip}" onclick="relSearch('${kr}')">${kind === 'syn' ? '↔' : '⇄'} ${label}</button>`;
+            }).join('');
         }
         function relSearch(w) {
             document.getElementById('search').value = w;
@@ -2296,6 +2302,13 @@
             catch (e) { console.error('TTS error:', e); }
             finally { btn.disabled = false; }
         }
+        function relationsToInput(list) {
+            return (list || []).map(it => {
+                const kr = typeof it === 'string' ? it : it.kr;
+                const ru = typeof it === 'string' ? '' : (it.ru || '');
+                return ru ? kr + ' — ' + ru : kr;
+            }).join(', ');
+        }
         async function openRelModal(id) {
             relWordId = id;
             document.getElementById('rel-syn').value = '';
@@ -2303,13 +2316,13 @@
             document.getElementById('rel-modal').classList.add('show');
             const w = allWords.find(x => x.id === id);
             if (w && ((w.synonyms || []).length || (w.antonyms || []).length)) {
-                document.getElementById('rel-syn').value = (w.synonyms || []).join(', ');
-                document.getElementById('rel-ant').value = (w.antonyms || []).join(', ');
+                document.getElementById('rel-syn').value = relationsToInput(w.synonyms);
+                document.getElementById('rel-ant').value = relationsToInput(w.antonyms);
             } else {
                 try {
                     const r = await fetchJSON(`${API_URL}/api/relations?word_id=${id}&user_id=${userId}`);
-                    document.getElementById('rel-syn').value = (r.synonyms || []).join(', ');
-                    document.getElementById('rel-ant').value = (r.antonyms || []).join(', ');
+                    document.getElementById('rel-syn').value = relationsToInput(r.synonyms);
+                    document.getElementById('rel-ant').value = relationsToInput(r.antonyms);
                     if (w) { w.synonyms = r.synonyms; w.antonyms = r.antonyms; }
                 } catch (e) {}
             }
