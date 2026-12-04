@@ -222,6 +222,8 @@ async def init_db():
         await conn.execute(
             "CREATE INDEX IF NOT EXISTS idx_vocabulary_user_fav ON vocabulary (user_id, fav) WHERE fav"
         )
+        await conn.execute("ALTER TABLE vocabulary ADD COLUMN IF NOT EXISTS ef REAL NOT NULL DEFAULT 2.5")
+        await conn.execute("ALTER TABLE vocabulary ADD COLUMN IF NOT EXISTS reps INTEGER NOT NULL DEFAULT 0")
     logging.info("Подключение к Supabase установлено.")
 
 # --- Авторизация Mini App (initData HMAC + сессионные токены) ---
@@ -404,32 +406,29 @@ async def get_due_words_api(user_id: int = Depends(require_user)):
 
 @api.post("/api/update-srs")
 async def update_srs_api(data: dict, identity: int = Depends(require_user)):
-    """Обновляет интервал повторения после ответа на карточке."""
     user_id = identity
     word_id = data.get("word_id")
     is_correct = data.get("is_correct")
-
+    almost = bool(data.get("almost"))
+    response_ms = data.get("response_ms")
     if not all([user_id, word_id, is_correct is not None]):
         raise HTTPException(status_code=400, detail="Missing parameters")
-
+    kind = "almost" if almost else ("correct" if is_correct else "wrong")
+    quality = compute_quality(kind, response_ms if isinstance(response_ms, int | float) else None)
     async with db_pool.acquire() as conn:
         row = await conn.fetchrow(
-            "SELECT interval FROM vocabulary WHERE id = $1 AND user_id = $2",
-            word_id, user_id
+            "SELECT interval, ef, reps FROM vocabulary WHERE id=$1 AND user_id=$2", word_id, user_id
         )
-        if not row:
-            raise HTTPException(status_code=404, detail="Word not found")
-
-        current_interval = row["interval"] or 1
-        new_interval = min(current_interval * 2, 30) if is_correct else 1
-        next_review = datetime.now() + timedelta(days=new_interval)
-
+    if not row:
+        raise HTTPException(status_code=404, detail="Word not found")
+    ef, reps, interval = sm2_next(row["ef"] or 2.5, row["reps"] or 0, row["interval"] or 1, quality)
+    next_review = datetime.now() + timedelta(days=interval)
+    async with db_pool.acquire() as conn:
         await conn.execute(
-            "UPDATE vocabulary SET interval = $1, next_review = $2 WHERE id = $3 AND user_id = $4",
-            new_interval, next_review, word_id, user_id
+            "UPDATE vocabulary SET interval=$1, next_review=$2, ef=$3, reps=$4 WHERE id=$5 AND user_id=$6",
+            interval, next_review, ef, reps, word_id, user_id
         )
-
-        return {"success": True, "new_interval": new_interval}
+    return {"success": True, "quality": quality, "ef": ef, "reps": reps, "interval": interval}
 
 
 # --- Статистика ---
@@ -527,7 +526,7 @@ async def complete_challenge(data: dict, identity: int = Depends(require_user)):
         return challenge_payload(row["completed"], day)
 
 # --- Экспорт / импорт словаря ---
-EXPORT_COLUMNS = ["word", "translation", "interval", "next_review", "created_at", "topic", "synonyms", "antonyms", "level", "fav"]
+EXPORT_COLUMNS = ["word", "translation", "interval", "next_review", "created_at", "topic", "synonyms", "antonyms", "level", "fav", "ef", "reps"]
 IMPORT_MAX_WORDS = 2000
 
 
@@ -552,6 +551,14 @@ def _parse_import_word(item: dict) -> dict | None:
     if topic not in TOPICS:
         syn = parse_relations(item.get("synonyms")) if item.get("synonyms") is not None else None
         ant = parse_relations(item.get("antonyms")) if item.get("antonyms") is not None else None
+        try:
+            ef = max(EF_MIN, min(EF_MAX, float(item.get("ef") or 2.5)))
+        except (TypeError, ValueError):
+            ef = 2.5
+        try:
+            reps = max(0, int(item.get("reps") or 0))
+        except (TypeError, ValueError):
+            reps = 0
         return {
             "word": word[:200],
             "translation": translation[:200],
@@ -562,6 +569,7 @@ def _parse_import_word(item: dict) -> dict | None:
             "antonyms": format_relations(ant) if ant is not None else None,
             "level": clamp_level(item.get("level")),
             "fav": None if item.get("fav") is None else str(item.get("fav")).lower() in ("1", "true", "да", "yes"),
+            "ef": ef, "reps": reps,
         }
 
 @api.get("/api/export")
@@ -590,6 +598,7 @@ async def export_vocabulary(user_id: int = Depends(require_user), format: str = 
                 relations_to_text(parse_relations(r["antonyms"])),
                 r["level"] if r["level"] is not None else "",
                 1 if r["fav"] else 0,
+                r["ef"], r["reps"],
             ])
         content, media, ext = buf.getvalue(), "text/csv; charset=utf-8", "csv"
     else:
@@ -605,6 +614,7 @@ async def export_vocabulary(user_id: int = Depends(require_user), format: str = 
                 "antonyms": parse_relations(r["antonyms"]),
                 "level": r["level"],
                 "fav": bool(r["fav"]),
+                "ef": r["ef"], "reps": r["reps"],
             }
             for r in rows
         ], ensure_ascii=False, indent=2)
@@ -646,8 +656,8 @@ async def import_vocabulary(data: dict, identity: int = Depends(require_user)):
             if mode == "replace":
                 await conn.execute("DELETE FROM vocabulary WHERE user_id = $1", user_id)
             await conn.executemany(
-                """INSERT INTO vocabulary (user_id, word, translation, interval, next_review, topic, synonyms, antonyms, level, fav)
-                   VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+                """INSERT INTO vocabulary (user_id, word, translation, interval, next_review, topic, synonyms, antonyms, level, fav, ef, reps)
+                   VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
                    ON CONFLICT (user_id, word)
                    DO UPDATE SET translation = EXCLUDED.translation,
                                  interval = EXCLUDED.interval,
@@ -656,9 +666,10 @@ async def import_vocabulary(data: dict, identity: int = Depends(require_user)):
                                  synonyms = COALESCE(EXCLUDED.synonyms, vocabulary.synonyms),
                                  antonyms = COALESCE(EXCLUDED.antonyms, vocabulary.antonyms),
                                  level = COALESCE(EXCLUDED.level, vocabulary.level)
-                                 fav = COALESCE(EXCLUDED.fav, vocabulary.fav)""",
+                                 fav = COALESCE(EXCLUDED.fav, vocabulary.fav)
+                                 ef = COALESCE(EXCLUDED.ef, vocabulary.ef), reps = COALESCE(EXCLUDED.reps, vocabulary.reps""",
                 [(user_id, p["word"], p["translation"], p["interval"], p["next_review"],
-                  p["topic"], p["synonyms"], p["antonyms"], p["level"], p["fav"]) for p in parsed]
+                  p["topic"], p["synonyms"], p["antonyms"], p["level"], p["fav"], p["ef"], p["reps"]) for p in parsed]
             )
     return {"imported": len(parsed), "skipped": skipped, "mode": mode}
 
@@ -1002,6 +1013,75 @@ async def ensure_level(word_id: int, word: str, translation: str) -> int | None:
     return lv
 
 # ============================================
+# 4e. АДАПТИВНЫЙ SRS (SM-2)
+# ============================================
+EF_MIN, EF_MAX = 1.3, 2.8
+INTERVAL_CAP = 365
+FAST_MS, MID_MS = 5000, 12000
+
+
+def compute_quality(kind: str, response_ms=None) -> int:
+    """0-5: wrong=1; almost=3/4 по скорости; correct=5/4/3 по скорости."""
+    if kind == "wrong":
+        return 1
+    if kind == "almost":
+        return 4 if (response_ms is not None and response_ms <= MID_MS) else 3
+    if response_ms is None:
+        return 4
+    if response_ms <= FAST_MS:
+        return 5
+    if response_ms <= MID_MS:
+        return 4
+    return 3
+
+
+def sm2_next(ef: float, reps: int, interval: int, quality: int) -> tuple[float, int, int]:
+    ef = ef or 2.5
+    q = max(0, min(5, int(quality)))
+    ef = ef + (0.1 - (5 - q) * (0.08 + (5 - q) * 0.02))
+    ef = max(EF_MIN, min(EF_MAX, ef))
+    if q >= 3:
+        reps += 1
+        if reps == 1:
+            new_interval = 1
+        elif reps == 2:
+            new_interval = 6
+        else:
+            new_interval = max(1, round((interval or 1) * ef))
+    else:
+        reps = 0
+        new_interval = 1
+    return round(ef, 3), reps, min(new_interval, INTERVAL_CAP)
+
+
+def levenshtein(a: str, b: str) -> int:
+    if a == b:
+        return 0
+    if not a:
+        return len(b)
+    if not b:
+        return len(a)
+    prev = list(range(len(b) + 1))
+    for i, ca in enumerate(a, 1):
+        cur = [i]
+        for j, cb in enumerate(b, 1):
+            cur.append(min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + (ca != cb)))
+        prev = cur
+    return prev[-1]
+
+
+def match_quality(answer: str, target: str) -> str:
+    a = normalize_hangul(answer)
+    t = normalize_hangul(target)
+    if not a:
+        return "wrong"
+    if a == t or t in a or a in t:
+        return "correct"
+    if levenshtein(a, t) <= max(1, len(t) // 4):
+        return "almost"
+    return "wrong"
+
+# ============================================
 # 5. РАБОТА С БАЗОЙ ДАННЫХ (Supabase)
 # ============================================
 async def save_message(user_id: int, role: str, content: str):
@@ -1053,15 +1133,21 @@ async def get_due_words(user_id: int):
         return [(r["id"], r["word"], r["translation"], r["interval"]) for r in rows]
 
 
-async def update_srs(user_id: int, word_id: int, current_interval: int, is_correct: bool):
-    """Обновляет интервал повторения (для бота)."""
-    new_interval = current_interval * 2 if is_correct else 1
-    next_review = datetime.now() + timedelta(days=new_interval)
+async def update_srs(user_id: int, word_id: int, quality: int):
+    """SM-2: пересчёт EF/reps/interval по качеству ответа."""
     async with db_pool.acquire() as conn:
-        await conn.execute(
-            "UPDATE vocabulary SET interval = $1, next_review = $2 WHERE id = $3 AND user_id = $4",
-            new_interval, next_review, word_id, user_id
+        row = await conn.fetchrow(
+            "SELECT interval, ef, reps FROM vocabulary WHERE id=$1 AND user_id=$2", word_id, user_id
         )
+        if not row:
+            return None
+        ef, reps, interval = sm2_next(row["ef"] or 2.5, row["reps"] or 0, row["interval"] or 1, quality)
+        next_review = datetime.now() + timedelta(days=interval)
+        await conn.execute(
+            "UPDATE vocabulary SET interval=$1, next_review=$2, ef=$3, reps=$4 WHERE id=$5 AND user_id=$6",
+            interval, next_review, ef, reps, word_id, user_id
+        )
+        return {"ef": ef, "reps": reps, "interval": interval}
 
 
 # ============================================
@@ -1632,26 +1718,34 @@ async def send_next_quiz(message: types.Message, user_id: int):
     await message.answer(f"Переведи на русский:\n\n👉 <b>{word}</b>", parse_mode="HTML")
     await dp.storage.set_state(chat_id=message.chat.id, user_id=user_id, state=BotStates.waiting_for_quiz_answer)
     await dp.storage.update_data(chat_id=message.chat.id, user_id=user_id,
-                                 data={'word_id': word_id, 'translation': translation, 'interval': interval})
+                                 data={'word_id': word_id, 'translation': translation, 'interval': interval,
+                                       'asked_at': time.time()})
 
 
 @dp.message(StateFilter(BotStates.waiting_for_quiz_answer))
 async def quiz_answer_handler(message: types.Message, state: FSMContext):
-    user_answer = message.text.lower().strip()
+    user_answer = (message.text or "").strip()
     data = await state.get_data()
-
     if not data or 'translation' not in data:
         await state.clear()
         await message.answer("Сессия карточек устарела. Нажми «🔄 Повторить слова» заново.")
         return
-    if user_answer in data['translation'].lower() or data['translation'].lower() in user_answer:
-        await message.answer("✅ <b>Правильно!</b> Молодец!")
-        await update_srs(message.from_user.id, data['word_id'], data['interval'], is_correct=True)
+    asked_at = data.get('asked_at')
+    response_ms = int((time.time() - asked_at) * 1000) if asked_at else None
+    kind = match_quality(user_answer, data['translation'])
+    quality = compute_quality(kind, response_ms)
+    if kind == "correct":
+        await message.answer(f"✅ <b>Правильно!</b> Молодец! (q={quality})", parse_mode="HTML")
+    elif kind == "almost":
+        await message.answer(
+            f"🤔 <b>Почти!</b> Точный ответ: {data['translation']} (q={quality})", parse_mode="HTML"
+        )
     else:
-        await message.answer(f"❌ <b>Ошибка.</b> Правильный ответ:\n{data['translation']}")
-        await update_srs(message.from_user.id, data['word_id'], data['interval'], is_correct=False)
-
+        await message.answer(f"❌ <b>Ошибка.</b> Правильный ответ:\n{data['translation']}", parse_mode="HTML")
+    res = await update_srs(message.from_user.id, data['word_id'], quality)
     await state.clear()
+    if res:
+        await message.answer(f"⏭ Интервал: {res['interval']} дн · EF {res['ef']}")
     await send_next_quiz(message, message.from_user.id)
 
 @dp.message(lambda msg: msg.text == "✍️ Диктант")

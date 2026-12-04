@@ -259,7 +259,7 @@
         .flashcard-translation { font-size: 24px; color: var(--tg-theme-text-color); text-align: center; }
         .card-controls {
             display: flex;
-            gap: 16px;
+            gap: 8px;
             width: 100%;
             max-width: 320px;
         }
@@ -276,6 +276,7 @@
         .card-btn:active { transform: scale(0.95); }
         .card-btn.wrong { background: #e74c3c; color: white; }
         .card-btn.correct { background: #27ae60; color: white; }
+        .card-btn.almost { background: #f5a623; color: white; }
         .cards-empty { text-align: center; padding: 40px 20px; color: var(--tg-theme-hint-color); }
         .cards-empty .emoji { font-size: 48px; margin-bottom: 16px; }
         .cards-audio-bar { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin: 0 0 12px; }
@@ -2114,6 +2115,7 @@
         // ===== КАРТОЧКИ =====
         let currentCards = [];
         let currentCardIndex = 0;
+        let cardShownAt = 0;
 
         // --- аудио карточек ---
         let cardsAutoplay = store.get('cards_autoplay', true);
@@ -2301,8 +2303,9 @@
                         </div>
                     </div>
                     <div class="card-controls">
-                        <button class="card-btn wrong" onclick="markCard(false)">❌ Не знаю</button>
-                        <button class="card-btn correct" onclick="markCard(true)">✅ Знаю</button>
+                        <button class="card-btn wrong" onclick="markCard('wrong')">❌ Не знаю</button>
+                        <button class="card-btn almost" onclick="markCard('almost')">🤔 Почти</button>
+                        <button class="card-btn correct" onclick="markCard('correct')">✅ Знаю</button>
                     </div>
                     <div class="card-relations" id="card-relations"></div>
                     <div class="card-examples" id="card-examples"></div>
@@ -2314,6 +2317,7 @@
 
             loadCardExamples(card.id);
             loadCardRelations(card.id);
+            cardShownAt = Date.now();
             stopCardAudio();
             autoPlayCard(korean);
             const next = currentCards[currentCardIndex + 1];
@@ -2323,20 +2327,25 @@
             }
         }
 
-        async function markCard(isCorrect) {
+        async function markCard(kind) {
             stopCardAudio();
             const card = currentCards[currentCardIndex];
+            const response_ms = cardShownAt ? Date.now() - cardShownAt : null;
             try {
-                await fetch(`${API_URL}/api/update-srs`, {
+                const res = await fetch(`${API_URL}/api/update-srs`, {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json', ...authHeaders() },
                     body: JSON.stringify({
                         user_id: userId,
                         word_id: card.id,
-                        is_correct: isCorrect
+                        is_correct: kind === 'correct',
+                        almost: kind === 'almost',
+                        response_ms: response_ms
                     })
                 });
-
+                if (!res.ok) throw new Error('HTTP ' + res.status);
+                const r = await res.json();
+                showToast(`q=${r.quality} · след. через ${r.interval} дн`);
                 currentCardIndex++;
                 if (currentCardIndex < currentCards.length) {
                     renderCard();
