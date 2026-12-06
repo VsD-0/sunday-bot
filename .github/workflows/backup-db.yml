@@ -20,7 +20,7 @@ jobs:
         run: pg_dump "${DATABASE_URL}?sslmode=require" --no-owner --no-privileges --file=dump.sql
 
       - name: Upload artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: supabase-dump-${{ github.run_number }}
           path: dump.sql
