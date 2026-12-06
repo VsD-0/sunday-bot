@@ -72,12 +72,16 @@ scheduler = AsyncIOScheduler()
 # ============================================
 api = FastAPI()
 
-async def _noop_telemetry(*args, **kwargs):
-    return None
-
+class _NoTelemetry:
+    """Заглушка нативной телеметрии FastAPI 0.165.x.
+    Поддерживает и новый API (.enabled()), и старый (async-вызов)."""
+    def enabled(self):
+        return False
+    async def __call__(self, *args, **kwargs):
+        return None
 
 if hasattr(api, "_native_telemetry"):
-    api._native_telemetry = _noop_telemetry
+    api._native_telemetry = _NoTelemetry()
 
 api.add_middleware(
     CORSMiddleware,
