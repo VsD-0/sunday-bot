@@ -868,7 +868,7 @@ DICTATION_POOL = [
 MENU_LABELS = {
     "📖 Перевод слова", "🗣 Объясни грамматику", "💬 Диалоги",
     "🎲 Случайное слово", "📚 Мои слова", "🔄 Повторить слова",
-    "🔔 Напоминания", "📱 Приложение", "🗂 Темы", "🎧 Аудио-повторы",
+    "🔔 Напоминания", "📱 Приложение", "🗂 Темы", "🎧 Аудио-повторы","👂 Аудирование",
 }
 DICTATION_ROUNDS: dict = {}
 
@@ -1238,6 +1238,74 @@ PARTICLE_SEED_NOUNS = [
     ("우유", "молоко"), ("차", "чай"), ("집", "дом"), ("사람", "человек"),
 ]
 
+# ============================================
+# 4h. АУДИРОВАНИЕ (listening)
+# ============================================
+LISTENING_QUESTIONS = 6
+LISTENING_PHRASES = [
+    ("안녕하세요", "Здравствуйте"),
+    ("감사합니다", "Спасибо"),
+    ("죄송합니다", "Извините"),
+    ("괜찮아요", "Всё в порядке"),
+    ("물 주세요", "Дайте воды, пожалуйста"),
+    ("커피 주세요", "Кофе, пожалуйста"),
+    ("얼마예요?", "Сколько стоит?"),
+    ("이름이 뭐예요?", "Как вас зовут?"),
+    ("만나서 반가워요", "Приятно познакомиться"),
+    ("오늘 날씨가 좋아요", "Сегодня хорошая погода"),
+    ("지금 몇 시예요?", "Который сейчас час?"),
+    ("저는 학생이에요", "Я студент"),
+    ("한국어를 공부해요", "Я изучаю корейский"),
+    ("러시아에서 왔어요", "Я из России"),
+    ("배가 고파요", "Я голоден"),
+    ("집에 가고 싶어요", "Хочу пойти домой"),
+    ("친구를 기다려요", "Жду друга"),
+    ("책을 읽어요", "Читаю книгу"),
+    ("음악을 들어요", "Слушаю музыку"),
+    ("영화를 봐요", "Смотрю фильм"),
+    ("물을 마셔요", "Пью воду"),
+    ("밥을 먹어요", "Ем"),
+    ("학교에 가요", "Иду в школу"),
+    ("회사에서 일해요", "Работаю в компании"),
+    ("주말에 쉬어요", "Отдыхаю на выходных"),
+]
+
+
+def make_listening_options(target_ru: str, candidates: list[str]) -> tuple[list[str], int]:
+    pool = [c for c in candidates if c and c != target_ru]
+    uniq = list(dict.fromkeys(pool))
+    random.shuffle(uniq)
+    distractors = uniq[:3]
+    filler = ["Да", "Нет", "Не знаю"]
+    i = 0
+    while len(distractors) < 3 and i < len(filler):
+        if filler[i] != target_ru and filler[i] not in distractors:
+            distractors.append(filler[i])
+        i += 1
+    options = distractors + [target_ru]
+    random.shuffle(options)
+    return options, options.index(target_ru)
+
+
+async def build_listening_question(user_id: int) -> dict:
+    async with db_pool.acquire() as conn:
+        rows = await conn.fetch(
+            "SELECT word, translation FROM vocabulary WHERE user_id=$1 ORDER BY random() LIMIT 30",
+            user_id
+        )
+    vocab = [(r["word"], r["translation"]) for r in rows if r["translation"]]
+    pool = LISTENING_PHRASES + vocab
+    target = random.choice(pool)
+    candidates = [p[1] for p in pool if p[1] != target[1]]
+    options, correct = make_listening_options(target[1], candidates)
+    return {"kr": target[0], "ru": target[1], "options": options, "correct": correct}
+
+
+def get_listening_keyboard():
+    return ReplyKeyboardMarkup(
+        keyboard=[[KeyboardButton(text="🛑 Завершить аудирование")]],
+        resize_keyboard=True
+    )
 
 def word_has_final(word: str) -> bool:
     clean = normalize_hangul(word)
@@ -1862,6 +1930,7 @@ class BotStates(StatesGroup):
     waiting_for_dictation = State()
     waiting_for_dialog = State()
     waiting_for_particle = State()
+    waiting_for_listening = State()
 
 
 # ============================================
@@ -1874,7 +1943,7 @@ def get_main_keyboard():
         [KeyboardButton(text="📚 Мои слова"), KeyboardButton(text="🔄 Повторить слова")],
         [KeyboardButton(text="✍️ Диктант"), KeyboardButton(text="🔔 Напоминания")],
         [KeyboardButton(text="🗂 Темы"), KeyboardButton(text="🎧 Аудио-повторы")],
-        [KeyboardButton(text="📝 Частицы")],
+        [KeyboardButton(text="📝 Частицы"), KeyboardButton(text="👂 Аудирование")],
     ]
     if MINI_APP_URL:
         rows.append([KeyboardButton(text="📱 Приложение", web_app=WebAppInfo(url=MINI_APP_URL))])
@@ -2269,6 +2338,110 @@ async def particle_answer(cb: types.CallbackQuery, state: FSMContext):
     else:
         await state.clear()
         await cb.message.answer(f"🏁 Готово! Счёт: {score}/{len(items)}.", reply_markup=get_main_keyboard())
+
+@dp.message(lambda msg: msg.text == "👂 Аудирование")
+async def listening_menu(message: types.Message, state: FSMContext):
+    await state.clear()
+    q = await build_listening_question(message.from_user.id)
+    await state.set_state(BotStates.waiting_for_listening)
+    await state.update_data(question=q, idx=1, score=0)
+    await send_listening_question(message, q, 1)
+
+
+async def send_listening_question(message: types.Message, q: dict, idx: int):
+    try:
+        path = await generate_voice(q["kr"])
+        await message.answer_voice(
+            voice=FSInputFile(path),
+            caption=f"👂 Вопрос {idx}/{LISTENING_QUESTIONS}: прослушай и выбери перевод",
+            reply_markup=get_listening_keyboard()
+        )
+        os.remove(path)
+    except Exception as e:
+        logging.error(f"listening tts: {e}")
+        await message.answer(
+            "⚠️ Озвучка не удалась — нажми «🔁 Повторить фразу» ниже.",
+            reply_markup=get_listening_keyboard()
+        )
+    kb = InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text=o, callback_data=f"listen:ans:{i}")]
+        for i, o in enumerate(q["options"])
+    ] + [
+        [InlineKeyboardButton(text="🔁 Повторить фразу", callback_data="listen:repeat"),
+         InlineKeyboardButton(text="🛑 Стоп", callback_data="listen:stop")]
+    ])
+    await message.answer("Выбери правильный перевод:", reply_markup=kb)
+
+
+@dp.callback_query(F.data.startswith("listen:"))
+async def listening_callback(cb: types.CallbackQuery, state: FSMContext):
+    data = await state.get_data()
+    q = data.get("question")
+    action = cb.data.split(":")[1]
+    if action == "stop":
+        await state.clear()
+        try:
+            await cb.message.edit_reply_markup(reply_markup=None)
+        except TelegramBadRequest:
+            pass
+        await cb.message.answer(
+            f"🛑 Аудирование остановлено. Счёт: {data.get('score', 0)}/{max(1, data.get('idx', 1) - 1)}.",
+            reply_markup=get_main_keyboard()
+        )
+        await cb.answer()
+        return
+    if not q:
+        await cb.answer("Сессия потеряна — начни заново кнопкой «👂 Аудирование».")
+        return
+    if action == "repeat":
+        try:
+            path = await generate_voice(q["kr"])
+            await cb.message.answer_voice(voice=FSInputFile(path))
+            os.remove(path)
+        except Exception as e:
+            logging.error(f"listening repeat tts: {e}")
+        await cb.answer("Повторяю…")
+        return
+    choice = int(cb.data.split(":")[2])
+    idx = data.get("idx", 1)
+    score = data.get("score", 0)
+    ok = choice == q["correct"]
+    if ok:
+        score += 1
+    try:
+        await cb.message.edit_reply_markup(reply_markup=None)
+    except TelegramBadRequest:
+        pass
+    head = "✅ Верно!" if ok else f"❌ Неверно. Правильно: {q['ru']}."
+    await cb.message.answer(f"{head}\nФраза: <b>{q['kr']}</b> — {q['ru']}", parse_mode="HTML")
+    await cb.answer()
+    if idx >= LISTENING_QUESTIONS:
+        await state.clear()
+        await cb.message.answer(
+            f"🏁 Аудирование завершено! Счёт: {score}/{LISTENING_QUESTIONS}.",
+            reply_markup=get_main_keyboard()
+        )
+        return
+    new_q = await build_listening_question(cb.from_user.id)
+    await state.update_data(question=new_q, idx=idx + 1, score=score)
+    await send_listening_question(cb.message, new_q, idx + 1)
+
+
+@dp.message(StateFilter(BotStates.waiting_for_listening), F.text)
+async def listening_text_guard(message: types.Message, state: FSMContext):
+    text = (message.text or "").strip()
+    data = await state.get_data()
+    if text == "🛑 Завершить аудирование":
+        await state.clear()
+        await message.answer(
+            f"🛑 Аудирование завершено. Счёт: {data.get('score', 0)}/{max(1, data.get('idx', 1) - 1)}.",
+            reply_markup=get_main_keyboard()
+        )
+        return
+    await message.answer(
+        "👂 Сейчас режим аудирования: прослушай фразу и нажми один из четырёх вариантов "
+        "под сообщением с вариантами. «🔁 Повторить» — прослушать ещё раз."
+    )
 
 @dp.message(F.text)
 async def chat_handler(message: types.Message, state: FSMContext) -> None:
