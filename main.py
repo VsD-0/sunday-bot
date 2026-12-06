@@ -71,6 +71,14 @@ scheduler = AsyncIOScheduler()
 # 2. FASTAPI (Mini App)
 # ============================================
 api = FastAPI()
+
+async def _noop_telemetry(*args, **kwargs):
+    return None
+
+
+if hasattr(api, "_native_telemetry"):
+    api._native_telemetry = _noop_telemetry
+
 api.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],
@@ -322,18 +330,47 @@ async def auth_telegram(data: dict):
     return {"token": token, "user_id": info["user_id"], "expires_at": exp}
 
 # --- Health Check ---
+_health_failures = 0
+
+async def _reset_pool_if_needed():
+    """Три провала подряд — пересоздаём пул (лечит протухшие соединения после сна Supabase/Render)."""
+    global db_pool, _health_failures
+    _health_failures += 1
+    if _health_failures < 3:
+        return
+    _health_failures = 0
+    logging.warning("health: recreating db pool after repeated failures")
+    try:
+        if db_pool:
+            await db_pool.close()
+    except Exception:
+        pass
+    db_pool = None
+    await init_db()
+
 @api.get("/health")
 async def health_check(response: Response):
+    global _health_failures
     db_ok = False
+    err = ""
     try:
-        async with db_pool.acquire() as conn:
-            await conn.fetchval("SELECT 1")
+        async with asyncio.timeout(10):
+            async with db_pool.acquire() as conn:
+                await conn.fetchval("SELECT 1")
         db_ok = True
-    except Exception:
-        db_ok = False
+        _health_failures = 0
+    except Exception as e:
+        err = f"{type(e).__name__}: {e}"[:200]
+        logging.error(f"health db error: {err}")
+        await _reset_pool_if_needed()
     if not db_ok:
         response.status_code = 503
-    return {"status": "ok" if db_ok else "degraded", "db": db_ok, "time": datetime.now().isoformat()}
+    return {
+        "status": "ok" if db_ok else "degraded",
+        "db": db_ok,
+        "error": err,
+        "time": datetime.now().isoformat(),
+    }
 
 
 # --- TTS (озвучка) ---

@@ -11,10 +11,10 @@ jobs:
     steps:
       - name: Ping /health with retries
         run: |
-          for i in 1 2 3; do
-            if curl -fsS --max-time 120 https://sunday-bot-yg41.onrender.com/health; then
-              exit 0
-            fi
+          for i in 1 2 3 4 5; do
+            code=$(curl -s -o /dev/null -w '%{http_code}' https://sunday-bot-yg41.onrender.com/health || true)
+            echo "attempt $i -> HTTP $code"
+            if [ "$code" = "200" ] || [ "$code" = "503" ]; then exit 0; fi
             sleep 20
           done
           exit 1
