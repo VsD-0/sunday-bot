@@ -1202,6 +1202,116 @@ def get_dialog_keyboard():
     )
 
 # ============================================
+# 4g. ГРАММАТИЧЕСКИЕ УПРАЖНЕНИЯ (частицы)
+# ============================================
+PARTICLE_PAIRS = {
+    "topic": ("은", "는"),
+    "subject": ("이", "가"),
+    "object": ("을", "를"),
+}
+PARTICLE_ROLE_RU = {
+    "topic": "тема (о чём говорим)",
+    "subject": "подлежащее (кто/что делает)",
+    "object": "дополнение (кого/что)",
+}
+PARTICLE_TEMPLATES = {
+    "topic": [
+        ("___ 제 친구예요.", "___ мой друг."),
+        ("___ 정말 재미있어요.", "___ очень интересное."),
+        ("___ 오늘 아주 신선해요.", "___ сегодня очень свежее."),
+    ],
+    "subject": [
+        ("___ 필요해요.", "Нужен/нужна ___."),
+        ("___ 여기서 멈춰요.", "___ останавливается здесь."),
+        ("___ 맛있게 보여요.", "___ выглядит вкусно."),
+    ],
+    "object": [
+        ("___ 주문할게요.", "Закажу ___."),
+        ("___ 좋아해요.", "Люблю ___."),
+        ("___ 매일 마셔요.", "Пью ___ каждый день."),
+    ],
+}
+PARTICLE_SEED_NOUNS = [
+    ("학생", "студент"), ("선생님", "учитель"), ("커피", "кофе"), ("물", "вода"),
+    ("빵", "хлеб"), ("사과", "яблоко"), ("책", "книга"), ("영화", "фильм"),
+    ("친구", "друг"), ("가족", "семья"), ("학교", "школа"), ("회사", "компания"),
+    ("우유", "молоко"), ("차", "чай"), ("집", "дом"), ("사람", "человек"),
+]
+
+
+def word_has_final(word: str) -> bool:
+    clean = normalize_hangul(word)
+    ch = clean[-1:] if clean else ""
+    if not ch:
+        return False
+    code = ord(ch)
+    if code < 0xAC00 or code > 0xD7A3:
+        return False
+    return (code - 0xAC00) % 28 != 0
+
+
+def particle_correct_form(word: str, role: str) -> str:
+    pair = PARTICLE_PAIRS[role]
+    return pair[0] if word_has_final(word) else pair[1]
+
+
+def particle_explanation(word: str, role: str, chosen: str | None = None) -> str:
+    pair = PARTICLE_PAIRS[role]
+    ending = "согласный (пакчим)" if word_has_final(word) else "гласный"
+    base = (
+        f"Слово «{word}» заканчивается на {ending}, а в роли «{PARTICLE_ROLE_RU[role]}» "
+        f"пара {pair[0]}/{pair[1]} даёт форму «{particle_correct_form(word, role)}» "
+        f"({pair[0]} после согласных, {pair[1]} после гласных)."
+    )
+    if chosen and chosen != particle_correct_form(word, role):
+        base += (
+            f" Форма «{chosen}» ставится после {'согласных' if chosen in ('은', '이', '을') else 'гласных'}, "
+            f"поэтому здесь она не подходит."
+        )
+    return base
+
+
+def build_particle_item(noun: str, translation: str) -> dict:
+    role = random.choice(list(PARTICLE_PAIRS.keys()))
+    suffix_kr, suffix_ru = random.choice(PARTICLE_TEMPLATES[role])
+    correct = particle_correct_form(noun, role)
+    pair = PARTICLE_PAIRS[role]
+    wrong_same = pair[1] if correct == pair[0] else pair[0]
+    other_role = random.choice([r for r in PARTICLE_PAIRS if r != role])
+    wrong_other = particle_correct_form(noun, other_role)
+    options = list(dict.fromkeys([correct, wrong_same, wrong_other]))
+    random.shuffle(options)
+    return {
+        "noun": noun,
+        "translation": translation,
+        "role": role,
+        "role_ru": PARTICLE_ROLE_RU[role],
+        "sentence_kr": noun + "___" + suffix_kr,
+        "sentence_ru": suffix_ru,
+        "options": options,
+        "correct": correct,
+        "explanation": particle_explanation(noun, role),
+    }
+
+
+async def particle_quiz_items(user_id: int, count: int = 8) -> list[dict]:
+    async with db_pool.acquire() as conn:
+        rows = await conn.fetch(
+            "SELECT word, translation FROM vocabulary WHERE user_id=$1 ORDER BY random() LIMIT $2",
+            user_id, count
+        )
+    pool = [(r["word"], r["translation"]) for r in rows if HANGUL_RE.search(r["word"] or "")]
+    if len(pool) < count:
+        pool += [n for n in PARTICLE_SEED_NOUNS if n not in pool]
+    random.shuffle(pool)
+    return [build_particle_item(w, t) for w, t in pool[:count]]
+
+
+@api.get("/api/grammar/particles")
+async def grammar_particles(user_id: int = Depends(require_user), count: int = Query(8)):
+    return await particle_quiz_items(user_id, max(1, min(20, count)))
+
+# ============================================
 # 5. РАБОТА С БАЗОЙ ДАННЫХ (Supabase)
 # ============================================
 async def save_message(user_id: int, role: str, content: str):
@@ -1751,6 +1861,7 @@ class BotStates(StatesGroup):
     waiting_for_quiz_answer = State()
     waiting_for_dictation = State()
     waiting_for_dialog = State()
+    waiting_for_particle = State()
 
 
 # ============================================
@@ -1763,6 +1874,7 @@ def get_main_keyboard():
         [KeyboardButton(text="📚 Мои слова"), KeyboardButton(text="🔄 Повторить слова")],
         [KeyboardButton(text="✍️ Диктант"), KeyboardButton(text="🔔 Напоминания")],
         [KeyboardButton(text="🗂 Темы"), KeyboardButton(text="🎧 Аудио-повторы")],
+        [KeyboardButton(text="📝 Частицы")],
     ]
     if MINI_APP_URL:
         rows.append([KeyboardButton(text="📱 Приложение", web_app=WebAppInfo(url=MINI_APP_URL))])
@@ -2103,6 +2215,60 @@ async def dialog_answer(message: types.Message, state: FSMContext):
         await message.answer(
             "🎬 Сцена завершена — 10 реплик! Отличная работа.", reply_markup=get_main_keyboard()
         )
+
+@dp.message(lambda msg: msg.text == "📝 Частицы")
+async def particles_menu(message: types.Message, state: FSMContext):
+    await state.clear()
+    items = await particle_quiz_items(message.from_user.id, 6)
+    await state.set_state(BotStates.waiting_for_particle)
+    await state.update_data(items=items, idx=0, score=0)
+    await send_particle_question(message, items, 0)
+
+
+async def send_particle_question(message: types.Message, items: list, idx: int):
+    it = items[idx]
+    kb = InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text=o, callback_data=f"particle:ans:{i}")]
+        for i, o in enumerate(it["options"])
+    ])
+    await message.answer(
+        f"📝 <b>Вставь частицу</b> ({idx + 1}/{len(items)})\n\n{it['sentence_kr']}\n"
+        f"<i>{it['sentence_ru']}</i>\nРоль: {it['role_ru']}",
+        parse_mode="HTML", reply_markup=kb
+    )
+
+@dp.callback_query(F.data.startswith("particle:ans:"))
+async def particle_answer(cb: types.CallbackQuery, state: FSMContext):
+    data = await state.get_data()
+    items = data.get("items") or []
+    idx = data.get("idx", 0)
+    score = data.get("score", 0)
+    if not items or idx >= len(items):
+        await state.clear()
+        await cb.answer()
+        await cb.message.answer("Сессия завершена.", reply_markup=get_main_keyboard())
+        return
+    it = items[idx]
+    chosen = it["options"][int(cb.data.split(":")[2])]
+    ok = chosen == it["correct"]
+    if ok:
+        score += 1
+    idx += 1
+    await state.update_data(idx=idx, score=score)
+    head = "✅ Верно!" if ok else f"❌ Неверно. Правильно: {it['correct']}."
+    await cb.message.answer(
+        f"{head}\n{particle_explanation(it['noun'], it['role'], chosen)}", parse_mode="HTML"
+    )
+    await cb.answer()
+    try:
+        await cb.message.edit_reply_markup(reply_markup=None)
+    except TelegramBadRequest:
+        pass
+    if idx < len(items):
+        await send_particle_question(cb.message, items, idx)
+    else:
+        await state.clear()
+        await cb.message.answer(f"🏁 Готово! Счёт: {score}/{len(items)}.", reply_markup=get_main_keyboard())
 
 @dp.message(F.text)
 async def chat_handler(message: types.Message, state: FSMContext) -> None:

@@ -562,7 +562,9 @@
             margin: 16px 0;
         }
         .quiz-result .message { font-size: 18px; margin-bottom: 24px; }
-
+        .quiz-modes { display: flex; gap: 8px; flex-wrap: wrap; margin: 0 0 14px; }
+        .particle-sentence { font-size: 22px; font-weight: 700; color: var(--tg-theme-link-color); text-align: center; margin-bottom: 6px; letter-spacing: .5px; }
+        .particle-feedback { margin-top: 14px; }
         /* ============================================ */
         /* 12. СЕКЦИЯ 8: ЕЖЕДНЕВНЫЙ ЧЕЛЛЕНДЖ */
         /* ============================================ */
@@ -1017,6 +1019,11 @@
     <!-- ============================================ -->
     <div id="quiz" class="section">
         <h2>Проверка знаний</h2>
+        <div class="quiz-modes">
+            <button id="mode-words" class="audio-toggle" aria-pressed="true" onclick="setQuizMode('words')">🎯 Слова и фразы</button>
+            <button id="mode-particles" class="audio-toggle" aria-pressed="false" onclick="setQuizMode('particles')">📝 Частицы</button>
+        </div>
+        <div id="particle-content" style="display:none"></div>
         <div id="quiz-content" class="loading">
             <p style="text-align:center; margin-top: 40px; color: var(--tg-theme-hint-color);">
                 Нажмите кнопку, чтобы начать тест из 10 вопросов
@@ -2960,6 +2967,79 @@
                 </div>
             `;
         }
+
+        // ===== УПРАЖНЕНИЯ НА ЧАСТИЦЫ =====
+        let quizMode = 'words';
+        let particleItems = [], particleIndex = 0, particleScore = 0, particleAnswered = false;
+
+        function setQuizMode(mode) {
+            quizMode = mode;
+            document.getElementById('mode-words').setAttribute('aria-pressed', mode === 'words');
+            document.getElementById('mode-particles').setAttribute('aria-pressed', mode === 'particles');
+            document.getElementById('quiz-content').style.display = mode === 'words' ? '' : 'none';
+            document.getElementById('particle-content').style.display = mode === 'particles' ? '' : 'none';
+            if (mode === 'particles' && !particleItems.length) startParticleQuiz();
+            haptic('light');
+        }
+        async function startParticleQuiz() {
+            if (!userId) { renderLoginPrompt('particle-content'); return; }
+            const box = document.getElementById('particle-content');
+            box.innerHTML = '<p class="loading">Загрузка…</p>';
+            try {
+                particleItems = await fetchJSON(`${API_URL}/api/grammar/particles?user_id=${userId}&count=8`);
+                particleIndex = 0; particleScore = 0;
+                renderParticleQuestion();
+            } catch (e) {
+                box.innerHTML = `<p class="error">Упражнения недоступны: ${e.message}</p>`;
+            }
+        }
+        function renderParticleQuestion() {
+            const box = document.getElementById('particle-content');
+            const it = particleItems[particleIndex];
+            if (!it) { showParticleResults(); return; }
+            particleAnswered = false;
+            const progress = (particleIndex / particleItems.length) * 100;
+            box.innerHTML = `
+                <div class="quiz-container">
+                    <div class="quiz-progress"><div class="quiz-progress-bar" style="width:${progress}%"></div></div>
+                    <div class="particle-sentence">${it.sentence_kr}</div>
+                    <div class="quiz-hint">${it.sentence_ru} · роль: ${it.role_ru}</div>
+                    <div class="quiz-options" id="particle-options">
+                        ${it.options.map((o, i) => `<button class="quiz-option" onclick="answerParticle(${i})">${o}</button>`).join('')}
+                    </div>
+                    <div id="particle-feedback" class="particle-feedback"></div>
+                </div>`;
+        }
+        function answerParticle(i) {
+            if (particleAnswered) return;
+            particleAnswered = true;
+            const it = particleItems[particleIndex];
+            const chosen = it.options[i];
+            const ok = chosen === it.correct;
+            if (ok) particleScore++;
+            document.querySelectorAll('#particle-options .quiz-option').forEach((b, bi) => {
+                b.disabled = true;
+                if (it.options[bi] === it.correct) b.classList.add('correct');
+                else if (bi === i) b.classList.add('wrong');
+            });
+            document.getElementById('particle-feedback').innerHTML =
+                `<div class="${ok ? 'dict-ok' : 'dict-bad'}">${ok ? '✅ Верно!' : '❌ Неверно.'} ${it.explanation}${ok ? '' : ' Твой выбор: ' + chosen + '.'}</div>` +
+                `<button class="quiz-restart-btn" style="margin-top:12px" onclick="nextParticle()">${particleIndex + 1 < particleItems.length ? 'Дальше →' : 'Результаты'}</button>`;
+            haptic(ok ? 'success' : 'error');
+        }
+        function nextParticle() { particleIndex++; renderParticleQuestion(); }
+        function showParticleResults() {
+            const box = document.getElementById('particle-content');
+            const pct = Math.round((particleScore / particleItems.length) * 100);
+            box.innerHTML = `
+                <div class="quiz-result">
+                    <h3>Упражнение завершено!</h3>
+                    <div class="score">${particleScore} / ${particleItems.length}</div>
+                    <div class="message">${pct >= 80 ? '🔥 Отлично!' : pct >= 60 ? '👍 Хорошо' : '📚 Повтори правила частиц'}</div>
+                    <button class="quiz-restart-btn" onclick="startParticleQuiz()">Ещё раз</button>
+                </div>`;
+        }
+
 
         // ===== ЧЕЛЛЕНДЖ (серверный прогресс) =====
         const challengeTasks = [
