@@ -235,6 +235,7 @@ async def init_db():
             "CREATE INDEX IF NOT EXISTS idx_vocabulary_user_fav ON vocabulary (user_id, fav) WHERE fav"
         )
         await conn.execute("ALTER TABLE vocabulary ADD COLUMN IF NOT EXISTS senses TEXT")
+        await conn.execute("ALTER TABLE vocabulary ADD COLUMN IF NOT EXISTS mistakes INTEGER NOT NULL DEFAULT 0")
         await conn.execute("ALTER TABLE vocabulary ADD COLUMN IF NOT EXISTS ef REAL NOT NULL DEFAULT 2.5")
         await conn.execute("ALTER TABLE vocabulary ADD COLUMN IF NOT EXISTS reps INTEGER NOT NULL DEFAULT 0")
 
@@ -426,6 +427,8 @@ async def get_vocabulary(user_id: int = Depends(require_user), topic: str | None
             "antonyms": parse_relations(d.get("antonyms")),
             "level": d.get("level"),
             "fav": bool(d.get("fav")),
+            "senses": parse_senses(d.get("senses")),
+            "mistakes": d.get("mistakes") or 0,
         })
     return out
 
@@ -435,7 +438,8 @@ async def get_vocabulary(user_id: int = Depends(require_user), topic: str | None
 async def get_due_words_api(user_id: int = Depends(require_user)):
     async with db_pool.acquire() as conn:
         rows = await conn.fetch(
-            "SELECT * FROM vocabulary WHERE user_id=$1 AND next_review <= now() ORDER BY next_review ASC LIMIT 20",
+            "SELECT * FROM vocabulary WHERE user_id=$1 AND next_review <= now() "
+            "ORDER BY (CASE WHEN mistakes >= 2 THEN 0 ELSE 1 END), next_review ASC LIMIT 20",
             user_id
         )
     out = []
@@ -451,6 +455,22 @@ async def get_due_words_api(user_id: int = Depends(require_user)):
         })
     return out
 
+@api.get("/api/mistakes")
+async def get_mistakes(user_id: int = Depends(require_user)):
+    async with db_pool.acquire() as conn:
+        rows = await conn.fetch(
+            "SELECT * FROM vocabulary WHERE user_id=$1 AND mistakes >= 2 ORDER BY mistakes DESC, next_review ASC",
+            user_id
+        )
+    out = []
+    for r in rows:
+        d = dict(r)
+        out.append({
+            "id": d.get("id"), "word": d.get("word"), "translation": d.get("translation"),
+            "mistakes": d.get("mistakes"), "level": d.get("level"),
+            "next_review": str(d.get("next_review")) if d.get("next_review") else None,
+        })
+    return out
 
 @api.post("/api/update-srs")
 async def update_srs_api(data: dict, identity: int = Depends(require_user)):
@@ -465,18 +485,19 @@ async def update_srs_api(data: dict, identity: int = Depends(require_user)):
     quality = compute_quality(kind, response_ms if isinstance(response_ms, int | float) else None)
     async with db_pool.acquire() as conn:
         row = await conn.fetchrow(
-            "SELECT interval, ef, reps FROM vocabulary WHERE id=$1 AND user_id=$2", word_id, user_id
+            "SELECT interval, ef, reps, mistakes FROM vocabulary WHERE id=$1 AND user_id=$2", word_id, user_id
         )
     if not row:
         raise HTTPException(status_code=404, detail="Word not found")
     ef, reps, interval = sm2_next(row["ef"] or 2.5, row["reps"] or 0, row["interval"] or 1, quality)
+    mistakes = (row["mistakes"] or 0) + (1 if is_mistake(quality) else 0)
     next_review = datetime.now() + timedelta(days=interval)
     async with db_pool.acquire() as conn:
         await conn.execute(
-            "UPDATE vocabulary SET interval=$1, next_review=$2, ef=$3, reps=$4 WHERE id=$5 AND user_id=$6",
-            interval, next_review, ef, reps, word_id, user_id
+            "UPDATE vocabulary SET interval=$1, next_review=$2, ef=$3, reps=$4, mistakes=$5 WHERE id=$6 AND user_id=$7",
+            interval, next_review, ef, reps, mistakes, word_id, user_id
         )
-    return {"success": True, "quality": quality, "ef": ef, "reps": reps, "interval": interval}
+    return {"success": True, "quality": quality, "ef": ef, "reps": reps, "interval": interval, "mistakes": mistakes}
 
 
 # --- Статистика ---
@@ -869,7 +890,8 @@ DICTATION_POOL = [
 MENU_LABELS = {
     "📖 Перевод слова", "🗣 Объясни грамматику", "💬 Диалоги",
     "🎲 Случайное слово", "📚 Мои слова", "🔄 Повторить слова",
-    "🔔 Напоминания", "📱 Приложение", "🗂 Темы", "🎧 Аудио-повторы","👂 Аудирование",
+    "🔔 Напоминания", "📱 Приложение", "🗂 Темы", "🎧 Аудио-повторы",
+    "👂 Аудирование", "📕 Ошибки",
 }
 DICTATION_ROUNDS: dict = {}
 
@@ -1082,6 +1104,9 @@ def compute_quality(kind: str, response_ms=None) -> int:
         return 4
     return 3
 
+def is_mistake(quality: int) -> bool:
+    """Ошибка = качество ответа ниже 3 (wrong). «Почти» (3-4) ошибкой не считаем."""
+    return int(quality) < 3
 
 def sm2_next(ef: float, reps: int, interval: int, quality: int) -> tuple[float, int, int]:
     ef = ef or 2.5
@@ -1502,20 +1527,22 @@ async def get_due_words(user_id: int):
 
 
 async def update_srs(user_id: int, word_id: int, quality: int):
-    """SM-2: пересчёт EF/reps/interval по качеству ответа."""
+    """SM-2 + счётчик ошибок."""
     async with db_pool.acquire() as conn:
         row = await conn.fetchrow(
-            "SELECT interval, ef, reps FROM vocabulary WHERE id=$1 AND user_id=$2", word_id, user_id
+            "SELECT interval, ef, reps, mistakes FROM vocabulary WHERE id=$1 AND user_id=$2",
+            word_id, user_id
         )
         if not row:
             return None
         ef, reps, interval = sm2_next(row["ef"] or 2.5, row["reps"] or 0, row["interval"] or 1, quality)
+        mistakes = (row["mistakes"] or 0) + (1 if is_mistake(quality) else 0)
         next_review = datetime.now() + timedelta(days=interval)
         await conn.execute(
-            "UPDATE vocabulary SET interval=$1, next_review=$2, ef=$3, reps=$4 WHERE id=$5 AND user_id=$6",
-            interval, next_review, ef, reps, word_id, user_id
+            "UPDATE vocabulary SET interval=$1, next_review=$2, ef=$3, reps=$4, mistakes=$5 WHERE id=$6 AND user_id=$7",
+            interval, next_review, ef, reps, mistakes, word_id, user_id
         )
-        return {"ef": ef, "reps": reps, "interval": interval}
+        return {"ef": ef, "reps": reps, "interval": interval, "mistakes": mistakes}
 
 
 # ============================================
@@ -2004,6 +2031,7 @@ class BotStates(StatesGroup):
     waiting_for_particle = State()
     waiting_for_listening = State()
     waiting_for_sense = State()
+    waiting_for_mistakes_review = State()
 
 
 # ============================================
@@ -2017,6 +2045,7 @@ def get_main_keyboard():
         [KeyboardButton(text="✍️ Диктант"), KeyboardButton(text="🔔 Напоминания")],
         [KeyboardButton(text="🗂 Темы"), KeyboardButton(text="🎧 Аудио-повторы")],
         [KeyboardButton(text="📝 Частицы"), KeyboardButton(text="👂 Аудирование")],
+        [KeyboardButton(text="📕 Ошибки")],
     ]
     if MINI_APP_URL:
         rows.append([KeyboardButton(text="📱 Приложение", web_app=WebAppInfo(url=MINI_APP_URL))])
@@ -2550,6 +2579,86 @@ async def listening_text_guard(message: types.Message, state: FSMContext):
         "👂 Сейчас режим аудирования: прослушай фразу и нажми один из четырёх вариантов "
         "под сообщением с вариантами. «🔁 Повторить» — прослушать ещё раз."
     )
+
+@dp.message(lambda msg: msg.text == "📕 Ошибки")
+async def mistakes_menu(message: types.Message, state: FSMContext):
+    await state.clear()
+    async with db_pool.acquire() as conn:
+        rows = await conn.fetch(
+            "SELECT word, translation, mistakes FROM vocabulary WHERE user_id=$1 AND mistakes>=2 ORDER BY mistakes DESC",
+            message.from_user.id
+        )
+    if not rows:
+        await message.answer("📕 Словарь ошибок пуст — отличная работа! Слово попадает сюда после двух ошибок.")
+        return
+    lines = ["📕 <b>Словарь ошибок</b> (≥2 ошибок):\n"]
+    for r in rows[:15]:
+        lines.append(f"• <b>{r['word']}</b> — {r['translation']} · ошибок: {r['mistakes']}")
+    kb = InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text="🔁 Повторить ошибки", callback_data="mist:start")]
+    ])
+    await message.answer("\n".join(lines), parse_mode="HTML", reply_markup=kb)
+
+
+@dp.callback_query(F.data == "mist:start")
+async def mistakes_start(cb: types.CallbackQuery, state: FSMContext):
+    async with db_pool.acquire() as conn:
+        rows = await conn.fetch(
+            "SELECT id, word, translation FROM vocabulary WHERE user_id=$1 AND mistakes>=2 ORDER BY mistakes DESC",
+            cb.from_user.id
+        )
+    if not rows:
+        await cb.answer("Ошибок нет")
+        return
+    pool = [{"id": r["id"], "word": r["word"], "translation": r["translation"]} for r in rows]
+    await state.set_state(BotStates.waiting_for_mistakes_review)
+    await state.update_data(pool=pool, idx=0, score=0)
+    await cb.message.answer(f"🔁 Повторяем {len(pool)} слов с ошибками. Переведи на русский:")
+    await send_mistake_question(cb.message, pool, 0)
+    await cb.answer()
+
+
+async def send_mistake_question(message: types.Message, pool: list, idx: int):
+    it = pool[idx]
+    await message.answer(f"📕 {idx + 1}/{len(pool)}: <b>{it['word']}</b>", parse_mode="HTML")
+
+
+@dp.message(StateFilter(BotStates.waiting_for_mistakes_review), F.text)
+async def mistakes_review_answer(message: types.Message, state: FSMContext):
+    text = (message.text or "").strip()
+    if text in MENU_LABELS:
+        await state.clear()
+        await message.answer("Повторение остановлено.", reply_markup=get_main_keyboard())
+        return
+    data = await state.get_data()
+    pool = data.get("pool") or []
+    idx = data.get("idx", 0)
+    score = data.get("score", 0)
+    if not pool or idx >= len(pool):
+        await state.clear()
+        await message.answer("Сессия завершена.", reply_markup=get_main_keyboard())
+        return
+    it = pool[idx]
+    kind = match_quality(text, it["translation"])
+    quality = compute_quality(kind, None)
+    if kind == "correct":
+        score += 1
+        await message.answer(f"✅ Верно! {it['word']} — {it['translation']}")
+    elif kind == "almost":
+        await message.answer(f"🤔 Почти. Точно: {it['translation']}")
+    else:
+        await message.answer(f"❌ Неверно. Правильно: {it['translation']}")
+    await update_srs(message.from_user.id, it["id"], quality)
+    idx += 1
+    await state.update_data(idx=idx, score=score)
+    if idx < len(pool):
+        await send_mistake_question(message, pool, idx)
+    else:
+        await state.clear()
+        await message.answer(
+            f"🏁 Готово! Счёт: {score}/{len(pool)}. Эти слова получили приоритет в повторении.",
+            reply_markup=get_main_keyboard()
+        )
 
 @dp.message(F.text)
 async def chat_handler(message: types.Message, state: FSMContext) -> None:

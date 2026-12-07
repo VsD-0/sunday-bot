@@ -845,6 +845,7 @@
     <div class="tabs">
         <button class="tab active" data-section="vocab">📚 Мои слова</button>
         <button class="tab" data-section="fav">★ Избранное</button>
+        <button class="tab" data-section="mistakes">📕 Ошибки</button>
         <button class="tab" data-section="hangul">🔤 Хангыль</button>
         <button class="tab" data-section="spelling">🔤 Разбор</button>
         <button class="tab" data-section="cards">🎴 Карточки</button>
@@ -886,6 +887,16 @@
         <div id="fav-content" class="loading">Загрузка...</div>
     </div>
     <!-- /fav -->
+
+    <div id="mistakes" class="section">
+        <h2>📕 Словарь ошибок</h2>
+        <p class="fav-count" id="mistakes-count"></p>
+        <div class="spell-actions">
+            <button class="quiz-start-btn" style="margin-top:0" onclick="startMistakeCards()">🔁 Повторить сейчас</button>
+        </div>
+        <div id="mistakes-content" class="loading">Загрузка...</div>
+    </div>
+    <!-- /mistakes -->
 
     <!-- ============================================ -->
     <!-- СЕКЦИЯ 2: ХАНГЫЛЬ (Алфавит) -->
@@ -1997,8 +2008,10 @@
                 const t = w.topic && TOPICS[w.topic] ? TOPICS[w.topic] : null;
                 const sensesBadge = (w.id != null && (w.senses || []).length)
                     ? `<button class="topic-badge" onclick="openSensesModal(${w.id})">🔀 ${w.senses.length}</button>` : '';
+                const mistakesBadge = (w.mistakes >= 2)
+                    ? `<span class="topic-badge none">⚠️ ${w.mistakes}</span>` : '';
                 const badge = (w.id != null)
-                    ? `<button class="topic-badge ${t ? '' : 'none'}" onclick="openTagModal(${w.id})">${t ? t.emoji + ' ' + t.label : '🏷 тема'}</button>${levelBadge(w)}${sensesBadge}`
+                    ? `<button class="topic-badge ${t ? '' : 'none'}" onclick="openTagModal(${w.id})">${t ? t.emoji + ' ' + t.label : '🏷 тема'}</button>${levelBadge(w)}${sensesBadge}${mistakesBadge}`
                     : '';
                 const rels = ((w.synonyms || []).length || (w.antonyms || []).length)
                     ? `<div class="rel-line">${relChips(w.synonyms, 'syn', false)}${relChips(w.antonyms, 'ant', false)}</div>`
@@ -2634,6 +2647,46 @@
             document.getElementById('senses-modal').classList.add('show');
         }
         function closeSensesModal() { document.getElementById('senses-modal').classList.remove('show'); }
+
+        // ===== СЛОВАРЬ ОШИБОК =====
+        async function renderMistakes() {
+            if (!userId) { renderLoginPrompt('mistakes-content'); return; }
+            const box = document.getElementById('mistakes-content');
+            box.innerHTML = '<p class="loading">Загрузка…</p>';
+            try {
+                const list = await fetchJSON(`${API_URL}/api/mistakes?user_id=${userId}`);
+                const cnt = document.getElementById('mistakes-count');
+                if (cnt) cnt.textContent = list.length ? `Слов с ≥2 ошибок: ${list.length}` : '';
+                if (!list.length) {
+                    box.innerHTML = '<p class="fav-empty">Пока нет слов с двумя и более ошибками. Отличная работа!</p>';
+                    return;
+                }
+                box.innerHTML = `<table><tr><th>Слово</th><th>Перевод</th><th>Ошибок</th><th></th></tr>` + list.map(w => {
+                    const korean = extractKorean(w.word) || extractKorean(w.translation);
+                    return `<tr><td class="kr-word">${w.word}<br><span class="roman">${romanize(korean || w.word)}</span></td><td>${w.translation}</td><td class="date">⚠️ ${w.mistakes}</td><td>${korean ? `<button class="speak-btn" data-word="${korean}">🔊</button>` : ''}</td></tr>`;
+                }).join('') + `</table>`;
+                box.querySelectorAll('.speak-btn[data-word]').forEach(btn => {
+                    btn.onclick = async () => {
+                        const t = btn.dataset.word; btn.disabled = true;
+                        try { if (!playFromCache(t)) { await getAudioBlob(t); playFromCache(t); } }
+                        catch (e) {} finally { btn.disabled = false; }
+                    };
+                });
+            } catch (e) {
+                box.innerHTML = `<p class="error">Недоступно: ${e.message}</p>`;
+            }
+        }
+        async function startMistakeCards() {
+            if (!userId) { renderLoginPrompt('mistakes-content'); return; }
+            try {
+                const list = await fetchJSON(`${API_URL}/api/mistakes?user_id=${userId}`);
+                if (!list.length) { showToast('Нет слов для приоритетного повторения'); return; }
+                currentCards = list; currentCardIndex = 0;
+                document.querySelector('.tab[data-section="cards"]').click();
+                renderCard();
+                showToast('Приоритетное повторение ошибок');
+            } catch (e) { showToast('Не удалось загрузить: ' + e.message); }
+        }
 
         // ===== УРОВНИ TOPIK =====
         const LEVEL_COLORS = { 1: '#4cd964', 2: '#34aadc', 3: '#5288c1', 4: '#f5a623', 5: '#ff6b5e', 6: '#cd2e3a' };
@@ -3410,6 +3463,7 @@
                     if (!dictRound) nextDictation();
                 }
                 if (tab.dataset.section === 'fav') renderFav();
+                if (tab.dataset.section === 'mistakes') renderMistakes();
             });
         });
 
