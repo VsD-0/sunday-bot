@@ -236,6 +236,24 @@ async def init_db():
         )
         await conn.execute("ALTER TABLE vocabulary ADD COLUMN IF NOT EXISTS senses TEXT")
         await conn.execute("ALTER TABLE vocabulary ADD COLUMN IF NOT EXISTS mistakes INTEGER NOT NULL DEFAULT 0")
+        await conn.execute("ALTER TABLE user_settings ADD COLUMN IF NOT EXISTS wordday_enabled BOOLEAN NOT NULL DEFAULT TRUE")
+        await conn.execute("ALTER TABLE user_settings ADD COLUMN IF NOT EXISTS wordday_hour INTEGER NOT NULL DEFAULT 9")
+        await conn.execute("ALTER TABLE user_settings ADD COLUMN IF NOT EXISTS last_wordday DATE")
+        await conn.execute("""
+            CREATE TABLE IF NOT EXISTS word_of_day (
+                id BIGSERIAL PRIMARY KEY,
+                user_id BIGINT NOT NULL,
+                day DATE NOT NULL,
+                word TEXT NOT NULL,
+                translation TEXT NOT NULL,
+                etymology TEXT NOT NULL DEFAULT '',
+                culture TEXT NOT NULL DEFAULT '',
+                example_kr TEXT NOT NULL DEFAULT '',
+                example_ru TEXT NOT NULL DEFAULT '',
+                created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+                UNIQUE (user_id, day)
+            )
+        """)
         await conn.execute("ALTER TABLE vocabulary ADD COLUMN IF NOT EXISTS ef REAL NOT NULL DEFAULT 2.5")
         await conn.execute("ALTER TABLE vocabulary ADD COLUMN IF NOT EXISTS reps INTEGER NOT NULL DEFAULT 0")
 
@@ -471,6 +489,29 @@ async def get_mistakes(user_id: int = Depends(require_user)):
             "next_review": str(d.get("next_review")) if d.get("next_review") else None,
         })
     return out
+
+@api.get("/api/wordday")
+async def api_wordday(user_id: int = Depends(require_user)):
+    async with db_pool.acquire() as conn:
+        day = await user_local_day(conn, user_id)
+    wd = await get_or_create_wordday(user_id, day)
+    return {k: wd.get(k) for k in ("word", "translation", "etymology", "culture", "example_kr", "example_ru")}
+
+
+@api.post("/api/wordday/learn")
+async def api_wordday_learn(user_id: int = Depends(require_user)):
+    async with db_pool.acquire() as conn:
+        day = await user_local_day(conn, user_id)
+    wd = await get_or_create_wordday(user_id, day)
+    topic = guess_topic(wd["word"], wd["translation"])
+    seed_level = LEVEL_SEED.get(wd["word"])
+    wid = await save_word(user_id, wd["word"], wd["translation"], topic, seed_level)
+    if wid:
+        asyncio.create_task(ensure_examples(wid, wd["word"], wd["translation"]))
+        asyncio.create_task(ensure_relations(wid, wd["word"], wd["translation"]))
+        if seed_level is None:
+            asyncio.create_task(ensure_level(wid, wd["word"], wd["translation"]))
+    return {"success": True, "word": wd["word"]}
 
 @api.post("/api/update-srs")
 async def update_srs_api(data: dict, identity: int = Depends(require_user)):
@@ -891,7 +932,7 @@ MENU_LABELS = {
     "📖 Перевод слова", "🗣 Объясни грамматику", "💬 Диалоги",
     "🎲 Случайное слово", "📚 Мои слова", "🔄 Повторить слова",
     "🔔 Напоминания", "📱 Приложение", "🗂 Темы", "🎧 Аудио-повторы",
-    "👂 Аудирование", "📕 Ошибки",
+    "👂 Аудирование", "📕 Ошибки", "🌅 Слово дня",
 }
 DICTATION_ROUNDS: dict = {}
 
@@ -1475,6 +1516,99 @@ async def save_sense_word(message, user_id: int, word: str, sense: dict, senses:
         logging.error(f"sense voice: {e}")
 
 # ============================================
+# 4j. СЛОВО ДНЯ
+# ============================================
+WORD_OF_DAY_POOL = [
+    ("정", "привязанность/душевная связь"),
+    ("눈치", "социальная интуиция, умение читать атмосферу"),
+    ("한", "хан: глубокая печаль и стойкость"),
+    ("멋", "стиль, шарм"),
+    ("흥", "радость, азарт"),
+    ("수고", "усилие, труд (수고했어요)"),
+    ("파이팅", "поддержка, «давай!»"),
+    ("온돌", "ондоль: традиционный тёплый пол"),
+    ("막걸리", "макколли: рисовое вино"),
+    ("김장", "кимджан: заготовка кимчи на зиму"),
+    ("추석", "чхусок: праздник урожая"),
+    ("설날", "соллаль: лунный Новый год"),
+    ("한류", "халлю: корейская волна"),
+    ("선배", "сонбэ: старший по опыту"),
+    ("후배", "хубэ: младший по опыту"),
+    ("정들다", "привязаться душой"),
+    ("마음", "сердце, душа"),
+    ("정성", "искренность, усердие"),
+    ("배려", "забота, внимание к другим"),
+]
+
+
+def parse_wordday_payload(text: str) -> dict:
+    empty = {"etymology": "", "culture": "", "example_kr": "", "example_ru": ""}
+    if not text:
+        return empty
+    t = text.strip()
+    t = re.sub(r"^```(?:json)?\s*", "", t)
+    t = re.sub(r"\s*```$", "", t)
+    m = re.search(r"\{.*\}", t, re.S)
+    if not m:
+        return empty
+    try:
+        data = json.loads(m.group(0))
+    except Exception:
+        return empty
+    if not isinstance(data, dict):
+        return empty
+    return {k: str(data.get(k) or "")[:600] for k in empty}
+
+
+async def generate_wordday(word: str, translation: str) -> dict:
+    prompt = (
+        f"Корейское слово: {word} (перевод: {translation}). "
+        f"Дай для русскоязычного новичка: "
+        f"1) этимологию/происхождение и буквальный смысл (2-3 предложения); "
+        f"2) культурный контекст: как и когда корейцы используют слово, нюансы (2-3 предложения); "
+        f"3) один короткий пример предложения на корейском с русским переводом. "
+        f'Верни ТОЛЬКО JSON {{"etymology": "...", "culture": "...", "example_kr": "...", "example_ru": "..."}} '
+        f"без пояснений и без markdown."
+    )
+    try:
+        resp = await client.chat.completions.create(
+            model=MODEL_NAME,
+            messages=[{"role": "user", "content": prompt}],
+            temperature=0.6,
+            max_tokens=700,
+        )
+        return parse_wordday_payload(resp.choices[0].message.content or "")
+    except Exception as e:
+        logging.error(f"wordday generation: {e}")
+        return parse_wordday_payload("")
+
+
+async def get_or_create_wordday(user_id: int, day: date) -> dict:
+    async with db_pool.acquire() as conn:
+        row = await conn.fetchrow(
+            "SELECT * FROM word_of_day WHERE user_id=$1 AND day=$2", user_id, day
+        )
+    if row:
+        return dict(row)
+    async with db_pool.acquire() as conn:
+        known = await conn.fetch("SELECT word FROM vocabulary WHERE user_id=$1", user_id)
+    known_set = {r["word"] for r in known}
+    candidates = [p for p in WORD_OF_DAY_POOL if p[0] not in known_set] or WORD_OF_DAY_POOL
+    word, translation = random.choice(candidates)
+    gen = await generate_wordday(word, translation)
+    async with db_pool.acquire() as conn:
+        row = await conn.fetchrow(
+            """INSERT INTO word_of_day
+               (user_id, day, word, translation, etymology, culture, example_kr, example_ru)
+               VALUES ($1,$2,$3,$4,$5,$6,$7,$8)
+               ON CONFLICT (user_id, day) DO UPDATE SET word=EXCLUDED.word
+               RETURNING *""",
+            user_id, day, word, translation,
+            gen["etymology"], gen["culture"], gen["example_kr"], gen["example_ru"]
+        )
+    return dict(row)
+
+# ============================================
 # 5. РАБОТА С БАЗОЙ ДАННЫХ (Supabase)
 # ============================================
 async def save_message(user_id: int, role: str, content: str):
@@ -2045,7 +2179,7 @@ def get_main_keyboard():
         [KeyboardButton(text="✍️ Диктант"), KeyboardButton(text="🔔 Напоминания")],
         [KeyboardButton(text="🗂 Темы"), KeyboardButton(text="🎧 Аудио-повторы")],
         [KeyboardButton(text="📝 Частицы"), KeyboardButton(text="👂 Аудирование")],
-        [KeyboardButton(text="📕 Ошибки")],
+        [KeyboardButton(text="📕 Ошибки"), KeyboardButton(text="🌅 Слово дня")],
     ]
     if MINI_APP_URL:
         rows.append([KeyboardButton(text="📱 Приложение", web_app=WebAppInfo(url=MINI_APP_URL))])
@@ -2660,6 +2794,71 @@ async def mistakes_review_answer(message: types.Message, state: FSMContext):
             reply_markup=get_main_keyboard()
         )
 
+def wordday_text(s: dict) -> str:
+    sign = '+' if s['tz_offset'] >= 0 else ''
+    return (
+        "🌅 <b>Слово дня</b>\n\n"
+        f"Статус: {'включено ✅' if s['wordday_enabled'] else 'выключено 🔕'}\n"
+        f"Время: {s['wordday_hour']}:00 (UTC{sign}{s['tz_offset']})\n\n"
+        "Каждый день в это время бот пришлёт новое слово с этимологией, "
+        "культурным контекстом и озвучкой."
+    )
+
+
+def wordday_keyboard(s: dict) -> InlineKeyboardMarkup:
+    hours = [7, 8, 9, 10, 12, 18, 20, 21]
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(
+            text="🌅 Включено" if s['wordday_enabled'] else "🔕 Выключено",
+            callback_data="wordday:toggle"
+        )],
+        [InlineKeyboardButton(
+            text=(f"•{h}•" if h == s['wordday_hour'] else str(h)),
+            callback_data=f"wordday:hour:{h}"
+        ) for h in hours],
+        [InlineKeyboardButton(text="📖 Показать слово дня сейчас", callback_data="wordday:show")],
+    ])
+
+
+@dp.message(lambda msg: msg.text == "🌅 Слово дня")
+async def wordday_menu(message: types.Message, state: FSMContext):
+    await state.clear()
+    s = await get_settings(message.from_user.id)
+    await message.answer(wordday_text(s), parse_mode="HTML", reply_markup=wordday_keyboard(s))
+
+
+@dp.callback_query(F.data.startswith("wordday:"))
+async def wordday_callback(cb: types.CallbackQuery, state: FSMContext):
+    uid = cb.from_user.id
+    parts = cb.data.split(":")
+    action = parts[1]
+    if action == "show":
+        async with db_pool.acquire() as conn:
+            day = await user_local_day(conn, uid)
+        wd = await get_or_create_wordday(uid, day)
+        await send_wordday_message(uid, wd)
+        await cb.answer()
+        return
+    async with db_pool.acquire() as conn:
+        await conn.execute(
+            "INSERT INTO user_settings (user_id) VALUES ($1) ON CONFLICT (user_id) DO NOTHING", uid
+        )
+        if action == "toggle":
+            await conn.execute(
+                "UPDATE user_settings SET wordday_enabled = NOT wordday_enabled WHERE user_id=$1", uid
+            )
+        elif action == "hour":
+            await conn.execute(
+                "UPDATE user_settings SET wordday_hour=$1, last_wordday=NULL WHERE user_id=$2",
+                int(parts[2]), uid
+            )
+    s = await get_settings(uid)
+    await cb.answer("Сохранено")
+    try:
+        await cb.message.edit_text(wordday_text(s), parse_mode="HTML", reply_markup=wordday_keyboard(s))
+    except TelegramBadRequest:
+        pass
+
 @dp.message(F.text)
 async def chat_handler(message: types.Message, state: FSMContext) -> None:
     """Обработчик обычных сообщений."""
@@ -3021,6 +3220,43 @@ async def send_audio_repeats_for(user_id: int, slot: str) -> int:
             logging.error(f"audio repeat send: {e}")
     return len(words)
 
+async def send_wordday_message(uid: int, wd: dict):
+    text = (
+        f"🌅 <b>Слово дня: {wd['word']}</b> — {wd['translation']}\n\n"
+        f"📜 <b>Этимология:</b> {wd['etymology'] or '—'}\n\n"
+        f"🏮 <b>Культурный контекст:</b> {wd['culture'] or '—'}"
+    )
+    if wd.get("example_kr"):
+        text += f"\n\n💬 <b>Пример:</b> {wd['example_kr']}\n{wd['example_ru']}"
+    await bot.send_message(uid, text, parse_mode="HTML")
+    try:
+        path = await generate_voice(wd["word"])
+        await bot.send_voice(chat_id=uid, voice=FSInputFile(path))
+        os.remove(path)
+    except Exception as e:
+        logging.error(f"wordday voice: {e}")
+
+
+async def send_word_of_day():
+    now_utc = datetime.now(UTC).replace(tzinfo=None)
+    async with db_pool.acquire() as conn:
+        rows = await conn.fetch("SELECT * FROM user_settings WHERE wordday_enabled = TRUE")
+    for s in rows:
+        uid = s["user_id"]
+        try:
+            local = now_utc + timedelta(hours=s["tz_offset"])
+            today = local.date()
+            if local.hour != s["wordday_hour"] or s["last_wordday"] == today:
+                continue
+            wd = await get_or_create_wordday(uid, today)
+            await send_wordday_message(uid, wd)
+            async with db_pool.acquire() as conn:
+                await conn.execute(
+                    "UPDATE user_settings SET last_wordday=$1 WHERE user_id=$2", today, uid
+                )
+            logging.info(f"wordday sent to {uid}: {wd['word']}")
+        except Exception as e:
+            logging.error(f"wordday for {uid}: {e}")
 
 async def send_audio_repeats():
     """Проверяется каждый час; шлёт подборку в личный утренний/вечерний час пользователя."""
@@ -3066,6 +3302,7 @@ async def main() -> None:
     await init_db()
     scheduler.add_job(send_daily_reminders, trigger='cron', minute=0)
     scheduler.add_job(send_audio_repeats, trigger='cron', minute=0)
+    scheduler.add_job(send_word_of_day, trigger='cron', minute=0)
     scheduler.start()
     logging.info("Бот и API запущены.")
 
