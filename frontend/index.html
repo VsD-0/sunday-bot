@@ -338,6 +338,19 @@
         .dict-key { flex: 0 0 auto; min-width: 34px; padding: 8px 6px; border: 1px solid var(--tg-theme-hint-color); border-radius: 8px; background: var(--tg-theme-bg-color); color: var(--tg-theme-text-color); font-size: 16px; cursor: pointer; }
         .dict-key.sel { background: var(--tg-theme-button-color); color: var(--tg-theme-button-text-color); border-color: var(--tg-theme-button-color); }
         .dict-legend { margin-top: 8px; font-size: 12px; color: var(--tg-theme-hint-color); }
+        .spell-sub { color: var(--tg-theme-hint-color); font-size: 14px; margin-top: -8px; }
+        .spell-input-row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+        .spell-input-row .dict-input { flex: 1; margin-bottom: 0; }
+        .spell-syllables { display: flex; gap: 10px; flex-wrap: wrap; margin: 14px 0; }
+        .spell-syl { background: var(--tg-theme-secondary-bg-color); border: 1px solid var(--tg-theme-hint-color); border-radius: 14px; padding: 10px 12px; min-width: 86px; text-align: center; }
+        .spell-char { font-size: 30px; font-weight: 800; color: var(--tg-theme-link-color); }
+        .spell-jamo { display: flex; gap: 6px; justify-content: center; margin-top: 6px; flex-wrap: wrap; }
+        .spell-chip { display: inline-flex; flex-direction: column; align-items: center; gap: 2px; padding: 6px 8px; border-radius: 10px; border: 1px solid var(--tg-theme-hint-color); background: var(--tg-theme-bg-color); color: var(--tg-theme-text-color); cursor: pointer; min-width: 46px; transition: all .2s; }
+        .spell-chip.sel { border-color: var(--tg-theme-button-color); background: var(--tg-theme-button-color); color: var(--tg-theme-button-text-color); }
+        .spell-chip .sym { font-size: 18px; font-weight: 700; }
+        .spell-chip .nm { font-size: 10px; opacity: .8; }
+        .spell-actions { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 10px; }
+        .spell-art { margin-top: 12px; padding: 12px; border-radius: 12px; background: var(--tg-theme-secondary-bg-color); border: 1px solid var(--tg-theme-hint-color); font-size: 13px; line-height: 1.6; min-height: 44px; }
         .card-examples { width: 100%; max-width: 320px; margin-top: 16px; display: flex; flex-direction: column; gap: 8px; }
         .ex-title { font-size: 13px; font-weight: 700; color: var(--tg-theme-hint-color); text-transform: uppercase; letter-spacing: .5px; }
         .ex-loading, .ex-empty { font-size: 13px; color: var(--tg-theme-hint-color); text-align: center; padding: 8px; }
@@ -833,6 +846,7 @@
         <button class="tab active" data-section="vocab">📚 Мои слова</button>
         <button class="tab" data-section="fav">★ Избранное</button>
         <button class="tab" data-section="hangul">🔤 Хангыль</button>
+        <button class="tab" data-section="spelling">🔤 Разбор</button>
         <button class="tab" data-section="cards">🎴 Карточки</button>
         <button class="tab" data-section="rules">📖 Правила</button>
         <button class="tab" data-section="grammar">📝 Грамматика</button>
@@ -903,6 +917,19 @@
         </div>
     </div>
     <!-- /hangul -->
+
+    <div id="spelling" class="section">
+        <h2>🔤 Разбор по буквам</h2>
+        <p class="spell-sub">Введи слово — покажем слоги, jamo, артикуляцию и озвучим каждую букву.</p>
+        <div class="spell-input-row">
+            <input type="text" id="spell-input" class="dict-input" placeholder="예: 안녕하세요" autocomplete="off" autocapitalize="off" spellcheck="false">
+            <button class="quiz-start-btn" style="margin-top:0" onclick="spellParse()">Разобрать</button>
+            <button class="card-btn" style="background:var(--tg-theme-secondary-bg-color);color:var(--tg-theme-text-color)" onclick="spellExample()" title="Случайное слово из словаря">🎲</button>
+        </div>
+        <div id="spell-result"></div>
+        <div id="spell-art" class="spell-art">Выбери букву, чтобы увидеть артикуляцию.</div>
+    </div>
+    <!-- /spelling -->
 
     <!-- ============================================ -->
     <!-- СЕКЦИЯ 3: КАРТОЧКИ (Режим повторения) -->
@@ -1359,6 +1386,153 @@
             { symbol: 'ㅟ', name: 'ви', sound: 'ви' },
             { symbol: 'ㅢ', name: 'ыи', sound: 'ыи' }
         ];
+
+        // ===== РАЗБОР ПО БУКВАМ (jamo + артикуляция) =====
+        const ARTICULATION = {
+            'ㄱ': 'Заднеязычный взрывной: спинка языка к мягкому нёбу. Между «к» и «г», без придыхания.',
+            'ㄲ': 'Напряжённый «ㄱ»: резче и твёрже, гортань напряжена, придыхания нет.',
+            'ㄴ': 'Переднеязычный носовой: кончик языка у альвеол, воздух через нос, как «н».',
+            'ㄷ': 'Переднеязычный взрывной: кончик языка у верхних зубов, между «т» и «д».',
+            'ㄸ': 'Напряжённый «ㄷ»: резче, без придыхания.',
+            'ㄹ': 'Переднеязычный: кончик языка ударяет/скользит по альвеолам, между «р» и «л».',
+            'ㅁ': 'Губной носовой: губы смыкаются, воздух через нос, как «м».',
+            'ㅂ': 'Губной взрывной: губы смыкаются, между «п» и «б».',
+            'ㅃ': 'Напряжённый «ㅂ»: резче, без придыхания.',
+            'ㅅ': 'Переднеязычный щелевой: кончик языка у нижних зубов, щель, как «с».',
+            'ㅆ': 'Напряжённый «ㅅ»: резче и твёрже.',
+            'ㅇ': 'В начале слова звука нет (знак-заполнитель). В конце слога — носовой «нг».',
+            'ㅈ': 'Аффриката: кончик языка у альвеол, взрыв + щель, между «ч» и «ц».',
+            'ㅉ': 'Напряжённый «ㅈ»: резче, без придыхания.',
+            'ㅊ': 'Придыхательный «ㅈ»: с сильным выдохом, как «чх».',
+            'ㅋ': 'Придыхательный «ㄱ»: с выдохом, как «кх».',
+            'ㅌ': 'Придыхательный «ㄷ»: с выдохом, как «тх».',
+            'ㅍ': 'Придыхательный «ㅂ»: с выдохом, как «пх».',
+            'ㅎ': 'Гортанный щелевой: выдох из гортани, как «х».',
+            'ㅏ': 'Открытый: рот широко, язык оттянут назад-вниз, как «а».',
+            'ㅐ': 'Открытый передний: как «э» в «это», рот шире.',
+            'ㅑ': 'Йотированный «ㅏ»: краткий «й» + «а».',
+            'ㅒ': 'Йотированный «ㅐ»: «й» + «э».',
+            'ㅓ': 'Средне-открытый: язык назад, губы нейтральны, между «а» и «о».',
+            'ㅔ': 'Средний передний: как «э», чуть закрытее, близко к «е».',
+            'ㅕ': 'Йотированный «ㅓ»: «й» + среднее «о/а».',
+            'ㅖ': 'Йотированный «ㅔ»: «й» + «е».',
+            'ㅗ': 'Средне-закрытый задний: губы округлены, как «о».',
+            'ㅘ': 'Дифтонг «ㅗ+ㅏ»: «о» переходит в «а», звучит как «ва».',
+            'ㅙ': 'Дифтонг «ㅗ+ㅐ»: «о»+«э», близко к «вэ».',
+            'ㅚ': 'Дифтонг «ㅗ+ㅣ»: близко к «ве».',
+            'ㅛ': 'Йотированный «ㅗ»: «й» + «о».',
+            'ㅜ': 'Закрытый задний: губы округлены, как «у».',
+            'ㅝ': 'Дифтонг «ㅜ+ㅓ»: «у» переходит в среднее, как «во».',
+            'ㅞ': 'Дифтонг «ㅜ+ㅔ»: «у»+«е», близко к «ве».',
+            'ㅟ': 'Дифтонг «ㅜ+ㅣ»: «у»+«и», близко к «ви».',
+            'ㅠ': 'Йотированный «ㅜ»: «й» + «у».',
+            'ㅡ': 'Нелабиализованный закрытый: губы растянуты, язык высоко-назад, между «ы» и «у».',
+            'ㅢ': '«ㅡ+ㅣ»: «ы» переходит в «и» (в речи часто просто «и»).',
+            'ㅣ': 'Закрытый передний: как «и», губы растянуты.'
+        };
+        const FINAL_NEUTRALIZE = {
+            'ㄱ':'ㄱ','ㄲ':'ㄱ','ㄳ':'ㄱ','ㄴ':'ㄴ','ㄵ':'ㄴ','ㄶ':'ㄴ','ㄷ':'ㄷ','ㄹ':'ㄹ',
+            'ㄺ':'ㄱ','ㄻ':'ㅁ','ㄼ':'ㄹ','ㄽ':'ㄴ','ㄾ':'ㄹ','ㄿ':'ㅁ','ㅀ':'ㄹ','ㅁ':'ㅁ',
+            'ㅂ':'ㅂ','ㅄ':'ㅂ','ㅅ':'ㅅ','ㅆ':'ㅅ','ㅇ':'ㅇ','ㅈ':'ㅈ','ㅊ':'ㅊ','ㅋ':'ㅋ','ㅌ':'ㅌ','ㅍ':'ㅍ','ㅎ':'ㅎ'
+        };
+        let spellSyllables = [];
+
+        function jamoInfo(sym) {
+            const all = [...consonants, ...doubleConsonants, ...vowels, ...compoundVowels];
+            const hit = all.find(x => x.symbol === sym);
+            return hit || { symbol: sym, name: sym, sound: '', tts: sym };
+        }
+        function spellDecompose(word) {
+            const out = [];
+            for (const ch of word) {
+                const code = ch.codePointAt(0);
+                if (code < 0xAC00 || code > 0xD7A3) continue;
+                const v = code - 0xAC00;
+                out.push({ char: ch, ini: Math.floor(v / 588), med: Math.floor((v % 588) / 28), fin: v % 28 });
+            }
+            return out;
+        }
+        function spellExample() {
+            const pool = allWords.map(w => extractKorean(w.word) || extractKorean(w.translation)).filter(Boolean);
+            if (!pool.length) { showToast('В словаре пока нет слов'); return; }
+            document.getElementById('spell-input').value = pool[Math.floor(Math.random() * pool.length)];
+            spellParse();
+        }
+        function spellParse() {
+            const raw = document.getElementById('spell-input').value.trim();
+            const word = extractKorean(raw) || raw;
+            const box = document.getElementById('spell-result');
+            spellSyllables = spellDecompose(word);
+            if (!spellSyllables.length) { box.innerHTML = '<p class="empty">Нет корейских слогов для разбора.</p>'; return; }
+            box.innerHTML = `
+                <div class="spell-actions">
+                    <button class="card-btn correct" onclick="playSpellSequence()">▶ По буквам затем слово</button>
+                    <button class="card-btn" style="background:var(--tg-theme-secondary-bg-color);color:var(--tg-theme-text-color)" onclick="playTtsAwait('${word}')">🔊 Слово целиком</button>
+                </div>
+                <div class="spell-syllables">` + spellSyllables.map((s, si) => {
+                    const chips = [];
+                    const iniSym = JAMO_INITIALS[s.ini], medSym = JAMO_MEDIALS[s.med], finSym = JAMO_FINALS[s.fin];
+                    chips.push(spellChip(iniSym, si, 'ini', false));
+                    chips.push(spellChip(medSym, si, 'med', false));
+                    if (s.fin > 0) chips.push(spellChip(finSym, si, 'fin', true));
+                    return `<div class="spell-syl"><div class="spell-char">${s.char}</div><div class="spell-jamo">${chips.join('')}</div></div>`;
+                }).join('') + `</div>`;
+            document.getElementById('spell-art').textContent = 'Выбери букву, чтобы увидеть артикуляцию.';
+        }
+        function spellChip(sym, si, kind, isFinal) {
+            const info = jamoInfo(sym);
+            return `<button class="spell-chip" data-sym="${sym}" data-final="${isFinal ? 1 : 0}" onclick="spellSelect(this)">
+                <span class="sym">${sym}</span><span class="nm">${info.name}</span></button>`;
+        }
+        function spellSelect(el) {
+            document.querySelectorAll('.spell-chip').forEach(c => c.classList.remove('sel'));
+            el.classList.add('sel');
+            const sym = el.dataset.sym;
+            const isFinal = el.dataset.final === '1';
+            let text = ARTICULATION[sym] || '';
+            if (isFinal) {
+                const base = FINAL_NEUTRALIZE[sym] || sym;
+                text = (ARTICULATION[base] || '') + ` В конце слога (пакчим) читается как [${jamoInfo(base).sound || base}].`;
+            }
+            document.getElementById('spell-art').textContent = `${sym} — ${jamoInfo(sym).name}. ${text}`;
+            playJamo(sym, isFinal);
+        }
+        async function playJamo(sym, isFinal) {
+            if (!soundOn) { showToast('Звук выключен'); return; }
+            const base = isFinal ? (FINAL_NEUTRALIZE[sym] || sym) : sym;
+            const tts = jamoInfo(base).tts || base;
+            try { if (!playFromCache(tts)) { await getAudioBlob(tts); playFromCache(tts); } }
+            catch (e) { console.error('TTS error:', e); }
+        }
+        function playTtsAwait(text) {
+            return new Promise(async res => {
+                if (!soundOn) { res(); return; }
+                try {
+                    const url = await getAudioBlob(text);
+                    const a = new Audio(url);
+                    a.onended = res; a.onerror = res;
+                    await a.play();
+                } catch (e) { res(); }
+            });
+        }
+        async function playSpellSequence() {
+            if (!spellSyllables.length) return;
+            for (const s of spellSyllables) {
+                await playTtsAwait(jamoInfo(JAMO_INITIALS[s.ini]).tts || JAMO_INITIALS[s.ini]);
+                await new Promise(r => setTimeout(r, 120));
+                await playTtsAwait(jamoInfo(JAMO_MEDIALS[s.med]).tts || JAMO_MEDIALS[s.med]);
+                await new Promise(r => setTimeout(r, 120));
+                if (s.fin > 0) {
+                    const base = FINAL_NEUTRALIZE[JAMO_FINALS[s.fin]] || JAMO_FINALS[s.fin];
+                    await playTtsAwait(jamoInfo(base).tts || base);
+                    await new Promise(r => setTimeout(r, 120));
+                }
+            }
+            await new Promise(r => setTimeout(r, 250));
+            const word = spellSyllables.map(s => s.char).join('');
+            await playTtsAwait(word);
+        }
+
 
         // ===== ГРАММАТИКА =====
         const grammarTopics = [
