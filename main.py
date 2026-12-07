@@ -234,6 +234,7 @@ async def init_db():
         await conn.execute(
             "CREATE INDEX IF NOT EXISTS idx_vocabulary_user_fav ON vocabulary (user_id, fav) WHERE fav"
         )
+        await conn.execute("ALTER TABLE vocabulary ADD COLUMN IF NOT EXISTS senses TEXT")
         await conn.execute("ALTER TABLE vocabulary ADD COLUMN IF NOT EXISTS ef REAL NOT NULL DEFAULT 2.5")
         await conn.execute("ALTER TABLE vocabulary ADD COLUMN IF NOT EXISTS reps INTEGER NOT NULL DEFAULT 0")
 
@@ -1380,6 +1381,75 @@ async def grammar_particles(user_id: int = Depends(require_user), count: int = Q
     return await particle_quiz_items(user_id, max(1, min(20, count)))
 
 # ============================================
+# 4i. ОМОНИМЫ И МНОГОЗНАЧНЫЕ СЛОВА
+# ============================================
+HOMONYMS = {
+    "눈": [{"ru": "снег", "ctx": "осадки"}, {"ru": "глаз", "ctx": "часть тела"}],
+    "배": [{"ru": "живот", "ctx": "часть тела"}, {"ru": "груша", "ctx": "фрукт"}, {"ru": "корабль", "ctx": "транспорт"}],
+    "차": [{"ru": "чай", "ctx": "напиток"}, {"ru": "машина", "ctx": "транспорт"}],
+    "말": [{"ru": "слово/речь", "ctx": "язык"}, {"ru": "лошадь", "ctx": "животное"}, {"ru": "конец", "ctx": "время"}],
+    "다리": [{"ru": "нога", "ctx": "часть тела"}, {"ru": "мост", "ctx": "сооружение"}],
+    "밤": [{"ru": "ночь", "ctx": "время суток"}, {"ru": "каштан", "ctx": "еда"}],
+    "사과": [{"ru": "яблоко", "ctx": "фрукт"}, {"ru": "извинение", "ctx": "поступок"}],
+    "머리": [{"ru": "голова", "ctx": "часть тела"}, {"ru": "волосы", "ctx": "причёска"}],
+    "약": [{"ru": "лекарство", "ctx": "медицина"}, {"ru": "примерно/около", "ctx": "число"}],
+    "일": [{"ru": "работа/дело", "ctx": "занятие"}, {"ru": "один (1)", "ctx": "число"}],
+    "쓰다": [{"ru": "писать", "ctx": "действие"}, {"ru": "использовать", "ctx": "действие"},
+            {"ru": "горький", "ctx": "вкус"}, {"ru": "надевать (головной убор)", "ctx": "одежда"}],
+    "들다": [{"ru": "держать/поднимать", "ctx": "действие"}, {"ru": "входить", "ctx": "движение"},
+            {"ru": "стоить (о деньгах)", "ctx": "цена"}],
+}
+
+
+def needs_sense_clarification(word: str, text: str) -> bool:
+    """Слово многозначное и пользователь ещё не указал перевод кириллицей."""
+    return bool(word) and word in HOMONYMS and not re.search(r"[а-яё]", (text or "").lower())
+
+
+def parse_senses(value) -> list[dict]:
+    if not value:
+        return []
+    try:
+        data = json.loads(value) if isinstance(value, str) else value
+    except Exception:
+        return []
+    if not isinstance(data, list):
+        return []
+    return [
+        {"ru": str(i["ru"]), "ctx": str(i.get("ctx") or "")}
+        for i in data if isinstance(i, dict) and i.get("ru")
+    ]
+
+
+async def save_sense_word(message, user_id: int, word: str, sense: dict, senses: list):
+    topic = guess_topic(word, sense["ru"])
+    seed_level = LEVEL_SEED.get(word)
+    wid = await save_word(user_id, word, sense["ru"], topic, seed_level)
+    if wid:
+        async with db_pool.acquire() as conn:
+            await conn.execute(
+                "UPDATE vocabulary SET senses=$1 WHERE id=$2",
+                json.dumps(senses, ensure_ascii=False), wid
+            )
+        asyncio.create_task(ensure_examples(wid, word, sense["ru"]))
+        asyncio.create_task(ensure_relations(wid, word, sense["ru"]))
+        if seed_level is None:
+            asyncio.create_task(ensure_level(wid, word, sense["ru"]))
+    lines = [f"✅ Сохранено: <b>{word}</b> — {sense['ru']} ({sense['ctx']})"]
+    if topic:
+        lines.append(f"🏷 Тема: {TOPICS[topic]['emoji']} {TOPICS[topic]['label']}")
+    others = ", ".join(s["ru"] for s in senses if s["ru"] != sense["ru"])
+    if others:
+        lines.append(f"🔀 Другие значения: {others}")
+    await message.answer("\n".join(lines), parse_mode="HTML")
+    try:
+        path = await generate_voice(word)
+        await message.answer_voice(voice=FSInputFile(path))
+        os.remove(path)
+    except Exception as e:
+        logging.error(f"sense voice: {e}")
+
+# ============================================
 # 5. РАБОТА С БАЗОЙ ДАННЫХ (Supabase)
 # ============================================
 async def save_message(user_id: int, role: str, content: str):
@@ -1537,6 +1607,8 @@ async def ensure_examples(word_id: int, word: str, translation: str) -> list[dic
 # --- Синонимы и антонимы ---
 _relations_sem = asyncio.Semaphore(2)
 
+def parse_senses_safe(value) -> list[dict]:
+    return parse_senses(value)
 
 def parse_relations(value) -> list[dict]:
     """Принимает JSON-список, legacy 'kr, kr', список dict/строк/'kr — ru'. Возвращает [{kr, ru}]."""
@@ -1931,6 +2003,7 @@ class BotStates(StatesGroup):
     waiting_for_dialog = State()
     waiting_for_particle = State()
     waiting_for_listening = State()
+    waiting_for_sense = State()
 
 
 # ============================================
@@ -1972,19 +2045,54 @@ async def start_translation(message: types.Message, state: FSMContext):
     await message.answer("Напишите слово (на русском или корейском), которое хотите перевести.")
 
 
-@dp.message(StateFilter(BotStates.waiting_for_translation))
-async def translate_word_handler(message: types.Message, state: FSMContext) -> None:
-    user_text = message.text
+@dp.message(StateFilter(BotStates.waiting_for_translation), F.text)
+async def translate_word_handler(message: types.Message, state: FSMContext):
+    data = await state.get_data()
+    skip_homonym = bool(data.get("skip_homonym"))
     await state.clear()
+    user_text = message.text.strip()
+    m = HANGUL_RE.search(user_text)
+    korean = m.group(0) if m else ""
+    if not skip_homonym and needs_sense_clarification(korean, user_text):
+        senses = HOMONYMS[korean]
+        await state.set_state(BotStates.waiting_for_sense)
+        await state.update_data(word=korean, senses=senses)
+        kb = InlineKeyboardMarkup(inline_keyboard=[
+            [InlineKeyboardButton(text=f"{s['ru']} ({s['ctx']})", callback_data=f"sense:pick:{i}")]
+            for i, s in enumerate(senses)
+        ] + [[InlineKeyboardButton(text="✏️ Другое значение", callback_data="sense:custom")]])
+        await message.answer(
+            f"🔀 Слово <b>{korean}</b> многозначное. Какое значение ты имеешь в виду?",
+            parse_mode="HTML", reply_markup=kb
+        )
+        return
+    await process_and_reply(message, message.from_user.id, user_text, is_translation=True, word_to_save=user_text)
 
-    prompt = (
-        f"Ученик попросил перевести слово: '{user_text}'. "
-        f"В ПЕРВОЙ СТРОКЕ напиши ТОЛЬКО формат: корейское_слово — перевод. "
-        f"Например: 가족 — семья. Никаких транскрипций в первой строке. "
-        f"Со второй строки дай развёрнутое объяснение и пример."
-    )
 
-    await process_and_reply(message, message.from_user.id, prompt, is_translation=True, word_to_save=user_text)
+@dp.callback_query(F.data.startswith("sense:"))
+async def sense_callback(cb: types.CallbackQuery, state: FSMContext):
+    parts = cb.data.split(":")
+    action = parts[1]
+    data = await state.get_data()
+    word = data.get("word")
+    senses = data.get("senses") or []
+    if action == "custom":
+        await state.set_state(BotStates.waiting_for_translation)
+        await state.update_data(skip_homonym=True)
+        await cb.message.answer(f"✏️ Напиши перевод для <b>{word}</b> своими словами.", parse_mode="HTML")
+        await cb.answer()
+        return
+    idx = int(parts[2])
+    if not word or idx >= len(senses):
+        await cb.answer("Сессия потеряна — начни перевод заново.")
+        return
+    await state.clear()
+    try:
+        await cb.message.edit_reply_markup(reply_markup=None)
+    except TelegramBadRequest:
+        pass
+    await save_sense_word(cb.message, cb.from_user.id, word, senses[idx], senses)
+    await cb.answer()
 
 
 @dp.message(lambda msg: msg.text == "📚 Мои слова")
