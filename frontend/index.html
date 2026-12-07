@@ -1178,6 +1178,15 @@
             </div>
         </div>
     </div>
+    <div id="senses-modal" class="import-modal">
+        <div class="import-card">
+            <h3>🔀 Многозначное слово</h3>
+            <div class="tag-list" id="senses-list"></div>
+            <div class="import-actions" style="margin-top:12px">
+                <button class="card-btn" style="background:var(--tg-theme-secondary-bg-color);color:var(--tg-theme-text-color)" onclick="closeSensesModal()">Закрыть</button>
+            </div>
+        </div>
+    </div>
     <div id="import-modal" class="import-modal">
         <div class="import-card">
             <h3>Импорт словаря</h3>
@@ -1986,8 +1995,10 @@
                     ? w.next_review.split(/[T ]/)[0].split('-').reverse().join('.') : '—';
                 const korean = extractKorean(w.word) || extractKorean(w.translation);
                 const t = w.topic && TOPICS[w.topic] ? TOPICS[w.topic] : null;
+                const sensesBadge = (w.id != null && (w.senses || []).length)
+                    ? `<button class="topic-badge" onclick="openSensesModal(${w.id})">🔀 ${w.senses.length}</button>` : '';
                 const badge = (w.id != null)
-                    ? `<button class="topic-badge ${t ? '' : 'none'}" onclick="openTagModal(${w.id})">${t ? t.emoji + ' ' + t.label : '🏷 тема'}</button>${levelBadge(w)}`
+                    ? `<button class="topic-badge ${t ? '' : 'none'}" onclick="openTagModal(${w.id})">${t ? t.emoji + ' ' + t.label : '🏷 тема'}</button>${levelBadge(w)}${sensesBadge}`
                     : '';
                 const rels = ((w.synonyms || []).length || (w.antonyms || []).length)
                     ? `<div class="rel-line">${relChips(w.synonyms, 'syn', false)}${relChips(w.antonyms, 'ant', false)}</div>`
@@ -2612,6 +2623,17 @@
             }
         }
 
+        // ===== ОМОНИМЫ / МНОГОЗНАЧНЫЕ =====
+        function openSensesModal(id) {
+            const w = allWords.find(x => x.id === id);
+            if (!w || !(w.senses || []).length) return;
+            document.getElementById('senses-list').innerHTML =
+                `<div class="tag-option" style="cursor:default"><b>${w.word}</b> — значения:</div>` +
+                (w.senses || []).map(s =>
+                    `<div class="tag-option" style="cursor:default">${s.ru} <span style="opacity:.7">(${s.ctx})</span></div>`).join('');
+            document.getElementById('senses-modal').classList.add('show');
+        }
+        function closeSensesModal() { document.getElementById('senses-modal').classList.remove('show'); }
 
         // ===== УРОВНИ TOPIK =====
         const LEVEL_COLORS = { 1: '#4cd964', 2: '#34aadc', 3: '#5288c1', 4: '#f5a623', 5: '#ff6b5e', 6: '#cd2e3a' };
