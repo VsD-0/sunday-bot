@@ -272,11 +272,18 @@ async def init_db():
                 PRIMARY KEY (user_id, day)
             )
         """)
+        # Чистим возможный артефакт прошлых попыток миграции
+        await conn.execute("ALTER TABLE history DROP COLUMN IF EXISTS created_at")
+        # Индекс для быстрого поиска по дате активности
+        await conn.execute(
+            'CREATE INDEX IF NOT EXISTS idx_history_user_timestamp ON history (user_id, "timestamp")'
+        )
+        # Одноразовый бэкфилл активности из истории (колонка времени — timestamp)
         await conn.execute("""
             INSERT INTO activity (user_id, day, actions)
-            SELECT user_id, (created_at AT TIME ZONE 'UTC')::date, COUNT(*)
+            SELECT user_id, ("timestamp" AT TIME ZONE 'UTC')::date, COUNT(*)
             FROM history
-            WHERE role = 'user' AND created_at >= now() - interval '365 days'
+            WHERE role = 'user' AND "timestamp" >= now() - interval '365 days'
             GROUP BY 1, 2
             ON CONFLICT (user_id, day) DO NOTHING
         """)
