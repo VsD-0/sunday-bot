@@ -386,6 +386,16 @@
         .ach-bar { height: 6px; border-radius: 4px; background: var(--tg-theme-bg-color); margin-top: 8px; overflow: hidden; }
         .ach-bar i { display: block; height: 100%; background: linear-gradient(90deg, #f5c518, #ff8a3d); border-radius: 4px; }
         .ach-meta { font-size: 11px; color: var(--tg-theme-hint-color); margin-top: 6px; }
+        .rank-setup { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin-bottom: 10px; }
+        .rank-setup .dict-input { flex: 1; margin-bottom: 0; }
+        .pron-btn.sel { background: var(--tg-theme-button-color); color: var(--tg-theme-button-text-color); }
+        .lb-list { display: flex; flex-direction: column; gap: 6px; }
+        .lb-row { display: flex; align-items: center; gap: 10px; padding: 10px 12px; border-radius: 12px; background: var(--tg-theme-secondary-bg-color); border: 1px solid var(--tg-theme-hint-color); }
+        .lb-row.me { border-color: var(--tg-theme-button-color); box-shadow: 0 0 10px rgba(82,168,246,.25); }
+        .lb-rank { font-weight: 800; width: 26px; text-align: center; color: var(--tg-theme-hint-color); }
+        .lb-row.me .lb-rank { color: var(--tg-theme-button-color); }
+        .lb-name { flex: 1; font-weight: 600; }
+        .lb-val { font-weight: 800; color: #f5c518; }
         .spell-sub { color: var(--tg-theme-hint-color); font-size: 14px; margin-top: -8px; }
         .spell-input-row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
         .spell-input-row .dict-input { flex: 1; margin-bottom: 0; }
@@ -907,6 +917,7 @@
         <button class="tab" data-section="challenge">🏆 Челлендж</button>
         <button class="tab" data-section="stats">📊 Статистика</button>
         <button class="tab" data-section="achieve">🏆 Ачивки</button>
+        <button class="tab" data-section="rank">🏅 Рейтинг</button>
     </div>
 
     <!-- ============================================ -->
@@ -1231,6 +1242,12 @@
         <div id="achieve-content" class="loading">Загрузка...</div>
     </div>
     <!-- /achieve -->
+    <div id="rank" class="section">
+        <h2>🏅 Рейтинг среди друзей</h2>
+        <p class="spell-sub">Создай круг, поделись кодом — и соревнуйтесь по активности и XP.</p>
+        <div id="rank-content" class="loading">Загрузка...</div>
+    </div>
+    <!-- /rank -->
     <div id="tag-modal" class="import-modal">
         <div class="import-card">
             <h3>Тема слова</h3>
@@ -2975,6 +2992,100 @@
                 metric('Итог', overall, '#4cd964');
         }
 
+        // ===== РЕЙТИНГ СРЕДИ ДРУЗЕЙ =====
+        let myCircles = [], activeCircle = null, lbPeriod = 'week';
+        async function loadCircles() {
+            if (!userId) { renderLoginPrompt('rank-content'); return; }
+            const box = document.getElementById('rank-content');
+            box.innerHTML = '<p class="loading">Загрузка…</p>';
+            try {
+                myCircles = await fetchJSON(`${API_URL}/api/circles/mine?user_id=${userId}`);
+                if (!myCircles.some(c => c.id === activeCircle)) activeCircle = myCircles.length ? myCircles[0].id : null;
+                renderCircles();
+                loadLeaderboard();
+            } catch (e) { box.innerHTML = `<p class="error">Рейтинг недоступен: ${e.message}</p>`; }
+        }
+        function renderCircles() {
+            document.getElementById('rank-content').innerHTML = `
+                <div class="rank-setup">
+                    <input type="text" id="rank-name" class="dict-input" placeholder="Твоё имя в рейтинге">
+                    <button class="pron-btn ghost" onclick="saveRankName()">Сохранить имя</button>
+                </div>
+                <div class="rank-setup">
+                    <input type="text" id="rank-title" class="dict-input" placeholder="Название круга">
+                    <button class="pron-btn" onclick="createCircle()">🆕 Создать круг</button>
+                </div>
+                <div class="rank-setup">
+                    <input type="text" id="rank-code" class="dict-input" placeholder="Код друга (6 символов)">
+                    <button class="pron-btn ghost" onclick="joinCircle()">✉️ Войти по коду</button>
+                </div>
+                <div class="topic-bar" id="my-circles"></div>
+                <div class="rank-setup">
+                    <button class="pron-btn ghost ${lbPeriod === 'week' ? 'sel' : ''}" id="lb-period-week" onclick="setLbPeriod('week')">Неделя</button>
+                    <button class="pron-btn ghost ${lbPeriod === 'all' ? 'sel' : ''}" id="lb-period-all" onclick="setLbPeriod('all')">Всё время</button>
+                </div>
+                <div id="lb-content"></div>`;
+            document.getElementById('my-circles').innerHTML = myCircles.length
+                ? myCircles.map(c => `<button class="topic-chip ${activeCircle === c.id ? 'sel' : ''}" onclick="selectCircle(${c.id})">${c.title} · ${c.members} <span class="cnt">${c.code}</span></button>`).join('')
+                : '<p class="spell-sub">Пока нет кругов — создай свой или войди по коду друга.</p>';
+        }
+        async function saveRankName() {
+            const n = document.getElementById('rank-name').value.trim();
+            if (!n) { showToast('Введи имя'); return; }
+            try {
+                const r = await fetch(`${API_URL}/api/circles/name?user_id=${userId}`, {
+                    method: 'POST', headers: { 'Content-Type': 'application/json', ...authHeaders() },
+                    body: JSON.stringify({ name: n })
+                });
+                if (!r.ok) throw new Error('HTTP ' + r.status);
+                showToast('Имя сохранено');
+                if (activeCircle) loadLeaderboard();
+            } catch (e) { showToast(e.message); }
+        }
+        async function createCircle() {
+            const t = document.getElementById('rank-title').value.trim();
+            try {
+                const r = await fetch(`${API_URL}/api/circles/create?user_id=${userId}`, {
+                    method: 'POST', headers: { 'Content-Type': 'application/json', ...authHeaders() },
+                    body: JSON.stringify({ title: t })
+                });
+                if (!r.ok) throw new Error('HTTP ' + r.status);
+                const c = await r.json();
+                showToast('Код круга: ' + c.code);
+                await loadCircles();
+            } catch (e) { showToast(e.message); }
+        }
+        async function joinCircle() {
+            const c = document.getElementById('rank-code').value.trim();
+            if (!c) { showToast('Введи код'); return; }
+            try {
+                const r = await fetch(`${API_URL}/api/circles/join?user_id=${userId}`, {
+                    method: 'POST', headers: { 'Content-Type': 'application/json', ...authHeaders() },
+                    body: JSON.stringify({ code: c })
+                });
+                if (!r.ok) throw new Error('Круг не найден');
+                showToast('Ты в круге!');
+                await loadCircles();
+            } catch (e) { showToast(e.message); }
+        }
+        function selectCircle(id) { activeCircle = id; renderCircles(); loadLeaderboard(); }
+        function setLbPeriod(p) { lbPeriod = p; renderCircles(); loadLeaderboard(); }
+        async function loadLeaderboard() {
+            const box = document.getElementById('lb-content');
+            if (!box) return;
+            if (!activeCircle) { box.innerHTML = ''; return; }
+            box.innerHTML = '<p class="loading">Загрузка…</p>';
+            try {
+                const list = await fetchJSON(`${API_URL}/api/circles/leaderboard?user_id=${userId}&circle_id=${activeCircle}&period=${lbPeriod}`);
+                box.innerHTML = '<div class="lb-list">' + list.map(e => `
+                    <div class="lb-row ${e.user_id === userId ? 'me' : ''}">
+                        <span class="lb-rank">${e.rank}</span>
+                        <span class="lb-name">${e.name}</span>
+                        <span class="lb-val">${lbPeriod === 'week' ? e.week : e.xp}</span>
+                    </div>`).join('') + '</div>';
+            } catch (e) { box.innerHTML = `<p class="error">${e.message}</p>`; }
+        }
+
         // ===== ДОСТИЖЕНИЯ =====
         async function loadAchievements() {
             if (!userId) { renderLoginPrompt('achieve-content'); return; }
@@ -3907,6 +4018,7 @@
                 if (tab.dataset.section === 'wordday') loadWordday();
                 if (tab.dataset.section === 'pronounce') { populatePronPick(); drawPron(); updatePronMetrics(); }
                 if (tab.dataset.section === 'achieve') loadAchievements();
+                if (tab.dataset.section === 'rank') loadCircles();
             });
         });
 

@@ -287,6 +287,24 @@ async def init_db():
                 perfect_rounds INTEGER NOT NULL DEFAULT 0
             )
         """)
+        await conn.execute("""
+            CREATE TABLE IF NOT EXISTS friend_circles (
+                id SERIAL PRIMARY KEY,
+                code TEXT UNIQUE NOT NULL,
+                title TEXT NOT NULL DEFAULT '',
+                owner_id BIGINT,
+                created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+            )
+        """)
+        await conn.execute("""
+            CREATE TABLE IF NOT EXISTS circle_members (
+                circle_id INTEGER NOT NULL REFERENCES friend_circles(id) ON DELETE CASCADE,
+                user_id BIGINT NOT NULL,
+                joined_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+                PRIMARY KEY (circle_id, user_id)
+            )
+        """)
+        await conn.execute("ALTER TABLE user_settings ADD COLUMN IF NOT EXISTS display_name TEXT")
         # Чистим возможный артефакт прошлых попыток миграции
         await conn.execute("ALTER TABLE history DROP COLUMN IF EXISTS created_at")
         # Индекс для быстрого поиска по дате активности
@@ -689,6 +707,123 @@ async def evaluate_achievements(user_id: int) -> list[dict]:
             logging.error(f"achievement notify: {e}")
     return results
 
+# --- Рейтинг среди друзей ---
+CIRCLE_CODE_CHARS = "ABCDEFGHJKMNPQRSTUVWXYZ23456789"
+
+
+def make_circle_code() -> str:
+    return "".join(random.choices(CIRCLE_CODE_CHARS, k=6))
+
+
+def compute_xp(learned: int, total_actions: int, ach: int, perfect: int) -> int:
+    return learned * 5 + total_actions + ach * 10 + perfect * 5
+
+
+@api.post("/api/circles/create")
+async def circles_create(data: dict, user_id: int = Depends(require_user)):
+    title = (data.get("title") or "").strip()[:40] or "Мой круг"
+    cid = None
+    for _ in range(10):
+        code = make_circle_code()
+        try:
+            async with db_pool.acquire() as conn:
+                cid = await conn.fetchval(
+                    "INSERT INTO friend_circles (code, title, owner_id) VALUES ($1,$2,$3) RETURNING id",
+                    code, title, user_id
+                )
+            break
+        except Exception:
+            continue
+    if cid is None:
+        raise HTTPException(status_code=500, detail="could not create code")
+    async with db_pool.acquire() as conn:
+        await conn.execute(
+            "INSERT INTO circle_members (circle_id, user_id) VALUES ($1,$2) ON CONFLICT DO NOTHING",
+            cid, user_id
+        )
+    return {"circle_id": cid, "code": code, "title": title}
+
+
+@api.post("/api/circles/join")
+async def circles_join(data: dict, user_id: int = Depends(require_user)):
+    code = (data.get("code") or "").strip().upper()
+    async with db_pool.acquire() as conn:
+        row = await conn.fetchrow("SELECT id, title FROM friend_circles WHERE code=$1", code)
+        if not row:
+            raise HTTPException(status_code=404, detail="circle not found")
+        await conn.execute(
+            "INSERT INTO circle_members (circle_id, user_id) VALUES ($1,$2) ON CONFLICT DO NOTHING",
+            row["id"], user_id
+        )
+    return {"circle_id": row["id"], "title": row["title"], "code": code}
+
+
+@api.post("/api/circles/name")
+async def circles_name(data: dict, user_id: int = Depends(require_user)):
+    name = (data.get("name") or "").strip()[:30]
+    if not name:
+        raise HTTPException(status_code=400, detail="empty name")
+    async with db_pool.acquire() as conn:
+        await conn.execute(
+            """INSERT INTO user_settings (user_id, display_name) VALUES ($1,$2)
+               ON CONFLICT (user_id) DO UPDATE SET display_name=EXCLUDED.display_name""",
+            user_id, name
+        )
+    return {"name": name}
+
+
+@api.get("/api/circles/mine")
+async def circles_mine(user_id: int = Depends(require_user)):
+    async with db_pool.acquire() as conn:
+        rows = await conn.fetch(
+            """SELECT c.id, c.code, c.title, c.owner_id,
+                      (SELECT COUNT(*) FROM circle_members m WHERE m.circle_id = c.id) AS members
+               FROM circle_members m JOIN friend_circles c ON c.id = m.circle_id
+               WHERE m.user_id=$1 ORDER BY c.id""",
+            user_id
+        )
+    return [dict(r) for r in rows]
+
+
+@api.get("/api/circles/leaderboard")
+async def circles_leaderboard(
+    circle_id: int = Query(...),
+    user_id: int = Depends(require_user),
+    period: str = Query("week"),
+):
+    async with db_pool.acquire() as conn:
+        member = await conn.fetchval(
+            "SELECT 1 FROM circle_members WHERE circle_id=$1 AND user_id=$2", circle_id, user_id
+        )
+        if not member:
+            raise HTTPException(status_code=403, detail="not a member")
+        ids = [r["user_id"] for r in await conn.fetch(
+            "SELECT user_id FROM circle_members WHERE circle_id=$1", circle_id)]
+    out = []
+    for uid in ids:
+        async with db_pool.acquire() as conn:
+            name = await conn.fetchval("SELECT display_name FROM user_settings WHERE user_id=$1", uid)
+            vr = await conn.fetchrow(
+                "SELECT COUNT(*) w, COUNT(*) FILTER (WHERE interval>=4) l FROM vocabulary WHERE user_id=$1", uid)
+            week = await conn.fetchval(
+                "SELECT COALESCE(SUM(actions),0) FROM activity WHERE user_id=$1 AND day >= (now() AT TIME ZONE 'UTC')::date - 6", uid)
+            total = await conn.fetchval(
+                "SELECT COALESCE(SUM(actions),0) FROM activity WHERE user_id=$1", uid)
+            ach = await conn.fetchval("SELECT COUNT(*) FROM achievements WHERE user_id=$1", uid)
+            perf = await conn.fetchval(
+                "SELECT COALESCE(perfect_rounds,0) FROM dictation_stats WHERE user_id=$1", uid)
+        out.append({
+            "user_id": uid,
+            "name": name or f"Игрок {uid % 1000}",
+            "words": vr["w"], "learned": vr["l"],
+            "week": week or 0, "total": total or 0,
+            "ach": ach or 0, "perfect": perf or 0,
+            "xp": compute_xp(vr["l"], total or 0, ach or 0, perf or 0),
+        })
+    out.sort(key=lambda e: e["week"] if period == "week" else e["xp"], reverse=True)
+    for i, e in enumerate(out, 1):
+        e["rank"] = i
+    return out
 
 @api.get("/api/achievements")
 async def get_achievements(user_id: int = Depends(require_user)):
@@ -1169,7 +1304,7 @@ MENU_LABELS = {
     "📖 Перевод слова", "🗣 Объясни грамматику", "💬 Диалоги",
     "🎲 Случайное слово", "📚 Мои слова", "🔄 Повторить слова",
     "🔔 Напоминания", "📱 Приложение", "🗂 Темы", "🎧 Аудио-повторы",
-    "👂 Аудирование", "📕 Ошибки", "🌅 Слово дня",
+    "👂 Аудирование", "📕 Ошибки", "🌅 Слово дня", "🏅 Рейтинг",
 }
 DICTATION_ROUNDS: dict = {}
 
@@ -2403,6 +2538,7 @@ class BotStates(StatesGroup):
     waiting_for_listening = State()
     waiting_for_sense = State()
     waiting_for_mistakes_review = State()
+    waiting_for_circle_code = State()
 
 
 # ============================================
@@ -2417,6 +2553,7 @@ def get_main_keyboard():
         [KeyboardButton(text="🗂 Темы"), KeyboardButton(text="🎧 Аудио-повторы")],
         [KeyboardButton(text="📝 Частицы"), KeyboardButton(text="👂 Аудирование")],
         [KeyboardButton(text="📕 Ошибки"), KeyboardButton(text="🌅 Слово дня")],
+        [KeyboardButton(text="🏅 Рейтинг")],
     ]
     if MINI_APP_URL:
         rows.append([KeyboardButton(text="📱 Приложение", web_app=WebAppInfo(url=MINI_APP_URL))])
@@ -3095,6 +3232,103 @@ async def wordday_callback(cb: types.CallbackQuery, state: FSMContext):
         await cb.message.edit_text(wordday_text(s), parse_mode="HTML", reply_markup=wordday_keyboard(s))
     except TelegramBadRequest:
         pass
+
+async def build_leaderboard_text(circle_id: int, uid: int, period: str = "week") -> str:
+    async with db_pool.acquire() as conn:
+        row = await conn.fetchrow("SELECT title FROM friend_circles WHERE id=$1", circle_id)
+        ids = [r["user_id"] for r in await conn.fetch(
+            "SELECT user_id FROM circle_members WHERE circle_id=$1", circle_id)]
+    entries = []
+    for m in ids:
+        async with db_pool.acquire() as conn:
+            name = await conn.fetchval("SELECT display_name FROM user_settings WHERE user_id=$1", m)
+            vr = await conn.fetchrow(
+                "SELECT COUNT(*) w, COUNT(*) FILTER (WHERE interval>=4) l FROM vocabulary WHERE user_id=$1", m)
+            week = await conn.fetchval(
+                "SELECT COALESCE(SUM(actions),0) FROM activity WHERE user_id=$1 AND day >= (now() AT TIME ZONE 'UTC')::date - 6", m)
+            total = await conn.fetchval("SELECT COALESCE(SUM(actions),0) FROM activity WHERE user_id=$1", m)
+            ach = await conn.fetchval("SELECT COUNT(*) FROM achievements WHERE user_id=$1", m)
+            perf = await conn.fetchval(
+                "SELECT COALESCE(perfect_rounds,0) FROM dictation_stats WHERE user_id=$1", m)
+        entries.append({
+            "uid": m, "name": name or f"Игрок {m % 1000}", "week": week or 0,
+            "xp": compute_xp(vr["l"], total or 0, ach or 0, perf or 0),
+        })
+    entries.sort(key=lambda e: e["week"] if period == "week" else e["xp"], reverse=True)
+    lines = [f"🏅 <b>{row['title']}</b> · {'неделя' if period == 'week' else 'всё время'}:"]
+    for i, e in enumerate(entries, 1):
+        mark = " ← ты" if e["uid"] == uid else ""
+        lines.append(f"{i}. {e['name']} — {e['week'] if period == 'week' else e['xp']}{mark}")
+    return "\n".join(lines)
+
+
+@dp.message(lambda msg: msg.text == "🏅 Рейтинг")
+async def circles_menu(message: types.Message, state: FSMContext):
+    await state.clear()
+    async with db_pool.acquire() as conn:
+        rows = await conn.fetch(
+            "SELECT c.id, c.title, c.code FROM circle_members m JOIN friend_circles c ON c.id=m.circle_id WHERE m.user_id=$1",
+            message.from_user.id)
+    kb = [[InlineKeyboardButton(text=f"📊 {r['title']}", callback_data=f"circle:top:{r['id']}")] for r in rows]
+    kb.append([
+        InlineKeyboardButton(text="🆕 Создать круг", callback_data="circle:create"),
+        InlineKeyboardButton(text="✉️ Ввести код", callback_data="circle:join"),
+    ])
+    head = "🏅 <b>Рейтинг среди друзей</b>\n"
+    head += ("\n".join(f"• {r['title']} (код {r['code']})" for r in rows) + "\n") if rows else "У тебя пока нет кругов.\n"
+    await message.answer(
+        head + "Создай круг и поделись кодом или введи код друга.",
+        parse_mode="HTML", reply_markup=InlineKeyboardMarkup(inline_keyboard=kb)
+    )
+
+
+@dp.callback_query(F.data.startswith("circle:"))
+async def circle_callback(cb: types.CallbackQuery, state: FSMContext):
+    parts = cb.data.split(":")
+    action = parts[1]
+    uid = cb.from_user.id
+    if action == "create":
+        async with db_pool.acquire() as conn:
+            await conn.execute(
+                """INSERT INTO user_settings (user_id, display_name) VALUES ($1,$2)
+                   ON CONFLICT (user_id) DO UPDATE SET display_name=COALESCE(NULLIF(user_settings.display_name,''), EXCLUDED.display_name)""",
+                uid, cb.from_user.first_name or "")
+            code = make_circle_code()
+            cid = await conn.fetchval(
+                "INSERT INTO friend_circles (code, title, owner_id) VALUES ($1,$2,$3) RETURNING id",
+                code, f"Круг {cb.from_user.first_name or uid}", uid)
+            await conn.execute(
+                "INSERT INTO circle_members (circle_id, user_id) VALUES ($1,$2) ON CONFLICT DO NOTHING", cid, uid)
+        await cb.message.answer(
+            f"🆕 Круг создан! Код для друзей: <b>{code}</b>\nПоделись им — друзья введут код и попадут в рейтинг.",
+            parse_mode="HTML")
+    elif action == "join":
+        await state.set_state(BotStates.waiting_for_circle_code)
+        await cb.message.answer("✉️ Пришли код круга (6 символов):")
+    elif action == "top":
+        await cb.message.answer(await build_leaderboard_text(int(parts[2]), uid, "week"), parse_mode="HTML")
+    await cb.answer()
+
+
+@dp.message(StateFilter(BotStates.waiting_for_circle_code), F.text)
+async def circle_code_handler(message: types.Message, state: FSMContext):
+    code = (message.text or "").strip().upper()
+    await state.clear()
+    async with db_pool.acquire() as conn:
+        await conn.execute(
+            """INSERT INTO user_settings (user_id, display_name) VALUES ($1,$2)
+               ON CONFLICT (user_id) DO UPDATE SET display_name=COALESCE(NULLIF(user_settings.display_name,''), EXCLUDED.display_name)""",
+            message.from_user.id, message.from_user.first_name or "")
+        row = await conn.fetchrow("SELECT id, title FROM friend_circles WHERE code=$1", code)
+        if not row:
+            await message.answer("❌ Круг с таким кодом не найден.")
+            return
+        await conn.execute(
+            "INSERT INTO circle_members (circle_id, user_id) VALUES ($1,$2) ON CONFLICT DO NOTHING",
+            row["id"], message.from_user.id)
+    await message.answer(f"✅ Ты в круге «{row['title']}»!")
+    await message.answer(
+        await build_leaderboard_text(row["id"], message.from_user.id, "week"), parse_mode="HTML")
 
 @dp.message(F.text)
 async def chat_handler(message: types.Message, state: FSMContext) -> None:
