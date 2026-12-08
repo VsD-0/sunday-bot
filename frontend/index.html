@@ -1375,81 +1375,6 @@
             }
         };
 
-        // ===== ТЕМЫ: авто / тёмная / светлая =====
-        const THEME_PALETTES = {
-            dark: {
-                '--tg-theme-bg-color': '#17212b',
-                '--tg-theme-secondary-bg-color': '#1e2a36',
-                '--tg-theme-text-color': '#f0f4f8',
-                '--tg-theme-hint-color': '#8b98a5',
-                '--tg-theme-link-color': '#52a8f6',
-                '--tg-theme-button-color': '#52a8f6',
-                '--tg-theme-button-text-color': '#ffffff',
-                '--app-canvas-bg': 'linear-gradient(160deg,#10141f,#171c2b 60%,#1b2133)',
-                '--app-legend-bg': 'rgba(0,0,0,.25)',
-                '--app-ref': '#34aadc', '--app-ref-soft': 'rgba(52,170,220,.3)',
-                '--app-you': '#ff4d8d', '--app-diff': '#f5a623',
-                '--app-grid': 'rgba(255,255,255,.12)',
-                '--hm-0': '#232e3a', '--hm-1': '#0e4429', '--hm-2': '#006d32', '--hm-3': '#26a641', '--hm-4': '#39d353'
-            },
-            light: {
-                '--tg-theme-bg-color': '#ffffff',
-                '--tg-theme-secondary-bg-color': '#f1f4f7',
-                '--tg-theme-text-color': '#16202b',
-                '--tg-theme-hint-color': '#6b7885',
-                '--tg-theme-link-color': '#1c88d4',
-                '--tg-theme-button-color': '#1c88d4',
-                '--tg-theme-button-text-color': '#ffffff',
-                '--app-canvas-bg': 'linear-gradient(160deg,#f7fafc,#eef3f8 60%,#e8eef5)',
-                '--app-legend-bg': 'rgba(0,0,0,.06)',
-                '--app-ref': '#1c88d4', '--app-ref-soft': 'rgba(28,136,212,.25)',
-                '--app-you': '#d6336c', '--app-diff': '#e8930c',
-                '--app-grid': 'rgba(0,0,0,.12)',
-                '--hm-0': '#e3e8ee', '--hm-1': '#9be9a8', '--hm-2': '#40c463', '--hm-3': '#30a14e', '--hm-4': '#216e39'
-            }
-        };
-        function cssVar(name) { return getComputedStyle(document.documentElement).getPropertyValue(name).trim(); }
-        function resolveAutoTheme() {
-            if (window.Telegram && Telegram.WebApp && Telegram.WebApp.colorScheme) return Telegram.WebApp.colorScheme;
-            return (window.matchMedia && matchMedia('(prefers-color-scheme: light)').matches) ? 'light' : 'dark';
-        }
-        function themeMode() { return store.get('sunday_theme') || 'auto'; }
-        function currentTheme() { const m = themeMode(); return m === 'auto' ? resolveAutoTheme() : m; }
-        function applyTheme() {
-            const t = currentTheme();
-            const pal = THEME_PALETTES[t] || THEME_PALETTES.dark;
-            const root = document.documentElement;
-            Object.entries(pal).forEach(([k, v]) => root.style.setProperty(k, v));
-            root.style.colorScheme = t;
-            const meta = document.querySelector('meta[name="theme-color"]');
-            if (meta) meta.setAttribute('content', pal['--tg-theme-bg-color']);
-            if (window.Telegram && Telegram.WebApp.setHeaderColor) {
-                try { Telegram.WebApp.setHeaderColor(pal['--tg-theme-bg-color']); } catch (e) {}
-            }
-            const btn = document.getElementById('theme-btn');
-            if (btn) {
-                const m = themeMode();
-                btn.querySelector('.theme-ic').textContent = m === 'auto' ? '🌗' : (t === 'dark' ? '🌙' : '☀️');
-                btn.querySelector('.theme-lb').textContent = m === 'auto' ? 'Авто' : (t === 'dark' ? 'Тёмная' : 'Светлая');
-            }
-            if (typeof drawPron === 'function') drawPron();
-            if (typeof renderRadarLast === 'function') renderRadarLast();
-        }
-        function cycleTheme() {
-            const order = ['auto', 'dark', 'light'];
-            store.set('sunday_theme', order[(order.indexOf(themeMode()) + 1) % 3]);
-            applyTheme();
-            haptic('light');
-        }
-        if (window.matchMedia) {
-            matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => {
-                if (themeMode() === 'auto') applyTheme();
-            });
-        }
-        if (window.Telegram && Telegram.WebApp.onEvent) {
-            Telegram.WebApp.onEvent('themeChanged', () => { if (themeMode() === 'auto') applyTheme(); });
-        }
-
         function haptic(kind = 'light') {
             try {
                 if (!tg?.HapticFeedback) return;
@@ -4630,15 +4555,6 @@
 
         // ===== ТЕМА + RESET (цепляем к installBar) =====
         (function () {
-            const inTg = !!(tg && tg.initDataUnsafe && tg.initDataUnsafe.user);
-            if (!inTg) {
-                document.documentElement.setAttribute('data-theme', store.get('theme', 'dark'));
-                ['--tg-theme-bg-color','--tg-theme-text-color','--tg-theme-hint-color',
-                 '--tg-theme-link-color','--tg-theme-secondary-bg-color',
-                 '--tg-theme-button-color','--tg-theme-button-text-color']
-                    .forEach(v => document.documentElement.style.removeProperty(v));
-            }
-
             window.doReset = async function () {
                 showToast('Сбрасываю кэш и Service Worker…');
                 try {
@@ -4675,12 +4591,83 @@
             soundBtn.innerHTML = '<span class="sound-ic">🔊</span><span class="sound-label">Звук: вкл</span>';
             soundBtn.onclick = toggleSound;
             installBar.appendChild(soundBtn);
+            // ----- Движок темы: живёт рядом с кнопкой, внешних зависимостей нет -----
+            const THEME_KEY = 'sunday_theme';
+            const PALETTES = {
+                dark: {
+                    '--tg-theme-bg-color': '#17212b', '--tg-theme-secondary-bg-color': '#1e2a36',
+                    '--tg-theme-text-color': '#f0f4f8', '--tg-theme-hint-color': '#8b98a5',
+                    '--tg-theme-link-color': '#52a8f6', '--tg-theme-button-color': '#52a8f6',
+                    '--tg-theme-button-text-color': '#ffffff',
+                    '--app-canvas-bg': 'linear-gradient(160deg,#10141f,#171c2b 60%,#1b2133)',
+                    '--app-legend-bg': 'rgba(0,0,0,.25)',
+                    '--app-ref': '#34aadc', '--app-ref-soft': 'rgba(52,170,220,.3)',
+                    '--app-you': '#ff4d8d', '--app-diff': '#f5a623',
+                    '--app-grid': 'rgba(255,255,255,.12)',
+                    '--hm-0': '#232e3a', '--hm-1': '#0e4429', '--hm-2': '#006d32', '--hm-3': '#26a641', '--hm-4': '#39d353'
+                },
+                light: {
+                    '--tg-theme-bg-color': '#ffffff', '--tg-theme-secondary-bg-color': '#f1f4f7',
+                    '--tg-theme-text-color': '#16202b', '--tg-theme-hint-color': '#6b7885',
+                    '--tg-theme-link-color': '#1c88d4', '--tg-theme-button-color': '#1c88d4',
+                    '--tg-theme-button-text-color': '#ffffff',
+                    '--app-canvas-bg': 'linear-gradient(160deg,#f7fafc,#eef3f8 60%,#e8eef5)',
+                    '--app-legend-bg': 'rgba(0,0,0,.06)',
+                    '--app-ref': '#1c88d4', '--app-ref-soft': 'rgba(28,136,212,.25)',
+                    '--app-you': '#d6336c', '--app-diff': '#e8930c',
+                    '--app-grid': 'rgba(0,0,0,.12)',
+                    '--hm-0': '#e3e8ee', '--hm-1': '#9be9a8', '--hm-2': '#40c463', '--hm-3': '#30a14e', '--hm-4': '#216e39'
+                }
+            };
+            const themeMode = () => store.get(THEME_KEY) || 'auto';
+            const autoScheme = () =>
+                (window.Telegram && Telegram.WebApp && Telegram.WebApp.colorScheme) ||
+                (window.matchMedia && matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark');
+            const applyTheme = () => {
+                const m = themeMode();
+                const t = m === 'auto' ? autoScheme() : m;
+                const pal = PALETTES[t] || PALETTES.dark;
+                const root = document.documentElement;
+                Object.entries(pal).forEach(([k, v]) => root.style.setProperty(k, v));
+                root.style.colorScheme = t;
+                root.setAttribute('data-theme', t);
+                const meta = document.querySelector('meta[name="theme-color"]');
+                if (meta) meta.setAttribute('content', pal['--tg-theme-bg-color']);
+                const b = document.getElementById('theme-btn');
+                if (b) {
+                    const ic = b.querySelector('.theme-ic'), lb = b.querySelector('.theme-lb');
+                    if (ic) ic.textContent = m === 'auto' ? '🌗' : (t === 'dark' ? '🌙' : '☀️');
+                    if (lb) lb.textContent = m === 'auto' ? 'Авто' : (t === 'dark' ? 'Тёмная' : 'Светлая');
+                }
+                try { if (typeof drawPron === 'function') drawPron(); } catch (e) {}
+                try { if (typeof renderRadarLast === 'function') renderRadarLast(); } catch (e) {}
+                return t;
+            };
+            const cycleTheme = () => {
+                const order = ['auto', 'dark', 'light'];
+                const next = order[(order.indexOf(themeMode()) + 1) % 3];
+                store.set(THEME_KEY, next);
+                const t = applyTheme();
+                showToast(next === 'auto' ? 'Тема: авто' : (t === 'dark' ? 'Тема: тёмная' : 'Тема: светлая'));
+                try { haptic('light'); } catch (e) {}
+            };
+            window.applyTheme = applyTheme;
+
             const themeBtn = document.createElement('button');
             themeBtn.className = 'audio-toggle';
             themeBtn.id = 'theme-btn';
             themeBtn.innerHTML = '<span class="theme-ic">🌗</span><span class="theme-lb">Авто</span>';
-            themeBtn.onclick = cycleTheme;
+            themeBtn.addEventListener('click', cycleTheme);
             installBar.appendChild(themeBtn);
+            applyTheme();
+            if (window.matchMedia) {
+                matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => {
+                    if (themeMode() === 'auto') applyTheme();
+                });
+            }
+            if (window.Telegram && Telegram.WebApp.onEvent) {
+                Telegram.WebApp.onEvent('themeChanged', () => { if (themeMode() === 'auto') applyTheme(); });
+            }
             const diagBtn = document.createElement('button');
             diagBtn.className = 'audio-toggle';
             diagBtn.innerHTML = '<span>🩺</span><span>Диагностика сети</span>';
