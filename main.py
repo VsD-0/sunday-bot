@@ -264,6 +264,22 @@ async def init_db():
                 UNIQUE (user_id, day)
             )
         """)
+        await conn.execute("""
+            CREATE TABLE IF NOT EXISTS activity (
+                user_id BIGINT NOT NULL,
+                day DATE NOT NULL,
+                actions INTEGER NOT NULL DEFAULT 0,
+                PRIMARY KEY (user_id, day)
+            )
+        """)
+        await conn.execute("""
+            INSERT INTO activity (user_id, day, actions)
+            SELECT user_id, (created_at AT TIME ZONE 'UTC')::date, COUNT(*)
+            FROM history
+            WHERE role = 'user' AND created_at >= now() - interval '365 days'
+            GROUP BY 1, 2
+            ON CONFLICT (user_id, day) DO NOTHING
+        """)
         await conn.execute("ALTER TABLE vocabulary ADD COLUMN IF NOT EXISTS ef REAL NOT NULL DEFAULT 2.5")
         await conn.execute("ALTER TABLE vocabulary ADD COLUMN IF NOT EXISTS reps INTEGER NOT NULL DEFAULT 0")
 
@@ -536,6 +552,32 @@ async def pronunciation_compare(
         "transcript": transcript,
         "accuracy": syllable_accuracy(target, transcript),
     }
+
+# --- Тепловая карта активности ---
+async def bump_activity(user_id: int, n: int = 1):
+    try:
+        async with db_pool.acquire() as conn:
+            await conn.execute(
+                """INSERT INTO activity (user_id, day, actions)
+                   VALUES ($1, (now() AT TIME ZONE 'UTC')::date, $2)
+                   ON CONFLICT (user_id, day)
+                   DO UPDATE SET actions = activity.actions + EXCLUDED.actions""",
+                user_id, n
+            )
+    except Exception as e:
+        logging.error(f"activity bump: {e}")
+
+
+@api.get("/api/activity")
+async def get_activity(user_id: int = Depends(require_user), days: int = Query(365)):
+    days = max(7, min(366, days))
+    async with db_pool.acquire() as conn:
+        rows = await conn.fetch(
+            "SELECT day, actions FROM activity "
+            "WHERE user_id=$1 AND day >= (now() AT TIME ZONE 'UTC')::date - $2::int ORDER BY day",
+            user_id, days
+        )
+    return [{"day": r["day"].isoformat(), "actions": r["actions"]} for r in rows]
 
 @api.get("/api/wordday")
 async def api_wordday(user_id: int = Depends(require_user)):
