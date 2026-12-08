@@ -18,14 +18,18 @@
         /* 1. ПЕРЕМЕННЫЕ ТЕМ (СВЕТЛАЯ / ТЁМНАЯ) */
         /* ============================================ */
         :root {
-            /* Светлая тема (по умолчанию) */
-            --tg-theme-bg-color: #ffffff;
-            --tg-theme-text-color: #000000;
-            --tg-theme-hint-color: #888888;
-            --tg-theme-link-color: #2481cc;
-            --tg-theme-secondary-bg-color: #f0f0f0;
-            --tg-theme-button-color: #2481cc;
-            --tg-theme-button-text-color: #ffffff;
+            --app-canvas-bg: linear-gradient(160deg, #10141f, #171c2b 60%, #1b2133);
+            --app-legend-bg: rgba(0, 0, 0, .25);
+            --app-ref: #34aadc;
+            --app-ref-soft: rgba(52, 170, 220, .3);
+            --app-you: #ff4d8d;
+            --app-diff: #f5a623;
+            --app-grid: rgba(255, 255, 255, .12);
+            --hm-0: #232e3a;
+            --hm-1: #0e4429;
+            --hm-2: #006d32;
+            --hm-3: #26a641;
+            --hm-4: #39d353;
         }
 
         [data-theme="dark"] {
@@ -353,9 +357,9 @@
         .pron-btn:active { transform: scale(.96); }
         .pron-btn.rec { background: #e74c3c; }
         .pron-btn.ghost { background: var(--tg-theme-secondary-bg-color); color: var(--tg-theme-text-color); border: 1px solid var(--tg-theme-hint-color); }
-        .pron-canvas-wrap { position: relative; border-radius: 14px; overflow: hidden; border: 1px solid var(--tg-theme-hint-color); background: linear-gradient(160deg, #10141f, #171c2b 60%, #1b2133); }
+        .pron-canvas-wrap { position: relative; border-radius: 14px; overflow: hidden; border: 1px solid var(--tg-theme-hint-color); background: var(--app-canvas-bg); }
         #pron-canvas { display: block; width: 100%; height: 220px; }
-        .pron-legend { display: flex; gap: 14px; padding: 8px 12px; font-size: 12px; color: var(--tg-theme-hint-color); background: rgba(0,0,0,.25); }
+        .pron-legend { display: flex; gap: 14px; padding: 8px 12px; font-size: 12px; color: var(--tg-theme-hint-color); background: var(--app-legend-bg); }
         .pron-legend i { display: inline-block; width: 10px; height: 10px; border-radius: 3px; margin-right: 5px; }
         .pron-metrics { display: grid; grid-template-columns: repeat(auto-fit, minmax(120px, 1fr)); gap: 10px; margin-top: 12px; }
         .pron-metric { background: var(--tg-theme-secondary-bg-color); border: 1px solid var(--tg-theme-hint-color); border-radius: 12px; padding: 10px; }
@@ -370,11 +374,11 @@
         .hm-months { display: grid; gap: 3px; font-size: 10px; color: var(--tg-theme-hint-color); margin-bottom: 4px; }
         .hm-months span { white-space: nowrap; }
         .hm-grid { display: grid; grid-auto-flow: column; grid-template-rows: repeat(7, 12px); gap: 3px; width: max-content; }
-        .hm-cell { width: 12px; height: 12px; border-radius: 3px; background: var(--tg-theme-secondary-bg-color); border: 1px solid rgba(255,255,255,.06); cursor: pointer; }
-        .hm-cell.l1 { background: #0e4429; border-color: #0e4429; }
-        .hm-cell.l2 { background: #006d32; border-color: #006d32; }
-        .hm-cell.l3 { background: #26a641; border-color: #26a641; }
-        .hm-cell.l4 { background: #39d353; border-color: #39d353; }
+        .hm-cell { width: 12px; height: 12px; border-radius: 3px; background: var(--hm-0); border: 1px solid var(--app-grid); cursor: pointer; }
+        .hm-cell.l1 { background: var(--hm-1); border-color: var(--hm-1); }
+        .hm-cell.l2 { background: var(--hm-2); border-color: var(--hm-2); }
+        .hm-cell.l3 { background: var(--hm-3); border-color: var(--hm-3); }
+        .hm-cell.l4 { background: var(--hm-4); border-color: var(--hm-4); }
         .hm-legend { display: flex; align-items: center; gap: 4px; font-size: 11px; color: var(--tg-theme-hint-color); margin-top: 8px; }
         .hm-legend .hm-cell { cursor: default; }
         .ach-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 10px; }
@@ -985,9 +989,9 @@
         <div class="pron-canvas-wrap">
             <canvas id="pron-canvas"></canvas>
             <div class="pron-legend">
-                <span><i style="background:#34aadc"></i>эталон</span>
-                <span><i style="background:#ff4d8d"></i>ты</span>
-                <span><i style="background:#f5a623"></i>разница</span>
+                <span><i style="background:var(--app-ref)"></i>эталон</span>
+                <span><i style="background:var(--app-you)"></i>ты</span>
+                <span><i style="background:var(--app-diff)"></i>разница</span>
             </div>
         </div>
         <div class="pron-row">
@@ -1370,6 +1374,81 @@
                 try { localStorage.setItem(key, JSON.stringify(value)); } catch (e) {}
             }
         };
+
+        // ===== ТЕМЫ: авто / тёмная / светлая =====
+        const THEME_PALETTES = {
+            dark: {
+                '--tg-theme-bg-color': '#17212b',
+                '--tg-theme-secondary-bg-color': '#1e2a36',
+                '--tg-theme-text-color': '#f0f4f8',
+                '--tg-theme-hint-color': '#8b98a5',
+                '--tg-theme-link-color': '#52a8f6',
+                '--tg-theme-button-color': '#52a8f6',
+                '--tg-theme-button-text-color': '#ffffff',
+                '--app-canvas-bg': 'linear-gradient(160deg,#10141f,#171c2b 60%,#1b2133)',
+                '--app-legend-bg': 'rgba(0,0,0,.25)',
+                '--app-ref': '#34aadc', '--app-ref-soft': 'rgba(52,170,220,.3)',
+                '--app-you': '#ff4d8d', '--app-diff': '#f5a623',
+                '--app-grid': 'rgba(255,255,255,.12)',
+                '--hm-0': '#232e3a', '--hm-1': '#0e4429', '--hm-2': '#006d32', '--hm-3': '#26a641', '--hm-4': '#39d353'
+            },
+            light: {
+                '--tg-theme-bg-color': '#ffffff',
+                '--tg-theme-secondary-bg-color': '#f1f4f7',
+                '--tg-theme-text-color': '#16202b',
+                '--tg-theme-hint-color': '#6b7885',
+                '--tg-theme-link-color': '#1c88d4',
+                '--tg-theme-button-color': '#1c88d4',
+                '--tg-theme-button-text-color': '#ffffff',
+                '--app-canvas-bg': 'linear-gradient(160deg,#f7fafc,#eef3f8 60%,#e8eef5)',
+                '--app-legend-bg': 'rgba(0,0,0,.06)',
+                '--app-ref': '#1c88d4', '--app-ref-soft': 'rgba(28,136,212,.25)',
+                '--app-you': '#d6336c', '--app-diff': '#e8930c',
+                '--app-grid': 'rgba(0,0,0,.12)',
+                '--hm-0': '#e3e8ee', '--hm-1': '#9be9a8', '--hm-2': '#40c463', '--hm-3': '#30a14e', '--hm-4': '#216e39'
+            }
+        };
+        function cssVar(name) { return getComputedStyle(document.documentElement).getPropertyValue(name).trim(); }
+        function resolveAutoTheme() {
+            if (window.Telegram && Telegram.WebApp && Telegram.WebApp.colorScheme) return Telegram.WebApp.colorScheme;
+            return (window.matchMedia && matchMedia('(prefers-color-scheme: light)').matches) ? 'light' : 'dark';
+        }
+        function themeMode() { return store.get('sunday_theme') || 'auto'; }
+        function currentTheme() { const m = themeMode(); return m === 'auto' ? resolveAutoTheme() : m; }
+        function applyTheme() {
+            const t = currentTheme();
+            const pal = THEME_PALETTES[t] || THEME_PALETTES.dark;
+            const root = document.documentElement;
+            Object.entries(pal).forEach(([k, v]) => root.style.setProperty(k, v));
+            root.style.colorScheme = t;
+            const meta = document.querySelector('meta[name="theme-color"]');
+            if (meta) meta.setAttribute('content', pal['--tg-theme-bg-color']);
+            if (window.Telegram && Telegram.WebApp.setHeaderColor) {
+                try { Telegram.WebApp.setHeaderColor(pal['--tg-theme-bg-color']); } catch (e) {}
+            }
+            const btn = document.getElementById('theme-btn');
+            if (btn) {
+                const m = themeMode();
+                btn.querySelector('.theme-ic').textContent = m === 'auto' ? '🌗' : (t === 'dark' ? '🌙' : '☀️');
+                btn.querySelector('.theme-lb').textContent = m === 'auto' ? 'Авто' : (t === 'dark' ? 'Тёмная' : 'Светлая');
+            }
+            if (typeof drawPron === 'function') drawPron();
+            if (typeof renderRadarLast === 'function') renderRadarLast();
+        }
+        function cycleTheme() {
+            const order = ['auto', 'dark', 'light'];
+            store.set('sunday_theme', order[(order.indexOf(themeMode()) + 1) % 3]);
+            applyTheme();
+            haptic('light');
+        }
+        if (window.matchMedia) {
+            matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => {
+                if (themeMode() === 'auto') applyTheme();
+            });
+        }
+        if (window.Telegram && Telegram.WebApp.onEvent) {
+            Telegram.WebApp.onEvent('themeChanged', () => { if (themeMode() === 'auto') applyTheme(); });
+        }
 
         function haptic(kind = 'light') {
             try {
@@ -2931,7 +3010,7 @@
             g.setTransform(dpr, 0, 0, dpr, 0, 0);
             g.clearRect(0, 0, w, h);
             if (!pronRefBuf && !pronMyBuf) {
-                g.fillStyle = 'rgba(255,255,255,.35)'; g.font = '13px sans-serif'; g.textAlign = 'center';
+                g.fillStyle = cssVar('--app-hint') || '#8b98a5'; g.font = '13px sans-serif'; g.textAlign = 'center';
                 g.fillText('Загрузи эталон и запиши себя — здесь появятся волны', w / 2, h / 2);
                 return;
             }
@@ -2940,7 +3019,7 @@
             let myE = pronMyBuf ? pronEnvelope(pronMyBuf, bins) : null;
             if (pronNormalize) { if (refE) refE = pronNormArr(refE); if (myE) myE = pronNormArr(myE); }
             const mid = h / 2;
-            g.strokeStyle = 'rgba(255,255,255,.12)'; g.beginPath(); g.moveTo(0, mid); g.lineTo(w, mid); g.stroke();
+            g.strokeStyle = cssVar('--app-grid'); g.beginPath(); g.moveTo(0, mid); g.lineTo(w, mid); g.stroke();
             const bw = w / bins;
             if (pronMode === 'diff') {
                 for (let i = 0; i < bins; i++) {
@@ -2964,8 +3043,8 @@
                     }
                     g.stroke();
                 };
-                drawWave(pronRefBuf, '#34aadc');
-                drawWave(pronMyBuf, '#ff4d8d');
+                drawWave(pronRefBuf, cssVar('--app-ref'));
+                drawWave(pronMyBuf, cssVar('--app-you'));
                 return;
             }
             const area = (arr, color, dir) => {
@@ -2974,8 +3053,8 @@
                 for (let i = 0; i < bins; i++) g.lineTo(i * bw + bw / 2, mid - dir * arr[i] * (mid - 10));
                 g.lineTo(w, mid); g.closePath(); g.globalAlpha = .8; g.fill(); g.globalAlpha = 1;
             };
-            area(refE, '#34aadc', 1);
-            area(myE, '#ff4d8d', -1);
+            area(refE, cssVar('--app-ref'), 1);
+            area(myE, cssVar('--app-you'), -1);
         }
         function updatePronMetrics() {
             const box = document.getElementById('pron-metrics');
@@ -3136,10 +3215,14 @@
                 box.innerHTML = `<p class="error">Навыки недоступны: ${e.message}</p>`;
             }
         }
+
+        let lastSkillsRadar = null;
+        function renderRadarLast() { if (lastSkillsRadar) renderRadar(lastSkillsRadar); }
         function renderRadar(s) {
+          lastSkillsRadar = s;
             const axes = [
-                ['Словарь', s.vocab], ['Грамматика', s.grammar],
-                ['Аудирование', s.listening], ['Произношение', s.pronunciation]
+                  ['Словарь', s.vocab], ['Грамматика', s.grammar],
+                  ['Аудирование', s.listening], ['Произношение', s.pronunciation]
             ];
             const size = 300, cx = size / 2, cy = size / 2, R = 100;
             const pt = (i, val) => {
@@ -3149,44 +3232,44 @@
             };
             let grid = '';
             [25, 50, 75, 100].forEach(lv => {
-                grid += `<polygon points="${axes.map((_, i) => pt(i, lv).join(',')).join(' ')}" fill="none" stroke="rgba(255,255,255,.12)"/>`;
+                grid += `<polygon points="${axes.map((_, i) => pt(i, lv).join(',')).join(' ')}" fill="none" stroke="${cssVar('--app-grid')}"/>`;
             });
             let lines = '', labels = '', dots = '';
             axes.forEach((ax, i) => {
                 const [x, y] = pt(i, 100);
-                lines += `<line x1="${cx}" y1="${cy}" x2="${x}" y2="${y}" stroke="rgba(255,255,255,.15)"/>`;
+                lines += `<line x1="${cx}" y1="${cy}" x2="${x}" y2="${y}" stroke="${cssVar('--app-grid')}"/>`;
                 const [lx, ly] = pt(i, 128);
                 labels += `<text x="${lx}" y="${ly}" fill="var(--tg-theme-hint-color)" font-size="11" text-anchor="middle">${ax[0]}<tspan x="${lx}" dy="13" fill="var(--tg-theme-link-color)" font-weight="700">${ax[1].score}</tspan></text>`;
                 const [dx, dy] = pt(i, ax[1].score);
-                dots += `<circle cx="${dx}" cy="${dy}" r="3.5" fill="#34aadc"/>`;
+                dots += `<circle cx="${dx}" cy="${dy}" r="3.5" fill="${cssVar('--app-ref')}"/>`;
             });
             const poly = axes.map((ax, i) => pt(i, ax[1].score).join(',')).join(' ');
             document.getElementById('skills-card').innerHTML = `
                 <b>🕸 Навыки</b>
                 <svg viewBox="0 0 ${size} ${size}" style="width:100%;max-width:320px;display:block;margin:8px auto">
                     ${grid}${lines}
-                    <polygon points="${poly}" fill="rgba(52,170,220,.3)" stroke="#34aadc" stroke-width="2"/>
+                    <polygon points="${poly}" fill="${cssVar('--app-ref-soft')}" stroke="${cssVar('--app-ref')}" stroke-width="2"/>
                     ${dots}${labels}
                 </svg>
                 <div class="wordday-block">${axes.map(ax => `<p>${ax[0]}: <b>${ax[1].score}</b>/100 · ${ax[1].detail}</p>`).join('')}</div>`;
-        }
+          }
 
-        // ===== ТРЕКИНГ ВРЕМЕНИ СЕССИЙ =====
-        let sessionBeatTimer = null;
-        function sessionBeatSend(keepalive) {
-            if (!userId) return;
-            fetch(`${API_URL}/api/session/beat?user_id=${userId}&platform=app`, {
-                method: 'POST', headers: authHeaders(), keepalive: !!keepalive
-            }).catch(() => {});
-        }
-        function startSessionTracking() {
-            sessionBeatSend(false);
-            if (sessionBeatTimer) clearInterval(sessionBeatTimer);
-            sessionBeatTimer = setInterval(() => { if (!document.hidden) sessionBeatSend(false); }, 30000);
-            document.addEventListener('visibilitychange', () => {
-                if (document.hidden) sessionBeatSend(true); else sessionBeatSend(false);
-            });
-            window.addEventListener('pagehide', () => sessionBeatSend(true));
+          // ===== ТРЕКИНГ ВРЕМЕНИ СЕССИЙ =====
+          let sessionBeatTimer = null;
+          function sessionBeatSend(keepalive) {
+              if (!userId) return;
+              fetch(`${API_URL}/api/session/beat?user_id=${userId}&platform=app`, {
+                  method: 'POST', headers: authHeaders(), keepalive: !!keepalive
+              }).catch(() => {});
+          }
+          function startSessionTracking() {
+              sessionBeatSend(false);
+              if (sessionBeatTimer) clearInterval(sessionBeatTimer);
+              sessionBeatTimer = setInterval(() => { if (!document.hidden) sessionBeatSend(false); }, 30000);
+              document.addEventListener('visibilitychange', () => {
+                  if (document.hidden) sessionBeatSend(true); else sessionBeatSend(false);
+              });
+              window.addEventListener('pagehide', () => sessionBeatSend(true));
         }
         function fmtDur(sec) {
             sec = Math.max(0, Math.round(sec || 0));
@@ -4612,6 +4695,12 @@
             soundBtn.innerHTML = '<span class="sound-ic">🔊</span><span class="sound-label">Звук: вкл</span>';
             soundBtn.onclick = toggleSound;
             installBar.appendChild(soundBtn);
+            const themeBtn = document.createElement('button');
+            themeBtn.className = 'audio-toggle';
+            themeBtn.id = 'theme-btn';
+            themeBtn.innerHTML = '<span class="theme-ic">🌗</span><span class="theme-lb">Авто</span>';
+            themeBtn.onclick = cycleTheme;
+            installBar.appendChild(themeBtn);
             const diagBtn = document.createElement('button');
             diagBtn.className = 'audio-toggle';
             diagBtn.innerHTML = '<span>🩺</span><span>Диагностика сети</span>';
@@ -4673,6 +4762,7 @@
             updateSoundUI();
             dictRenderComposer();
             await initAuth();
+            applyTheme();
             loadVocabulary();
             loadCards();
             loadStats();
