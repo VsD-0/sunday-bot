@@ -749,11 +749,7 @@ async def mastered_pace(user_id: int) -> tuple[float, int, str]:
         added = await conn.fetchval(
             "SELECT COUNT(*) FROM vocabulary WHERE user_id=$1 AND created_at >= now() - interval '28 days'",
             user_id)
-        mastered = await conn.fetchval(
-            "SELECT COUNT(*) FROM vocabulary WHERE user_id=$1 AND interval>=4", user_id)
-        total = await conn.fetchval("SELECT COUNT(*) FROM vocabulary WHERE user_id=$1", user_id)
-    ratio = (mastered / total) if total else 0.0
-    return (added / 28.0) * ratio, 28, "estimate"
+    return added / 28.0, 28, "estimate"
 
 
 def forecast_days(mastered: int, goal: int, pace: float):
@@ -766,7 +762,7 @@ def forecast_days(mastered: int, goal: int, pace: float):
 
 async def forecast_line(user_id: int) -> str:
     mastered, _ = await snapshot_today(user_id)
-    pace, _window, _src = await mastered_pace(user_id)
+    pace, _w, _s = await mastered_pace(user_id)
     async with db_pool.acquire() as conn:
         goal = await conn.fetchval("SELECT goal_words FROM user_settings WHERE user_id=$1", user_id) or 500
     if mastered >= goal:
@@ -774,9 +770,15 @@ async def forecast_line(user_id: int) -> str:
     days = forecast_days(mastered, goal, pace)
     if days is None:
         return f"🎯 Цель: {goal} слов, сейчас {mastered}. Темп пока нулевой — прогноз появится после занятий."
+    if days > 1825:
+        return (
+            f"🎯 Цель {goal} слов (сейчас {mastered}). При темпе {pace:.2f}/день это десятилетия. "
+            f"Чтобы уложиться за год, нужно ~{(goal - mastered) / 365:.1f} слов/день; "
+            f"за полгода ~{(goal - mastered) / 180:.1f} слов/день."
+        )
     eta = datetime.now(UTC).date() + timedelta(days=days)
     return (
-        f"🎯 При текущем темпе ({pace:.1f} слов/день) вы освоите {goal} слов "
+        f"🎯 При текущем темпе ({pace:.2f} слов/день) вы освоите {goal} слов "
         f"через {days} дн. (~{eta:%d.%m.%Y})."
     )
 
@@ -1012,11 +1014,15 @@ async def api_forecast(user_id: int = Depends(require_user)):
         goal = await conn.fetchval("SELECT goal_words FROM user_settings WHERE user_id=$1", user_id) or 500
     days = forecast_days(mastered, goal, pace)
     eta = (datetime.now(UTC).date() + timedelta(days=days)) if days else None
+    too_far = days is not None and days > 1825
     return {
         "goal": goal, "mastered": mastered, "total": total,
         "pace": round(pace, 2), "window_days": window, "pace_source": source,
         "days_left": days, "eta_date": eta.isoformat() if eta else None,
         "achieved": mastered >= goal,
+        "too_far": too_far,
+        "required_365": round((goal - mastered) / 365, 2),
+        "required_180": round((goal - mastered) / 180, 2),
     }
 
 

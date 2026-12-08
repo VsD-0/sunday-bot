@@ -3132,10 +3132,12 @@
         }
         function renderForecast(f) {
             const pct = Math.min(100, Math.round((f.mastered / f.goal) * 100));
+            const eta = f.eta_date ? f.eta_date.split('-').reverse().join('.') : '';
             let line;
             if (f.achieved) line = `🎉 Цель достигнута: ${f.mastered} из ${f.goal} слов!`;
             else if (f.days_left == null) line = `🎯 Цель: ${f.goal} слов · сейчас ${f.mastered}. Темп пока нулевой — прогноз появится после занятий.`;
-            else line = `🎯 При текущем темпе (<b>${f.pace}</b> слов/день за ${f.window_days} дн.) вы освоите <b>${f.goal}</b> слов через <b>${f.days_left}</b> дн. (~${f.eta_date}).`;
+            else if (f.too_far) line = `🎯 Цель ${f.goal} слов (сейчас ${f.mastered}). При темпе <b>${f.pace}</b>/день это десятилетия. Чтобы уложиться за год, нужно ~<b>${f.required_365}</b> слов/день; за полгода ~<b>${f.required_180}</b> слов/день.`;
+            else line = `🎯 При текущем темпе (<b>${f.pace}</b> слов/день за ${f.window_days} дн.) вы освоите <b>${f.goal}</b> слов через <b>${f.days_left}</b> дн. (~${eta}).`;
             document.getElementById('forecast-card').innerHTML = `
                 <b>Прогноз цели</b>
                 <div class="wordday-block">
