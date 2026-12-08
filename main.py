@@ -17,6 +17,7 @@ import hmac
 import io
 import json
 import logging
+import math
 import os
 import random
 import re
@@ -309,6 +310,16 @@ async def init_db():
         await conn.execute("ALTER TABLE user_settings ADD COLUMN IF NOT EXISTS report_hour INTEGER NOT NULL DEFAULT 18")
         await conn.execute("ALTER TABLE user_settings ADD COLUMN IF NOT EXISTS last_report_week TEXT")
         await conn.execute("ALTER TABLE user_settings ADD COLUMN IF NOT EXISTS last_report_month TEXT")
+        await conn.execute("ALTER TABLE user_settings ADD COLUMN IF NOT EXISTS goal_words INTEGER NOT NULL DEFAULT 500")
+        await conn.execute("""
+            CREATE TABLE IF NOT EXISTS goal_snapshot (
+                user_id BIGINT NOT NULL,
+                day DATE NOT NULL,
+                mastered INTEGER NOT NULL DEFAULT 0,
+                total INTEGER NOT NULL DEFAULT 0,
+                PRIMARY KEY (user_id, day)
+            )
+        """)
         # Чистим возможный артефакт прошлых попыток миграции
         await conn.execute("ALTER TABLE history DROP COLUMN IF EXISTS created_at")
         # Индекс для быстрого поиска по дате активности
@@ -693,19 +704,81 @@ async def send_weekly_reports():
             first_sunday = local.day <= 7
             if first_sunday and s["last_report_month"] != prev_month:
                 rep = await compute_report(uid, 30)
-                await bot.send_message(uid, build_report_text(rep, "Месячный отчёт"), parse_mode="HTML")
+                await bot.send_message(uid, build_report_text(rep, "Месячный отчёт") + "\n\n" + await forecast_line(uid), parse_mode="HTML")
                 async with db_pool.acquire() as conn:
                     await conn.execute(
                         "UPDATE user_settings SET last_report_month=$1 WHERE user_id=$2", prev_month, uid)
             if s["last_report_week"] != week_key:
                 rep = await compute_report(uid, 7)
-                await bot.send_message(uid, build_report_text(rep, "Недельный отчёт"), parse_mode="HTML")
+                await bot.send_message(uid, build_report_text(rep, "Недельный отчёт") + "\n\n" + await forecast_line(uid), parse_mode="HTML")
                 async with db_pool.acquire() as conn:
                     await conn.execute(
                         "UPDATE user_settings SET last_report_week=$1 WHERE user_id=$2", week_key, uid)
                 logging.info(f"weekly report sent to {uid}")
         except Exception as e:
             logging.error(f"report for {uid}: {e}")
+
+# --- Прогноз достижения цели ---
+async def snapshot_today(user_id: int) -> tuple[int, int]:
+    async with db_pool.acquire() as conn:
+        mastered = await conn.fetchval(
+            "SELECT COUNT(*) FROM vocabulary WHERE user_id=$1 AND interval>=4", user_id)
+        total = await conn.fetchval("SELECT COUNT(*) FROM vocabulary WHERE user_id=$1", user_id)
+        await conn.execute(
+            """INSERT INTO goal_snapshot (user_id, day, mastered, total)
+               VALUES ($1, (now() AT TIME ZONE 'UTC')::date, $2, $3)
+               ON CONFLICT (user_id, day) DO UPDATE SET mastered=EXCLUDED.mastered, total=EXCLUDED.total""",
+            user_id, mastered, total
+        )
+    return mastered, total
+
+
+async def mastered_pace(user_id: int) -> tuple[float, int, str]:
+    async with db_pool.acquire() as conn:
+        rows = await conn.fetch(
+            "SELECT day, mastered FROM goal_snapshot WHERE user_id=$1 "
+            "AND day >= (now() AT TIME ZONE 'UTC')::date - 28 ORDER BY day",
+            user_id)
+    if len(rows) >= 2:
+        first, last = rows[0], rows[-1]
+        span = (last["day"] - first["day"]).days
+        if span >= 3:
+            delta = last["mastered"] - first["mastered"]
+            return max(0.0, delta / span), span, "snapshot"
+    async with db_pool.acquire() as conn:
+        added = await conn.fetchval(
+            "SELECT COUNT(*) FROM vocabulary WHERE user_id=$1 AND created_at >= now() - interval '28 days'",
+            user_id)
+        mastered = await conn.fetchval(
+            "SELECT COUNT(*) FROM vocabulary WHERE user_id=$1 AND interval>=4", user_id)
+        total = await conn.fetchval("SELECT COUNT(*) FROM vocabulary WHERE user_id=$1", user_id)
+    ratio = (mastered / total) if total else 0.0
+    return (added / 28.0) * ratio, 28, "estimate"
+
+
+def forecast_days(mastered: int, goal: int, pace: float):
+    if mastered >= goal:
+        return 0
+    if pace <= 0:
+        return None
+    return math.ceil((goal - mastered) / pace)
+
+
+async def forecast_line(user_id: int) -> str:
+    mastered, _ = await snapshot_today(user_id)
+    pace, _window, _src = await mastered_pace(user_id)
+    async with db_pool.acquire() as conn:
+        goal = await conn.fetchval("SELECT goal_words FROM user_settings WHERE user_id=$1", user_id) or 500
+    if mastered >= goal:
+        return f"🎯 Цель {goal} слов уже достигнута ({mastered})! 🎉"
+    days = forecast_days(mastered, goal, pace)
+    if days is None:
+        return f"🎯 Цель: {goal} слов, сейчас {mastered}. Темп пока нулевой — прогноз появится после занятий."
+    eta = datetime.now(UTC).date() + timedelta(days=days)
+    return (
+        f"🎯 При текущем темпе ({pace:.1f} слов/день) вы освоите {goal} слов "
+        f"через {days} дн. (~{eta:%d.%m.%Y})."
+    )
 
 # --- Достижения ---
 async def _active_streak(conn, uid: int) -> int:
@@ -930,6 +1003,35 @@ async def api_report(user_id: int = Depends(require_user), period: str = Query("
     rep = await compute_report(user_id, days)
     rep["label"] = "Месячный отчёт" if days == 30 else "Недельный отчёт"
     return rep
+
+@api.get("/api/forecast")
+async def api_forecast(user_id: int = Depends(require_user)):
+    mastered, total = await snapshot_today(user_id)
+    pace, window, source = await mastered_pace(user_id)
+    async with db_pool.acquire() as conn:
+        goal = await conn.fetchval("SELECT goal_words FROM user_settings WHERE user_id=$1", user_id) or 500
+    days = forecast_days(mastered, goal, pace)
+    eta = (datetime.now(UTC).date() + timedelta(days=days)) if days else None
+    return {
+        "goal": goal, "mastered": mastered, "total": total,
+        "pace": round(pace, 2), "window_days": window, "pace_source": source,
+        "days_left": days, "eta_date": eta.isoformat() if eta else None,
+        "achieved": mastered >= goal,
+    }
+
+
+@api.post("/api/forecast/goal")
+async def api_forecast_goal(data: dict, user_id: int = Depends(require_user)):
+    goal = int(data.get("goal") or 0)
+    if goal < 1 or goal > 100000:
+        raise HTTPException(status_code=400, detail="bad goal")
+    async with db_pool.acquire() as conn:
+        await conn.execute(
+            """INSERT INTO user_settings (user_id, goal_words) VALUES ($1,$2)
+               ON CONFLICT (user_id) DO UPDATE SET goal_words=EXCLUDED.goal_words""",
+            user_id, goal
+        )
+    return {"goal": goal}
 
 @api.get("/api/achievements")
 async def get_achievements(user_id: int = Depends(require_user)):
@@ -3436,13 +3538,17 @@ async def circle_code_handler(message: types.Message, state: FSMContext):
     await message.answer(
         await build_leaderboard_text(row["id"], message.from_user.id, "week"), parse_mode="HTML")
 
+@dp.message(Command("forecast"))
+async def forecast_command(message: types.Message):
+    await message.answer(await forecast_line(message.from_user.id), parse_mode="HTML")
+
 @dp.message(Command("report"))
 async def report_command(message: types.Message):
     parts = (message.text or "").split()
     days = 30 if (len(parts) > 1 and parts[1].lower().startswith("month")) else 7
     rep = await compute_report(message.from_user.id, days)
     await message.answer(
-        build_report_text(rep, "Месячный отчёт" if days == 30 else "Недельный отчёт"),
+        build_report_text(rep, "Месячный отчёт" if days == 30 else "Недельный отчёт") + "\n\n" + await forecast_line(message.from_user.id),
         parse_mode="HTML"
     )
 
@@ -3488,7 +3594,7 @@ async def report_callback(cb: types.CallbackQuery, state: FSMContext):
         days = 30 if action == "month" else 7
         rep = await compute_report(uid, days)
         await cb.message.answer(
-            build_report_text(rep, "Месячный отчёт" if days == 30 else "Недельный отчёт"),
+            build_report_text(rep, "Месячный отчёт" if days == 30 else "Недельный отчёт") + "\n\n" + await forecast_line(uid),
             parse_mode="HTML"
         )
         await cb.answer()

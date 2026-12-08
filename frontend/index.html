@@ -1234,6 +1234,7 @@
     <div id="stats" class="section">
         <h2>Статистика обучения</h2>
         <div id="report-card" class="wordday-card" style="margin-bottom:12px"></div>
+        <div id="forecast-card" class="wordday-card" style="margin-bottom:12px"></div>
         <div id="stats-content" class="loading">Загрузка...</div>
     </div>
     <!-- /stats -->
@@ -3115,6 +3116,57 @@
                     </div>`;
                 }).join('') + `</div>`;
         }
+
+        // ===== ПРОГНОЗ ДОСТИЖЕНИЯ ЦЕЛИ =====
+        async function loadForecast() {
+            if (!userId) return;
+            const box = document.getElementById('forecast-card');
+            if (!box) return;
+            box.innerHTML = '<p class="loading">Считаю прогноз…</p>';
+            try {
+                const f = await fetchJSON(`${API_URL}/api/forecast?user_id=${userId}`);
+                renderForecast(f);
+            } catch (e) {
+                box.innerHTML = `<p class="error">Прогноз недоступен: ${e.message}</p>`;
+            }
+        }
+        function renderForecast(f) {
+            const pct = Math.min(100, Math.round((f.mastered / f.goal) * 100));
+            let line;
+            if (f.achieved) line = `🎉 Цель достигнута: ${f.mastered} из ${f.goal} слов!`;
+            else if (f.days_left == null) line = `🎯 Цель: ${f.goal} слов · сейчас ${f.mastered}. Темп пока нулевой — прогноз появится после занятий.`;
+            else line = `🎯 При текущем темпе (<b>${f.pace}</b> слов/день за ${f.window_days} дн.) вы освоите <b>${f.goal}</b> слов через <b>${f.days_left}</b> дн. (~${f.eta_date}).`;
+            document.getElementById('forecast-card').innerHTML = `
+                <b>Прогноз цели</b>
+                <div class="wordday-block">
+                    <p>${line}</p>
+                    <div class="ach-bar" style="margin-top:8px"><i style="width:${pct}%"></i></div>
+                    <p style="margin-top:6px">${f.mastered} / ${f.goal} выучено · всего в словаре ${f.total}</p>
+                </div>
+                <div class="spell-actions" style="margin-top:10px">
+                    <input type="number" id="goal-input" class="dict-input" style="flex:1;margin-bottom:0" placeholder="Цель (слов)" value="${f.goal}">
+                    <button class="pron-btn ghost" onclick="saveGoal()">Сохранить</button>
+                </div>
+                <div class="spell-actions" style="margin-top:8px">
+                    ${[100, 250, 500, 1000].map(g => `<button class="pron-btn ghost ${g === f.goal ? 'sel' : ''}" onclick="quickGoal(${g})">${g}</button>`).join('')}
+                </div>`;
+        }
+        async function saveGoal() {
+            const g = parseInt(document.getElementById('goal-input').value, 10);
+            if (!g || g < 1) { showToast('Введи цель'); return; }
+            try {
+                const r = await fetch(`${API_URL}/api/forecast/goal?user_id=${userId}`, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json', ...authHeaders() },
+                    body: JSON.stringify({ goal: g })
+                });
+                if (!r.ok) throw new Error('HTTP ' + r.status);
+                showToast('Цель сохранена');
+                loadForecast();
+            } catch (e) { showToast(e.message); }
+        }
+        function quickGoal(g) { document.getElementById('goal-input').value = g; saveGoal(); }
+
         // ===== НЕДЕЛЬНЫЙ / МЕСЯЧНЫЙ ОТЧЁТ =====
         let reportPeriod = 'week';
         async function loadReport() {
@@ -4053,6 +4105,7 @@
                 if (tab.dataset.section === 'achieve') loadAchievements();
                 if (tab.dataset.section === 'rank') loadCircles();
                 if (tab.dataset.section === 'stats') loadReport();
+                if (tab.dataset.section === 'stats') loadForecast();
             });
         });
 
