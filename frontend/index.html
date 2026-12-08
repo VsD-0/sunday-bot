@@ -1233,6 +1233,7 @@
     <!-- ============================================ -->
     <div id="stats" class="section">
         <h2>Статистика обучения</h2>
+        <div id="report-card" class="wordday-card" style="margin-bottom:12px"></div>
         <div id="stats-content" class="loading">Загрузка...</div>
     </div>
     <!-- /stats -->
@@ -3114,7 +3115,38 @@
                     </div>`;
                 }).join('') + `</div>`;
         }
-
+        // ===== НЕДЕЛЬНЫЙ / МЕСЯЧНЫЙ ОТЧЁТ =====
+        let reportPeriod = 'week';
+        async function loadReport() {
+            if (!userId) return;
+            const box = document.getElementById('report-card');
+            if (!box) return;
+            box.innerHTML = '<p class="loading">Загрузка отчёта…</p>';
+            try {
+                const r = await fetchJSON(`${API_URL}/api/report?user_id=${userId}&period=${reportPeriod}`);
+                renderReport(r);
+            } catch (e) {
+                box.innerHTML = `<p class="error">Отчёт недоступен: ${e.message}</p>`;
+            }
+        }
+        function renderReport(r) {
+            const weak = (r.weak || []).length
+                ? r.weak.map(w => `<div>• ${w.topic}: ошибок ${w.mistakes}, выучено ${w.learned}/${w.words}</div>`).join('')
+                : '<div>Слабых тем нет 🎉</div>';
+            document.getElementById('report-card').innerHTML = `
+                <div class="spell-actions" style="margin-bottom:8px">
+                    <button class="pron-btn ghost ${reportPeriod === 'week' ? 'sel' : ''}" onclick="setReportPeriod('week')">Неделя</button>
+                    <button class="pron-btn ghost ${reportPeriod === 'month' ? 'sel' : ''}" onclick="setReportPeriod('month')">Месяц</button>
+                </div>
+                <b>${r.label}</b>
+                <div class="wordday-block">
+                    <p>📚 Новых слов: <b>${r.new_words}</b> · ✅ выучено: <b>${r.mastered}</b></p>
+                    <p>🔁 Действий: <b>${r.actions}</b> · 🔥 стрик: <b>${r.streak}</b> дн.</p>
+                    <p>📅 Дней активности: ${r.active_days} · в среднем ${r.avg_per_day}/день</p>
+                    <p>🧱 Слабые темы:</p>${weak}
+                </div>`;
+        }
+        function setReportPeriod(p) { reportPeriod = p; loadReport(); }
         // ===== ТЕПЛОВАЯ КАРТА АКТИВНОСТИ =====
         const MONTHS_RU = ['янв', 'фев', 'мар', 'апр', 'май', 'июн', 'июл', 'авг', 'сен', 'окт', 'ноя', 'дек'];
         async function loadActivity() {
@@ -4013,12 +4045,14 @@
                     userInteracted = true;
                     if (!dictRound) nextDictation();
                 }
+                if (tab.dataset.section === 'stats') loadStats();
                 if (tab.dataset.section === 'fav') renderFav();
                 if (tab.dataset.section === 'mistakes') renderMistakes();
                 if (tab.dataset.section === 'wordday') loadWordday();
                 if (tab.dataset.section === 'pronounce') { populatePronPick(); drawPron(); updatePronMetrics(); }
                 if (tab.dataset.section === 'achieve') loadAchievements();
                 if (tab.dataset.section === 'rank') loadCircles();
+                if (tab.dataset.section === 'stats') loadReport();
             });
         });
 

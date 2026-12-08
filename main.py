@@ -305,6 +305,10 @@ async def init_db():
             )
         """)
         await conn.execute("ALTER TABLE user_settings ADD COLUMN IF NOT EXISTS display_name TEXT")
+        await conn.execute("ALTER TABLE user_settings ADD COLUMN IF NOT EXISTS report_enabled BOOLEAN NOT NULL DEFAULT TRUE")
+        await conn.execute("ALTER TABLE user_settings ADD COLUMN IF NOT EXISTS report_hour INTEGER NOT NULL DEFAULT 18")
+        await conn.execute("ALTER TABLE user_settings ADD COLUMN IF NOT EXISTS last_report_week TEXT")
+        await conn.execute("ALTER TABLE user_settings ADD COLUMN IF NOT EXISTS last_report_month TEXT")
         # Чистим возможный артефакт прошлых попыток миграции
         await conn.execute("ALTER TABLE history DROP COLUMN IF EXISTS created_at")
         # Индекс для быстрого поиска по дате активности
@@ -608,6 +612,101 @@ async def bump_activity(user_id: int, n: int = 1):
         logging.error(f"activity bump: {e}")
 
 
+# --- Недельный / месячный отчёт ---
+async def compute_report(user_id: int, days: int) -> dict:
+    async with db_pool.acquire() as conn:
+        new_words = await conn.fetchval(
+            "SELECT COUNT(*) FROM vocabulary WHERE user_id=$1 AND created_at >= now() - make_interval(days => $2)",
+            user_id, days)
+        mastered = await conn.fetchval(
+            "SELECT COUNT(*) FROM vocabulary WHERE user_id=$1 AND interval >= 4", user_id)
+        actions = await conn.fetchval(
+            "SELECT COALESCE(SUM(actions),0) FROM activity WHERE user_id=$1 AND day >= (now() - make_interval(days => $2))::date",
+            user_id, days)
+        active_days = await conn.fetchval(
+            "SELECT COUNT(*) FROM activity WHERE user_id=$1 AND day >= (now() - make_interval(days => $2))::date AND actions>0",
+            user_id, days)
+        streak = await _active_streak(conn, user_id)
+        topics = await conn.fetch(
+            "SELECT topic, COUNT(*) AS words, COALESCE(SUM(mistakes),0) AS mistakes, "
+            "COUNT(*) FILTER (WHERE interval>=4) AS learned "
+            "FROM vocabulary WHERE user_id=$1 AND topic IS NOT NULL GROUP BY topic",
+            user_id)
+    weak = sorted(
+        topics,
+        key=lambda t: (t["mistakes"], t["words"] - t["learned"]),
+        reverse=True
+    )[:2]
+    weak = [w for w in weak if w["mistakes"] > 0 or w["learned"] < w["words"]]
+    return {
+        "days": days,
+        "new_words": new_words or 0,
+        "mastered": mastered or 0,
+        "actions": actions or 0,
+        "active_days": active_days or 0,
+        "avg_per_day": round((actions or 0) / active_days, 1) if active_days else 0,
+        "streak": streak,
+        "weak": [
+            {"topic": w["topic"], "words": w["words"], "learned": w["learned"], "mistakes": w["mistakes"]}
+            for w in weak
+        ],
+    }
+
+
+def build_report_text(rep: dict, label: str) -> str:
+    end = datetime.now(UTC).replace(tzinfo=None)
+    start = end - timedelta(days=rep["days"])
+    lines = [
+        f"📊 <b>{label}</b> ({start:%d.%m} – {end:%d.%m})",
+        f"📚 Новых слов: <b>{rep['new_words']}</b>",
+        f"✅ Выучено всего (interval≥4): <b>{rep['mastered']}</b>",
+        f"🔁 Действий и повторений: <b>{rep['actions']}</b>",
+        f"🔥 Стрик: <b>{rep['streak']}</b> дн. · дней активности: {rep['active_days']} · "
+        f"в среднем {rep['avg_per_day']} действий/день",
+    ]
+    if rep["weak"]:
+        lines.append("🧱 <b>Слабые темы:</b>")
+        for w in rep["weak"]:
+            t = TOPICS.get(w["topic"])
+            name = f"{t['emoji']} {t['label']}" if t else w["topic"]
+            lines.append(f"   • {name} — ошибок: {w['mistakes']}, выучено {w['learned']}/{w['words']}")
+    else:
+        lines.append("🧱 Слабых тем нет — ровный прогресс!")
+    lines.append("💡 Короткие ежедневные сессии дают лучший результат — продолжай!")
+    return "\n".join(lines)
+
+
+async def send_weekly_reports():
+    """Проверяется каждый час; шлёт в воскресенье в личный час пользователя."""
+    now_utc = datetime.now(UTC).replace(tzinfo=None)
+    async with db_pool.acquire() as conn:
+        rows = await conn.fetch("SELECT * FROM user_settings WHERE report_enabled = TRUE")
+    for s in rows:
+        uid = s["user_id"]
+        try:
+            local = now_utc + timedelta(hours=s["tz_offset"])
+            if local.weekday() != 6 or local.hour != s["report_hour"]:
+                continue
+            iso = local.isocalendar()
+            week_key = f"{iso[0]}-W{iso[1]:02d}"
+            prev_month = (local.replace(day=1) - timedelta(days=1)).strftime("%Y-%m")
+            first_sunday = local.day <= 7
+            if first_sunday and s["last_report_month"] != prev_month:
+                rep = await compute_report(uid, 30)
+                await bot.send_message(uid, build_report_text(rep, "Месячный отчёт"), parse_mode="HTML")
+                async with db_pool.acquire() as conn:
+                    await conn.execute(
+                        "UPDATE user_settings SET last_report_month=$1 WHERE user_id=$2", prev_month, uid)
+            if s["last_report_week"] != week_key:
+                rep = await compute_report(uid, 7)
+                await bot.send_message(uid, build_report_text(rep, "Недельный отчёт"), parse_mode="HTML")
+                async with db_pool.acquire() as conn:
+                    await conn.execute(
+                        "UPDATE user_settings SET last_report_week=$1 WHERE user_id=$2", week_key, uid)
+                logging.info(f"weekly report sent to {uid}")
+        except Exception as e:
+            logging.error(f"report for {uid}: {e}")
+
 # --- Достижения ---
 async def _active_streak(conn, uid: int) -> int:
     rows = await conn.fetch(
@@ -824,6 +923,13 @@ async def circles_leaderboard(
     for i, e in enumerate(out, 1):
         e["rank"] = i
     return out
+
+@api.get("/api/report")
+async def api_report(user_id: int = Depends(require_user), period: str = Query("week")):
+    days = 30 if period == "month" else 7
+    rep = await compute_report(user_id, days)
+    rep["label"] = "Месячный отчёт" if days == 30 else "Недельный отчёт"
+    return rep
 
 @api.get("/api/achievements")
 async def get_achievements(user_id: int = Depends(require_user)):
@@ -1304,7 +1410,7 @@ MENU_LABELS = {
     "📖 Перевод слова", "🗣 Объясни грамматику", "💬 Диалоги",
     "🎲 Случайное слово", "📚 Мои слова", "🔄 Повторить слова",
     "🔔 Напоминания", "📱 Приложение", "🗂 Темы", "🎧 Аудио-повторы",
-    "👂 Аудирование", "📕 Ошибки", "🌅 Слово дня", "🏅 Рейтинг",
+    "👂 Аудирование", "📕 Ошибки", "🌅 Слово дня", "🏅 Рейтинг", "📊 Отчёт",
 }
 DICTATION_ROUNDS: dict = {}
 
@@ -2553,7 +2659,7 @@ def get_main_keyboard():
         [KeyboardButton(text="🗂 Темы"), KeyboardButton(text="🎧 Аудио-повторы")],
         [KeyboardButton(text="📝 Частицы"), KeyboardButton(text="👂 Аудирование")],
         [KeyboardButton(text="📕 Ошибки"), KeyboardButton(text="🌅 Слово дня")],
-        [KeyboardButton(text="🏅 Рейтинг")],
+        [KeyboardButton(text="🏅 Рейтинг")], [KeyboardButton(text="📊 Отчёт")],
     ]
     if MINI_APP_URL:
         rows.append([KeyboardButton(text="📱 Приложение", web_app=WebAppInfo(url=MINI_APP_URL))])
@@ -3330,6 +3436,80 @@ async def circle_code_handler(message: types.Message, state: FSMContext):
     await message.answer(
         await build_leaderboard_text(row["id"], message.from_user.id, "week"), parse_mode="HTML")
 
+@dp.message(Command("report"))
+async def report_command(message: types.Message):
+    parts = (message.text or "").split()
+    days = 30 if (len(parts) > 1 and parts[1].lower().startswith("month")) else 7
+    rep = await compute_report(message.from_user.id, days)
+    await message.answer(
+        build_report_text(rep, "Месячный отчёт" if days == 30 else "Недельный отчёт"),
+        parse_mode="HTML"
+    )
+
+
+def report_settings_text(s: dict) -> str:
+    sign = '+' if s['tz_offset'] >= 0 else ''
+    return (
+        "📊 <b>Недельный/месячный отчёт</b>\n\n"
+        f"Статус: {'включён ✅' if s['report_enabled'] else 'выключен 🔕'}\n"
+        f"Приходит по воскресеньям в {s['report_hour']}:00 (UTC{sign}{s['tz_offset']}).\n"
+        "Месячный — в первое воскресенье месяца за прошлый месяц.\n\n"
+        "Кнопки ниже покажут отчёт сразу."
+    )
+
+
+def report_settings_keyboard(s: dict) -> InlineKeyboardMarkup:
+    hours = [9, 12, 18, 20]
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(
+            text="📊 Включён" if s['report_enabled'] else "🔕 Выключен", callback_data="report:toggle")],
+        [InlineKeyboardButton(
+            text=(f"•{h}•" if h == s['report_hour'] else str(h)), callback_data=f"report:hour:{h}"
+        ) for h in hours],
+        [InlineKeyboardButton(text="📨 Недельный сейчас", callback_data="report:week"),
+         InlineKeyboardButton(text="📨 Месячный сейчас", callback_data="report:month")],
+    ])
+
+
+@dp.message(lambda msg: msg.text == "📊 Отчёт")
+async def report_menu(message: types.Message, state: FSMContext):
+    await state.clear()
+    s = await get_settings(message.from_user.id)
+    await message.answer(
+        report_settings_text(s), parse_mode="HTML", reply_markup=report_settings_keyboard(s))
+
+
+@dp.callback_query(F.data.startswith("report:"))
+async def report_callback(cb: types.CallbackQuery, state: FSMContext):
+    uid = cb.from_user.id
+    parts = cb.data.split(":")
+    action = parts[1]
+    if action in ("week", "month"):
+        days = 30 if action == "month" else 7
+        rep = await compute_report(uid, days)
+        await cb.message.answer(
+            build_report_text(rep, "Месячный отчёт" if days == 30 else "Недельный отчёт"),
+            parse_mode="HTML"
+        )
+        await cb.answer()
+        return
+    async with db_pool.acquire() as conn:
+        await conn.execute(
+            "INSERT INTO user_settings (user_id) VALUES ($1) ON CONFLICT (user_id) DO NOTHING", uid)
+        if action == "toggle":
+            await conn.execute(
+                "UPDATE user_settings SET report_enabled = NOT report_enabled WHERE user_id=$1", uid)
+        elif action == "hour":
+            await conn.execute(
+                "UPDATE user_settings SET report_hour=$1 WHERE user_id=$2", int(parts[2]), uid)
+    s = await get_settings(uid)
+    await cb.answer("Сохранено")
+    try:
+        await cb.message.edit_text(
+            report_settings_text(s), parse_mode="HTML", reply_markup=report_settings_keyboard(s))
+    except TelegramBadRequest:
+        pass
+
 @dp.message(F.text)
 async def chat_handler(message: types.Message, state: FSMContext) -> None:
     """Обработчик обычных сообщений."""
@@ -3774,6 +3954,7 @@ async def main() -> None:
     scheduler.add_job(send_daily_reminders, trigger='cron', minute=0)
     scheduler.add_job(send_audio_repeats, trigger='cron', minute=0)
     scheduler.add_job(send_word_of_day, trigger='cron', minute=0)
+    scheduler.add_job(send_weekly_reports, trigger='cron', minute=0)
     scheduler.start()
     logging.info("Бот и API запущены.")
 
