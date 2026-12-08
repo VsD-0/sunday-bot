@@ -281,6 +281,11 @@
         .card-btn.wrong { background: #e74c3c; color: white; }
         .card-btn.correct { background: #27ae60; color: white; }
         .card-btn.almost { background: #f5a623; color: white; }
+        .flashcard { touch-action: pan-y; user-select: none; -webkit-user-select: none; }
+        .swipe-hint { position: absolute; top: 14px; padding: 6px 14px; border-radius: 999px; font-weight: 800; font-size: 15px; opacity: 0; pointer-events: none; z-index: 5; }
+        .swipe-hint.left { right: 14px; background: rgba(39,174,96,.92); color: #fff; }
+        .swipe-hint.right { left: 14px; background: rgba(231,76,60,.92); color: #fff; }
+        .card-gesture-hint { text-align: center; font-size: 12px; color: var(--tg-theme-hint-color); margin-top: 10px; }
         .cards-empty { text-align: center; padding: 40px 20px; color: var(--tg-theme-hint-color); }
         .cards-empty .emoji { font-size: 48px; margin-bottom: 16px; }
         .cards-audio-bar { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin: 0 0 12px; }
@@ -2641,6 +2646,7 @@
                         <button class="card-btn almost" onclick="markCard('almost')">🤔 Почти</button>
                         <button class="card-btn correct" onclick="markCard('correct')">✅ Знаю</button>
                     </div>
+                    <p class="card-gesture-hint">👆 тап — переворот · ⬅️ свайп влево — знаю · ➡️ свайп вправо — не знаю</p>
                     <div class="card-relations" id="card-relations"></div>
                     <div class="card-examples" id="card-examples"></div>
                 </div>
@@ -2652,6 +2658,7 @@
             loadCardExamples(card.id);
             loadCardRelations(card.id);
             cardShownAt = Date.now();
+            bindCardGestures();
             stopCardAudio();
             autoPlayCard(korean);
             const next = currentCards[currentCardIndex + 1];
@@ -2659,6 +2666,103 @@
                 const nk = extractKorean(next.word) || extractKorean(next.translation);
                 if (nk) getAudioBlob(nk).catch(() => {});
             }
+        }
+
+        // ===== ЖЕСТЫ В КАРТОЧКАХ =====
+        const SWIPE_THRESHOLD = 70, TAP_MAX_MOVE = 12, TAP_MAX_MS = 400;
+        let gesture = null, cardBusy = false;
+
+        function bindCardGestures() {
+            cardBusy = false;
+            const card = document.getElementById('flashcard');
+            if (!card) return;
+            card.addEventListener('pointerdown', onCardDown);
+            card.addEventListener('pointermove', onCardMove);
+            card.addEventListener('pointerup', onCardUp);
+            card.addEventListener('pointercancel', onCardCancel);
+            card.addEventListener('pointerleave', onCardCancel);
+        }
+        function cardBaseTransform(card) {
+            return card.classList.contains('flipped') ? 'rotateY(180deg) ' : '';
+        }
+        function onCardDown(e) {
+            if (cardBusy || e.target.closest('button')) return;
+            gesture = { x: e.clientX, y: e.clientY, t: Date.now(), dx: 0, dy: 0, active: true };
+            const card = document.getElementById('flashcard');
+            if (card) card.style.transition = 'none';
+        }
+        function onCardMove(e) {
+            if (!gesture || !gesture.active) return;
+            gesture.dx = e.clientX - gesture.x;
+            gesture.dy = e.clientY - gesture.y;
+            const card = document.getElementById('flashcard');
+            if (!card) return;
+            if (Math.abs(gesture.dx) > Math.abs(gesture.dy)) {
+                card.style.transform = cardBaseTransform(card) +
+                    `translateX(${gesture.dx}px) rotate(${gesture.dx * 0.06}deg)`;
+                updateSwipeHint(gesture.dx);
+            }
+        }
+        function onCardUp(e) {
+            if (!gesture || !gesture.active) return;
+            const card = document.getElementById('flashcard');
+            const dx = gesture.dx, dy = gesture.dy, dt = Date.now() - gesture.t;
+            const moved = Math.hypot(dx, dy);
+            gesture.active = false;
+            clearSwipeHint();
+            if (!card) { gesture = null; return; }
+            card.style.transition = '';
+            if (Math.abs(dx) > SWIPE_THRESHOLD && Math.abs(dx) > Math.abs(dy)) {
+                const kind = dx < 0 ? 'correct' : 'wrong';
+                cardBusy = true;
+                card.style.pointerEvents = 'none';
+                card.style.transform = cardBaseTransform(card) +
+                    `translateX(${dx < 0 ? -420 : 420}px) rotate(${dx < 0 ? -18 : 18}deg)`;
+                card.style.opacity = '0';
+                gesture = null;
+                setTimeout(() => markCard(kind), 180);
+                return;
+            }
+            if (moved < TAP_MAX_MOVE && dt < TAP_MAX_MS) {
+                gesture = null;
+                card.style.transform = '';
+                flipCard();
+                return;
+            }
+            gesture = null;
+            card.style.transform = '';
+        }
+        function onCardCancel() {
+            if (!gesture) return;
+            gesture = null;
+            const card = document.getElementById('flashcard');
+            if (card) { card.style.transition = ''; card.style.transform = ''; }
+            clearSwipeHint();
+        }
+        function updateSwipeHint(dx) {
+            const card = document.getElementById('flashcard');
+            if (!card) return;
+            let hint = document.getElementById('swipe-hint');
+            if (!hint) {
+                hint = document.createElement('div');
+                hint.id = 'swipe-hint';
+                card.appendChild(hint);
+            }
+            if (dx < -20) {
+                hint.textContent = '✅ Знаю';
+                hint.className = 'swipe-hint left';
+                hint.style.opacity = Math.min(1, (-dx - 20) / 60);
+            } else if (dx > 20) {
+                hint.textContent = '❌ Не знаю';
+                hint.className = 'swipe-hint right';
+                hint.style.opacity = Math.min(1, (dx - 20) / 60);
+            } else {
+                hint.style.opacity = 0;
+            }
+        }
+        function clearSwipeHint() {
+            const hint = document.getElementById('swipe-hint');
+            if (hint) hint.remove();
         }
 
         async function markCard(kind) {
