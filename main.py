@@ -342,6 +342,18 @@ async def init_db():
                 PRIMARY KEY (user_id, platform)
             )
         """)
+        await conn.execute("""
+            CREATE TABLE IF NOT EXISTS skill_points (
+                user_id BIGINT NOT NULL,
+                skill TEXT NOT NULL,
+                points INTEGER NOT NULL DEFAULT 0,
+                attempts INTEGER NOT NULL DEFAULT 0,
+                correct INTEGER NOT NULL DEFAULT 0,
+                best INTEGER NOT NULL DEFAULT 0,
+                updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+                PRIMARY KEY (user_id, skill)
+            )
+        """)
         # Чистим возможный артефакт прошлых попыток миграции
         await conn.execute("ALTER TABLE history DROP COLUMN IF EXISTS created_at")
         # Индекс для быстрого поиска по дате активности
@@ -887,6 +899,75 @@ async def session_stats(user_id: int = Depends(require_user)):
     return {
         "today": int(today or 0), "week": int(week or 0), "total": int(total or 0),
         "sessions": int(cnt or 0), "avg": int(round((total or 0) / cnt)) if cnt else 0,
+    }
+
+# --- Радар навыков ---
+def accuracy_score(correct: int, attempts: int, vol_cap: int) -> int:
+    if not attempts:
+        return 0
+    acc = correct / attempts * 100
+    vol = min(attempts, vol_cap) / vol_cap * 100
+    return round(acc * 0.7 + vol * 0.3)
+
+
+def pron_skill_score(points: int, attempts: int) -> int:
+    if not attempts:
+        return 0
+    avg = points / attempts
+    vol = min(attempts, 10) / 10 * 100
+    return round(avg * 0.8 + vol * 0.2)
+
+
+async def bump_skill(user_id: int, skill: str, correct: bool | None = None, score: int | None = None):
+    async with db_pool.acquire() as conn:
+        row = await conn.fetchrow(
+            "SELECT attempts, correct, points, best FROM skill_points WHERE user_id=$1 AND skill=$2",
+            user_id, skill)
+        if not row:
+            await conn.execute(
+                "INSERT INTO skill_points (user_id, skill, points, attempts, correct, best) VALUES ($1,$2,$3,1,$4,$5)",
+                user_id, skill, score or 0, 1 if correct else 0, score or 0)
+            return
+        await conn.execute(
+            """UPDATE skill_points SET
+                 attempts = attempts + 1,
+                 correct = correct + $1,
+                 points = points + $2,
+                 best = GREATEST(best, $2),
+                 updated_at = now()
+               WHERE user_id=$3 AND skill=$4""",
+            1 if correct else 0, score or 0, user_id, skill)
+
+
+@api.post("/api/grammar/particles/answer")
+async def particles_answer_api(data: dict, user_id: int = Depends(require_user)):
+    await bump_skill(user_id, "grammar", correct=bool(data.get("correct")))
+    return {"ok": True}
+
+
+@api.post("/api/pronunciation/score")
+async def pronunciation_score_api(data: dict, user_id: int = Depends(require_user)):
+    score = max(0, min(100, int(data.get("score") or 0)))
+    await bump_skill(user_id, "pronunciation", score=score)
+    return {"ok": True}
+
+
+@api.get("/api/skills")
+async def get_skills(user_id: int = Depends(require_user)):
+    async with db_pool.acquire() as conn:
+        mastered = await conn.fetchval(
+            "SELECT COUNT(*) FROM vocabulary WHERE user_id=$1 AND interval>=4", user_id)
+        rows = {r["skill"]: r for r in await conn.fetch(
+            "SELECT * FROM skill_points WHERE user_id=$1", user_id)}
+    g, lst, p = rows.get("grammar"), rows.get("listening"), rows.get("pronunciation")
+    g_score = accuracy_score(g["correct"], g["attempts"], 50) if g else 0
+    l_score = accuracy_score(lst["correct"], lst["attempts"], 30) if lst else 0
+    p_score = pron_skill_score(p["points"], p["attempts"]) if p else 0
+    return {
+        "vocab": {"score": min(100, mastered * 2), "detail": f"{mastered} слов выучено"},
+        "grammar": {"score": g_score, "detail": (f"{g['correct']}/{g['attempts']} верно" if g and g["attempts"] else "нет попыток")},
+        "listening": {"score": l_score, "detail": (f"{lst['correct']}/{lst['attempts']} верно" if lst and lst["attempts"] else "нет попыток")},
+        "pronunciation": {"score": p_score, "detail": (f"средний балл {round(p['points']/p['attempts'])}" if p and p["attempts"] else "нет замеров")},
     }
 
 # --- Достижения ---
@@ -3288,6 +3369,7 @@ async def particle_answer(cb: types.CallbackQuery, state: FSMContext):
     ok = chosen == it["correct"]
     if ok:
         score += 1
+    await bump_skill(cb.from_user.id, "grammar", correct=ok)
     idx += 1
     await state.update_data(idx=idx, score=score)
     head = "✅ Верно!" if ok else f"❌ Неверно. Правильно: {it['correct']}."
@@ -3374,6 +3456,7 @@ async def listening_callback(cb: types.CallbackQuery, state: FSMContext):
     ok = choice == q["correct"]
     if ok:
         score += 1
+    await bump_skill(cb.from_user.id, "listening", correct=ok)
     try:
         await cb.message.edit_reply_markup(reply_markup=None)
     except TelegramBadRequest:

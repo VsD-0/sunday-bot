@@ -1236,6 +1236,7 @@
         <div id="report-card" class="wordday-card" style="margin-bottom:12px"></div>
         <div id="forecast-card" class="wordday-card" style="margin-bottom:12px"></div>
         <div id="time-card" class="wordday-card" style="margin-bottom:12px"></div>
+        <div id="skills-card" class="wordday-card" style="margin-bottom:12px"></div>
         <div id="stats-content" class="loading">Загрузка...</div>
     </div>
     <!-- /stats -->
@@ -2869,6 +2870,10 @@
                 if (!res.ok) throw new Error('HTTP ' + res.status);
                 pronSTT = await res.json();
                 el.innerHTML = `Ты сказал: <b>${pronSTT.transcript || '—'}</b> · эталон: <b>${pronTarget}</b> · точность ${Math.round(pronSTT.accuracy * 100)}%`;
+                fetch(`${API_URL}/api/pronunciation/score?user_id=${userId}`, {
+                    method: 'POST', headers: { 'Content-Type': 'application/json', ...authHeaders() },
+                    body: JSON.stringify({ score: Math.round(pronSTT.accuracy * 100) })
+                }).catch(() => {});
             } catch (e) { pronSTT = null; el.textContent = 'Распознавание недоступно: ' + e.message; }
             updatePronMetrics();
         }
@@ -3116,6 +3121,54 @@
                         <div class="ach-meta">${a.unlocked ? '🎉 открыто ' + when : `${a.value} / ${a.target}`}</div>
                     </div>`;
                 }).join('') + `</div>`;
+        }
+
+        // ===== РАДАР НАВЫКОВ =====
+        async function loadSkills() {
+            if (!userId) return;
+            const box = document.getElementById('skills-card');
+            if (!box) return;
+            box.innerHTML = '<p class="loading">Строю радар…</p>';
+            try {
+                const s = await fetchJSON(`${API_URL}/api/skills?user_id=${userId}`);
+                renderRadar(s);
+            } catch (e) {
+                box.innerHTML = `<p class="error">Навыки недоступны: ${e.message}</p>`;
+            }
+        }
+        function renderRadar(s) {
+            const axes = [
+                ['Словарь', s.vocab], ['Грамматика', s.grammar],
+                ['Аудирование', s.listening], ['Произношение', s.pronunciation]
+            ];
+            const size = 300, cx = size / 2, cy = size / 2, R = 100;
+            const pt = (i, val) => {
+                const a = -Math.PI / 2 + i * Math.PI / 2;
+                const r = R * val / 100;
+                return [cx + r * Math.cos(a), cy + r * Math.sin(a)];
+            };
+            let grid = '';
+            [25, 50, 75, 100].forEach(lv => {
+                grid += `<polygon points="${axes.map((_, i) => pt(i, lv).join(',')).join(' ')}" fill="none" stroke="rgba(255,255,255,.12)"/>`;
+            });
+            let lines = '', labels = '', dots = '';
+            axes.forEach((ax, i) => {
+                const [x, y] = pt(i, 100);
+                lines += `<line x1="${cx}" y1="${cy}" x2="${x}" y2="${y}" stroke="rgba(255,255,255,.15)"/>`;
+                const [lx, ly] = pt(i, 128);
+                labels += `<text x="${lx}" y="${ly}" fill="var(--tg-theme-hint-color)" font-size="11" text-anchor="middle">${ax[0]}<tspan x="${lx}" dy="13" fill="var(--tg-theme-link-color)" font-weight="700">${ax[1].score}</tspan></text>`;
+                const [dx, dy] = pt(i, ax[1].score);
+                dots += `<circle cx="${dx}" cy="${dy}" r="3.5" fill="#34aadc"/>`;
+            });
+            const poly = axes.map((ax, i) => pt(i, ax[1].score).join(',')).join(' ');
+            document.getElementById('skills-card').innerHTML = `
+                <b>🕸 Навыки</b>
+                <svg viewBox="0 0 ${size} ${size}" style="width:100%;max-width:320px;display:block;margin:8px auto">
+                    ${grid}${lines}
+                    <polygon points="${poly}" fill="rgba(52,170,220,.3)" stroke="#34aadc" stroke-width="2"/>
+                    ${dots}${labels}
+                </svg>
+                <div class="wordday-block">${axes.map(ax => `<p>${ax[0]}: <b>${ax[1].score}</b>/100 · ${ax[1].detail}</p>`).join('')}</div>`;
         }
 
         // ===== ТРЕКИНГ ВРЕМЕНИ СЕССИЙ =====
@@ -3946,6 +3999,10 @@
             const chosen = it.options[i];
             const ok = chosen === it.correct;
             if (ok) particleScore++;
+            fetch(`${API_URL}/api/grammar/particles/answer?user_id=${userId}`, {
+                method: 'POST', headers: { 'Content-Type': 'application/json', ...authHeaders() },
+                body: JSON.stringify({ correct: ok })
+            }).catch(() => {});
             document.querySelectorAll('#particle-options .quiz-option').forEach((b, bi) => {
                 b.disabled = true;
                 if (it.options[bi] === it.correct) b.classList.add('correct');
@@ -4152,6 +4209,7 @@
                 if (tab.dataset.section === 'stats') loadReport();
                 if (tab.dataset.section === 'stats') loadForecast();
                 if (tab.dataset.section === 'stats') loadTimeStats();
+                if (tab.dataset.section === 'stats') loadSkills();
             });
         });
 
