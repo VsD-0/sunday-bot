@@ -346,6 +346,26 @@
         .wordday-block b { font-size: 13px; color: var(--tg-theme-hint-color); text-transform: uppercase; letter-spacing: .5px; }
         .wordday-block p { margin: 4px 0 0; font-size: 14px; line-height: 1.6; }
         .wordday-example { font-weight: 600; color: var(--tg-theme-link-color); }
+        .pron-controls { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 10px 0; }
+        .pron-controls select, .pron-controls input[type="text"] { padding: 9px 10px; border-radius: 10px; border: 1px solid var(--tg-theme-hint-color); background: var(--tg-theme-bg-color); color: var(--tg-theme-text-color); font-size: 14px; }
+        .pron-controls input[type="text"] { flex: 1; min-width: 120px; }
+        .pron-btn { padding: 10px 14px; border: none; border-radius: 10px; background: var(--tg-theme-button-color); color: var(--tg-theme-button-text-color); font-size: 14px; font-weight: 600; cursor: pointer; transition: transform .15s; }
+        .pron-btn:active { transform: scale(.96); }
+        .pron-btn.rec { background: #e74c3c; }
+        .pron-btn.ghost { background: var(--tg-theme-secondary-bg-color); color: var(--tg-theme-text-color); border: 1px solid var(--tg-theme-hint-color); }
+        .pron-canvas-wrap { position: relative; border-radius: 14px; overflow: hidden; border: 1px solid var(--tg-theme-hint-color); background: linear-gradient(160deg, #10141f, #171c2b 60%, #1b2133); }
+        #pron-canvas { display: block; width: 100%; height: 220px; }
+        .pron-legend { display: flex; gap: 14px; padding: 8px 12px; font-size: 12px; color: var(--tg-theme-hint-color); background: rgba(0,0,0,.25); }
+        .pron-legend i { display: inline-block; width: 10px; height: 10px; border-radius: 3px; margin-right: 5px; }
+        .pron-metrics { display: grid; grid-template-columns: repeat(auto-fit, minmax(120px, 1fr)); gap: 10px; margin-top: 12px; }
+        .pron-metric { background: var(--tg-theme-secondary-bg-color); border: 1px solid var(--tg-theme-hint-color); border-radius: 12px; padding: 10px; }
+        .pron-metric .v { font-size: 22px; font-weight: 800; }
+        .pron-metric .l { font-size: 11px; color: var(--tg-theme-hint-color); text-transform: uppercase; letter-spacing: .5px; }
+        .pron-metric .bar { height: 6px; border-radius: 4px; background: var(--tg-theme-bg-color); margin-top: 6px; overflow: hidden; }
+        .pron-metric .bar i { display: block; height: 100%; border-radius: 4px; }
+        .pron-stt { margin-top: 12px; padding: 12px; border-radius: 12px; background: var(--tg-theme-secondary-bg-color); border: 1px solid var(--tg-theme-hint-color); font-size: 14px; }
+        .pron-row { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; margin-top: 10px; font-size: 13px; color: var(--tg-theme-hint-color); }
+        .pron-row input[type="range"] { accent-color: var(--tg-theme-button-color); }
         .spell-sub { color: var(--tg-theme-hint-color); font-size: 14px; margin-top: -8px; }
         .spell-input-row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
         .spell-input-row .dict-input { flex: 1; margin-bottom: 0; }
@@ -855,6 +875,7 @@
         <button class="tab" data-section="fav">★ Избранное</button>
         <button class="tab" data-section="mistakes">📕 Ошибки</button>
         <button class="tab" data-section="wordday">🌅 Слово дня</button>
+        <button class="tab" data-section="pronounce">🎙️ Произношение</button>
         <button class="tab" data-section="hangul">🔤 Хангыль</button>
         <button class="tab" data-section="spelling">🔤 Разбор</button>
         <button class="tab" data-section="cards">🎴 Карточки</button>
@@ -912,6 +933,47 @@
         <div id="wordday-content" class="loading">Загрузка...</div>
     </div>
     <!-- /wordday -->
+
+    <div id="pronounce" class="section">
+        <h2>🎙️ Сравнение с носителем</h2>
+        <p class="spell-sub">Прослушай эталон (TTS), запиши себя и увидь разницу волн, ритма и точности.</p>
+        <div class="pron-controls">
+            <select id="pron-pick" onchange="pronPick(this.value)"></select>
+            <input type="text" id="pron-input" placeholder="или введи слово/фразу" autocomplete="off">
+            <button class="pron-btn" onclick="loadPronReference()">📥 Эталон</button>
+        </div>
+        <div class="pron-controls">
+            <button class="pron-btn ghost" onclick="playBuf(pronRefBuf)">🔊 Эталон</button>
+            <button class="pron-btn rec" id="pron-rec" onclick="startRec()">🎙️ Запись</button>
+            <button class="pron-btn ghost" onclick="playBuf(pronMyBuf)">▶ Моя запись</button>
+            <button class="pron-btn ghost" onclick="playBoth()">🔁 Оба</button>
+            <button class="pron-btn ghost" onclick="document.getElementById('pron-file').click()">📁 Файл</button>
+            <input type="file" id="pron-file" accept="audio/*" style="display:none" onchange="pronFile(this)">
+        </div>
+        <div class="pron-canvas-wrap">
+            <canvas id="pron-canvas"></canvas>
+            <div class="pron-legend">
+                <span><i style="background:#34aadc"></i>эталон</span>
+                <span><i style="background:#ff4d8d"></i>ты</span>
+                <span><i style="background:#f5a623"></i>разница</span>
+            </div>
+        </div>
+        <div class="pron-row">
+            <label>Визуализация:
+                <select id="pron-mode" onchange="pronMode=this.value;drawPron()">
+                    <option value="envelope">огибающая (ритм)</option>
+                    <option value="wave">волна</option>
+                    <option value="diff">разница</option>
+                </select>
+            </label>
+            <label><input type="checkbox" id="pron-norm" checked onchange="pronNormalize=this.checked;drawPron()"> нормировать</label>
+            <label>Скорость: <input type="range" id="pron-rate" min="0.5" max="1.5" step="0.05" value="1" oninput="pronRate=+this.value;document.getElementById('pron-rate-v').textContent=this.value+'×'"> <span id="pron-rate-v">1×</span></label>
+        </div>
+        <div id="pron-status" class="pron-stt">Выбери слово и загрузи эталон.</div>
+        <div class="pron-metrics" id="pron-metrics"></div>
+        <div id="pron-stt" class="pron-stt">Запиши себя — распознаем и сравним с эталоном.</div>
+    </div>
+    <!-- /pronounce -->
 
     <!-- ============================================ -->
     <!-- СЕКЦИЯ 2: ХАНГЫЛЬ (Алфавит) -->
@@ -2663,6 +2725,220 @@
         }
         function closeSensesModal() { document.getElementById('senses-modal').classList.remove('show'); }
 
+        // ===== СРАВНЕНИЕ ПРОИЗНОШЕНИЯ =====
+        let pronTarget = '', pronRefBuf = null, pronMyBuf = null, pronSTT = null;
+        let pronMode = 'envelope', pronNormalize = true, pronRate = 1;
+        let pronCtx = null, pronPlaySrc = null;
+        let mediaRec = null, mediaStream = null, recChunks = [];
+
+        function ensureCtx() {
+            if (!pronCtx) pronCtx = new (window.AudioContext || window.webkitAudioContext)();
+            if (pronCtx.state === 'suspended') pronCtx.resume();
+            return pronCtx;
+        }
+        function stopPron() { if (pronPlaySrc) { try { pronPlaySrc.stop(); } catch (e) {} pronPlaySrc = null; } }
+        function playBuf(buf) {
+            if (!buf) { showToast('Сначала загрузи/запиши аудио'); return; }
+            stopPron();
+            const ctx = ensureCtx();
+            const src = ctx.createBufferSource();
+            src.buffer = buf; src.playbackRate.value = pronRate;
+            src.connect(ctx.destination);
+            src.onended = () => { if (pronPlaySrc === src) pronPlaySrc = null; };
+            src.start(); pronPlaySrc = src;
+        }
+        function playBoth() {
+            if (!pronRefBuf || !pronMyBuf) { showToast('Нужны эталон и твоя запись'); return; }
+            playBuf(pronRefBuf);
+            setTimeout(() => playBuf(pronMyBuf), (pronRefBuf.duration / pronRate) * 1000 + 250);
+        }
+        function pronPick(v) { if (!v) return; document.getElementById('pron-input').value = v; loadPronReference(); }
+        function populatePronPick() {
+            const sel = document.getElementById('pron-pick');
+            const words = allWords.map(w => extractKorean(w.word) || extractKorean(w.translation)).filter(Boolean);
+            sel.innerHTML = '<option value="">— из словаря —</option>' + words.slice(0, 60).map(w => `<option value="${w}">${w}</option>`).join('');
+        }
+        async function loadPronReference() {
+            const raw = (document.getElementById('pron-input').value || '').trim();
+            const korean = extractKorean(raw) || raw;
+            if (!korean) { showToast('Введи корейское слово'); return; }
+            pronTarget = korean; pronSTT = null;
+            const st = document.getElementById('pron-status');
+            st.textContent = 'Загружаю эталон…';
+            try {
+                const res = await fetch(`${API_URL}/api/tts?text=${encodeURIComponent(korean)}`);
+                if (!res.ok) throw new Error('HTTP ' + res.status);
+                pronRefBuf = await ensureCtx().decodeAudioData(await res.arrayBuffer());
+                st.textContent = 'Эталон готов. Нажми «🎙️ Запись», произнеси слово и останови.';
+                drawPron(); updatePronMetrics();
+            } catch (e) { st.textContent = 'Эталон недоступен: ' + e.message; }
+        }
+        function setRecUI(on) {
+            const b = document.getElementById('pron-rec');
+            b.textContent = on ? '⏹ Стоп' : '🎙️ Запись';
+            b.classList.toggle('rec', true);
+            b.style.background = on ? '#c0392b' : '#e74c3c';
+        }
+        async function startRec() {
+            if (mediaRec) { stopRec(); return; }
+            if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+                showToast('Микрофон недоступен — загрузи файл'); document.getElementById('pron-file').click(); return;
+            }
+            try { mediaStream = await navigator.mediaDevices.getUserMedia({ audio: true }); }
+            catch (e) { showToast('Нет доступа к микрофону — загрузи файл'); document.getElementById('pron-file').click(); return; }
+            recChunks = [];
+            mediaRec = new MediaRecorder(mediaStream);
+            mediaRec.ondataavailable = e => { if (e.data && e.data.size) recChunks.push(e.data); };
+            mediaRec.onstop = async () => {
+                if (mediaStream) mediaStream.getTracks().forEach(t => t.stop());
+                mediaStream = null;
+                const blob = new Blob(recChunks, { type: (mediaRec && mediaRec.mimeType) || 'audio/webm' });
+                mediaRec = null; setRecUI(false);
+                await adoptMyBlob(blob);
+            };
+            mediaRec.start(); setRecUI(true);
+        }
+        function stopRec() { if (mediaRec && mediaRec.state !== 'inactive') mediaRec.stop(); }
+        function pronFile(input) {
+            const f = input.files && input.files[0]; input.value = '';
+            if (f) adoptMyBlob(f);
+        }
+        async function adoptMyBlob(blob) {
+            try { pronMyBuf = await ensureCtx().decodeAudioData(await blob.arrayBuffer()); }
+            catch (e) { pronMyBuf = null; showToast('Не удалось декодировать запись'); }
+            drawPron(); updatePronMetrics();
+            compareSTT(blob);
+        }
+        async function compareSTT(blob) {
+            const el = document.getElementById('pron-stt');
+            el.textContent = 'Распознаю твою речь…';
+            try {
+                const fd = new FormData();
+                fd.append('target', pronTarget);
+                fd.append('file', blob, 'rec.webm');
+                const res = await fetch(`${API_URL}/api/pronunciation/compare?user_id=${userId}`, {
+                    method: 'POST', headers: authHeaders(), body: fd
+                });
+                if (!res.ok) throw new Error('HTTP ' + res.status);
+                pronSTT = await res.json();
+                el.innerHTML = `Ты сказал: <b>${pronSTT.transcript || '—'}</b> · эталон: <b>${pronTarget}</b> · точность ${Math.round(pronSTT.accuracy * 100)}%`;
+            } catch (e) { pronSTT = null; el.textContent = 'Распознавание недоступно: ' + e.message; }
+            updatePronMetrics();
+        }
+        function pronEnvelope(buf, bins) {
+            const d = buf.getChannelData(0);
+            const step = Math.max(1, Math.floor(d.length / bins));
+            const out = new Array(bins).fill(0);
+            for (let i = 0; i < bins; i++) {
+                let s = 0, c = 0;
+                for (let j = i * step; j < Math.min(d.length, (i + 1) * step); j += 8) { s += d[j] * d[j]; c++; }
+                out[i] = c ? Math.sqrt(s / c) : 0;
+            }
+            return out;
+        }
+        function pronWave(buf, bins) {
+            const d = buf.getChannelData(0);
+            const step = Math.max(1, Math.floor(d.length / bins));
+            const out = [];
+            for (let i = 0; i < bins; i++) {
+                let mn = 0, mx = 0;
+                for (let j = i * step; j < Math.min(d.length, (i + 1) * step); j += 4) {
+                    const v = d[j]; if (v < mn) mn = v; if (v > mx) mx = v;
+                }
+                out.push([mn, mx]);
+            }
+            return out;
+        }
+        function pronNormArr(a) { const m = Math.max(...a) || 1; return a.map(v => v / m); }
+        function pronCorr(a, b) {
+            if (!a || !b) return 0;
+            const n = Math.min(a.length, b.length);
+            let ma = 0, mb = 0;
+            for (let i = 0; i < n; i++) { ma += a[i]; mb += b[i]; }
+            ma /= n; mb /= n;
+            let num = 0, da = 0, db = 0;
+            for (let i = 0; i < n; i++) { const x = a[i] - ma, y = b[i] - mb; num += x * y; da += x * x; db += y * y; }
+            return (da && db) ? num / Math.sqrt(da * db) : 0;
+        }
+        function drawPron() {
+            const cv = document.getElementById('pron-canvas');
+            if (!cv) return;
+            const dpr = Math.min(2, window.devicePixelRatio || 1);
+            const w = cv.clientWidth || 320, h = cv.clientHeight || 220;
+            cv.width = w * dpr; cv.height = h * dpr;
+            const g = cv.getContext('2d');
+            g.setTransform(dpr, 0, 0, dpr, 0, 0);
+            g.clearRect(0, 0, w, h);
+            if (!pronRefBuf && !pronMyBuf) {
+                g.fillStyle = 'rgba(255,255,255,.35)'; g.font = '13px sans-serif'; g.textAlign = 'center';
+                g.fillText('Загрузи эталон и запиши себя — здесь появятся волны', w / 2, h / 2);
+                return;
+            }
+            const bins = 160;
+            let refE = pronRefBuf ? pronEnvelope(pronRefBuf, bins) : null;
+            let myE = pronMyBuf ? pronEnvelope(pronMyBuf, bins) : null;
+            if (pronNormalize) { if (refE) refE = pronNormArr(refE); if (myE) myE = pronNormArr(myE); }
+            const mid = h / 2;
+            g.strokeStyle = 'rgba(255,255,255,.12)'; g.beginPath(); g.moveTo(0, mid); g.lineTo(w, mid); g.stroke();
+            const bw = w / bins;
+            if (pronMode === 'diff') {
+                for (let i = 0; i < bins; i++) {
+                    const d = Math.abs((refE ? refE[i] : 0) - (myE ? myE[i] : 0));
+                    const heat = Math.min(1, d);
+                    g.fillStyle = `hsl(${120 - 120 * heat}, 85%, ${45 + 10 * heat}%)`;
+                    const bh = Math.max(2, heat * (h - 20));
+                    g.fillRect(i * bw, mid - bh / 2, bw - 1, bh);
+                }
+                return;
+            }
+            if (pronMode === 'wave') {
+                const drawWave = (buf, color) => {
+                    if (!buf) return;
+                    const wv = pronWave(buf, bins);
+                    g.strokeStyle = color; g.lineWidth = 1.4; g.beginPath();
+                    for (let i = 0; i < bins; i++) {
+                        const x = i * bw + bw / 2;
+                        g.moveTo(x, mid - wv[i][1] * (mid - 8));
+                        g.lineTo(x, mid - wv[i][0] * (mid - 8));
+                    }
+                    g.stroke();
+                };
+                drawWave(pronRefBuf, '#34aadc');
+                drawWave(pronMyBuf, '#ff4d8d');
+                return;
+            }
+            const area = (arr, color, dir) => {
+                if (!arr) return;
+                g.fillStyle = color; g.beginPath(); g.moveTo(0, mid);
+                for (let i = 0; i < bins; i++) g.lineTo(i * bw + bw / 2, mid - dir * arr[i] * (mid - 10));
+                g.lineTo(w, mid); g.closePath(); g.globalAlpha = .8; g.fill(); g.globalAlpha = 1;
+            };
+            area(refE, '#34aadc', 1);
+            area(myE, '#ff4d8d', -1);
+        }
+        function updatePronMetrics() {
+            const box = document.getElementById('pron-metrics');
+            if (!box) return;
+            const bins = 160;
+            let refE = pronRefBuf ? pronNormArr(pronEnvelope(pronRefBuf, bins)) : null;
+            let myE = pronMyBuf ? pronNormArr(pronEnvelope(pronMyBuf, bins)) : null;
+            const corr = Math.max(0, pronCorr(refE, myE));
+            const dur = (pronRefBuf && pronMyBuf)
+                ? Math.min(pronRefBuf.duration, pronMyBuf.duration) / Math.max(pronRefBuf.duration, pronMyBuf.duration) : 0;
+            const stt = pronSTT ? pronSTT.accuracy : null;
+            const overall = Math.round(100 * (stt == null
+                ? (0.6 * corr + 0.4 * dur)
+                : (0.45 * corr + 0.2 * dur + 0.35 * stt)));
+            const metric = (label, val, color) => `
+                <div class="pron-metric"><div class="v" style="color:${color}">${val}%</div><div class="l">${label}</div>
+                <div class="bar"><i style="width:${val}%;background:${color}"></i></div></div>`;
+            box.innerHTML =
+                metric('Ритм (огибающая)', Math.round(corr * 100), '#34aadc') +
+                metric('Длительность', Math.round(dur * 100), '#f5a623') +
+                metric('Точность (STT)', stt == null ? 0 : Math.round(stt * 100), '#ff4d8d') +
+                metric('Итог', overall, '#4cd964');
+        }
+
         // ===== СЛОВО ДНЯ =====
         let worddayData = null;
         async function loadWordday() {
@@ -3520,6 +3796,7 @@
                 if (tab.dataset.section === 'fav') renderFav();
                 if (tab.dataset.section === 'mistakes') renderMistakes();
                 if (tab.dataset.section === 'wordday') loadWordday();
+                if (tab.dataset.section === 'pronounce') { populatePronPick(); drawPron(); updatePronMetrics(); }
             });
         });
 
@@ -3705,6 +3982,8 @@
             loadChallenge();
         });
         window.addEventListener('offline', () => setNetState('offline'));
+
+        window.addEventListener('resize', () => { if (document.getElementById('pronounce').classList.contains('active')) drawPron(); });
 
         // ===== PULL-TO-REFRESH =====
         const ptrEl = document.getElementById('ptr');

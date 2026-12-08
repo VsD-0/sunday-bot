@@ -45,7 +45,17 @@ from aiogram.types import (
 )
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from dotenv import load_dotenv
-from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response
+from fastapi import (
+    Depends,
+    FastAPI,
+    File,
+    Form,
+    HTTPException,
+    Query,
+    Request,
+    Response,
+    UploadFile,
+)
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import FileResponse, JSONResponse
@@ -489,6 +499,43 @@ async def get_mistakes(user_id: int = Depends(require_user)):
             "next_review": str(d.get("next_review")) if d.get("next_review") else None,
         })
     return out
+
+# --- Сравнение произношения с носителем ---
+async def transcribe_bytes(data: bytes, filename: str) -> str:
+    try:
+        resp = await client.audio.transcriptions.create(
+            model="whisper-large-v3",
+            file=(filename, data, "audio/webm"),
+            language="ko",
+        )
+        return (resp.text or "").strip()
+    except Exception as e:
+        logging.error(f"stt: {e}")
+        return ""
+
+
+def syllable_accuracy(target: str, spoken: str) -> float:
+    t = normalize_hangul(target)
+    s = normalize_hangul(spoken)
+    if not t or not s:
+        return 0.0
+    d = levenshtein(t, s)
+    return max(0.0, 1 - d / max(len(t), len(s)))
+
+
+@api.post("/api/pronunciation/compare")
+async def pronunciation_compare(
+    user_id: int = Depends(require_user),
+    target: str = Form(...),
+    file: UploadFile = File(...),
+):
+    data = await file.read()
+    transcript = await transcribe_bytes(data, file.filename or "rec.webm")
+    return {
+        "target": target,
+        "transcript": transcript,
+        "accuracy": syllable_accuracy(target, transcript),
+    }
 
 @api.get("/api/wordday")
 async def api_wordday(user_id: int = Depends(require_user)):
