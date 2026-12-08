@@ -286,6 +286,18 @@
         .swipe-hint.left { right: 14px; background: rgba(39,174,96,.92); color: #fff; }
         .swipe-hint.right { left: 14px; background: rgba(231,76,60,.92); color: #fff; }
         .card-gesture-hint { text-align: center; font-size: 12px; color: var(--tg-theme-hint-color); margin-top: 10px; }
+        .search-wrap { position: relative; }
+        .search-dropdown { position: absolute; top: calc(100% + 4px); left: 0; right: 0; max-height: 280px; overflow-y: auto; background: var(--tg-theme-secondary-bg-color); border: 1px solid var(--tg-theme-hint-color); border-radius: 10px; z-index: 100; box-shadow: 0 8px 24px rgba(0,0,0,.35); }
+        .search-item { padding: 10px 12px; cursor: pointer; border-bottom: 1px solid var(--app-grid); display: flex; gap: 10px; align-items: center; transition: background .15s; }
+        .search-item:last-child { border-bottom: none; }
+        .search-item:hover, .search-item.active { background: var(--tg-theme-bg-color); }
+        .search-item .kr { font-weight: 700; color: var(--tg-theme-link-color); font-size: 15px; }
+        .search-item .ru { color: var(--tg-theme-text-color); font-size: 13px; flex: 1; }
+        .search-item .roman { color: var(--tg-theme-hint-color); font-size: 11px; }
+        .search-item mark { background: #f5c518; color: #000; border-radius: 2px; padding: 0 2px; font-weight: 700; }
+        .search-highlight { animation: searchPulse 1.6s ease; }
+        @keyframes searchPulse { 0%,100% { background: transparent; } 30% { background: rgba(245,197,24,.3); } }
+        .search-empty { padding: 14px; text-align: center; color: var(--tg-theme-hint-color); font-size: 13px; }
         .cards-empty { text-align: center; padding: 40px 20px; color: var(--tg-theme-hint-color); }
         .cards-empty .emoji { font-size: 48px; margin-bottom: 16px; }
         .cards-audio-bar { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin: 0 0 12px; }
@@ -934,9 +946,10 @@
     <!-- ============================================ -->
     <div id="vocab" class="section active">
         <h2>Мои слова</h2>
-        <input type="text" id="search" placeholder="Поиск: слово, перевод, транслит, буквы (ㄸ, )..."
-               oninput="filterVocab()"
-               style="width:100%; padding:10px; border-radius:8px; border:1px solid var(--tg-theme-hint-color); margin-bottom:12px;">
+        <div class="search-wrap">
+            <input type="text" id="search-input" class="dict-input" placeholder="Поиск: слово, перевод, транслит, буквы (ㄱ, )..." autocomplete="off" autocapitalize="off" spellcheck="false">
+            <div id="search-dropdown" class="search-dropdown" style="display:none"></div>
+        </div>
         <div class="vocab-tools">
             <button class="tool-btn" onclick="exportVocab('csv')">⬇ CSV</button>
             <button class="tool-btn" onclick="exportVocab('json')">⬇ JSON</button>
@@ -2154,7 +2167,7 @@
                     ? `<button class="speak-btn rel-edit" data-id="${w.id}" title="Синонимы/антонимы">↔</button>` : '';
                 const favBtn = (w.id != null)
                     ? `<button class="fav-btn ${w.fav ? 'on' : ''}" data-id="${w.id}" title="${w.fav ? 'Убрать из избранного' : 'В избранное'}">${w.fav ? '★' : '☆'}</button>` : '';
-                html += `<tr>
+                html += `<tr data-word-id="${w.id}">
                     <td class="kr-word">${w.word}<br><span class="roman">${romanize(korean || w.word)}</span><br>${badge}</td>
                     <td>${w.translation}${rels}</td>
                     <td class="date">${dateStr}</td>
@@ -4062,6 +4075,114 @@
             `;
         }
 
+        // ===== ПОИСК С АВТОДОПОЛНЕНИЕМ =====
+        const SEARCH_DEBOUNCE = 120;
+        let searchTimer = null;
+
+        function escapeHtml(s) {
+            return String(s || '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+        }
+        function jamoOf(word) {
+            const clean = normalize_hangul(word);
+            const out = [];
+            for (const ch of clean) {
+                const code = ch.codePointAt(0);
+                if (code < 0xAC00 || code > 0xD7A3) { out.push(ch); continue; }
+                const v = code - 0xAC00;
+                out.push(JAMO_INITIALS[Math.floor(v / 588)]);
+                out.push(JAMO_MEDIALS[Math.floor((v % 588) / 28)]);
+                const fin = v % 28;
+                if (fin > 0) out.push(JAMO_FINALS[fin]);
+            }
+            return out.join('');
+        }
+        function searchWords(query) {
+            if (!query) return [];
+            const q = query.toLowerCase().trim();
+            const qNorm = normalize_hangul(q);
+            const isJamo = /^[ㄱ-ㅎㅏ-ㅣ]+$/.test(q);
+            const results = [];
+            for (const w of allWords) {
+                const kr = extractKorean(w.word) || '';
+                const krNorm = normalize_hangul(kr);
+                const ru = (w.translation || '').toLowerCase();
+                const rom = romanize(kr).toLowerCase();
+                const jamo = jamoOf(kr);
+                let score = 0, match = '';
+                if (krNorm && krNorm.includes(qNorm)) { score = 10; match = 'kr'; }
+                else if (ru.includes(q)) { score = 8; match = 'ru'; }
+                else if (rom.includes(q)) { score = 6; match = 'rom'; }
+                else if (isJamo && jamo.includes(q)) { score = 4; match = 'jamo'; }
+                if (score > 0) results.push({ w, score, match });
+            }
+            results.sort((a, b) => b.score - a.score || (a.w.word || '').localeCompare(b.w.word || ''));
+            return results.slice(0, 10);
+        }
+        function highlightText(text, query) {
+            if (!query) return escapeHtml(text);
+            const q = query.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+            return escapeHtml(text).replace(new RegExp(q, 'gi'), m => `<mark>${m}</mark>`);
+        }
+        function renderSearchDropdown(results, query) {
+            const dd = document.getElementById('search-dropdown');
+            if (!results.length) {
+                dd.innerHTML = '<div class="search-empty">Ничего не найдено</div>';
+                dd.style.display = 'block';
+                return;
+            }
+            dd.innerHTML = results.map(r => {
+                const kr = extractKorean(r.w.word) || '';
+                const rom = romanize(kr);
+                let display;
+                if (r.match === 'kr') display = highlightText(kr, query);
+                else if (r.match === 'ru') display = highlightText(r.w.translation || '', query);
+                else if (r.match === 'rom') display = highlightText(rom, query);
+                else display = escapeHtml(kr);
+                return `<div class="search-item" data-id="${r.w.id}">
+                    <div style="flex:1">
+                        <div class="kr">${display}</div>
+                        <div class="roman">${escapeHtml(rom)}</div>
+                    </div>
+                    <div class="ru">${highlightText(r.w.translation || '', query)}</div>
+                </div>`;
+            }).join('');
+            dd.querySelectorAll('.search-item').forEach(el => {
+                el.onclick = () => goToWord(Number(el.dataset.id));
+            });
+            dd.style.display = 'block';
+        }
+        function goToWord(id) {
+            document.getElementById('search-dropdown').style.display = 'none';
+            document.getElementById('search-input').value = '';
+            const vocabTab = document.querySelector('.tab[data-section="vocab"]');
+            if (vocabTab && !vocabTab.classList.contains('active')) vocabTab.click();
+            setTimeout(() => {
+                const row = document.querySelector(`tr[data-word-id="${id}"]`);
+                if (row) {
+                    row.scrollIntoView({ behavior: 'smooth', block: 'center' });
+                    row.classList.add('search-highlight');
+                    setTimeout(() => row.classList.remove('search-highlight'), 1600);
+                } else {
+                    showToast('Слово не найдено в текущем фильтре');
+                }
+            }, 120);
+        }
+        function onSearchInput() {
+            const q = document.getElementById('search-input').value;
+            clearTimeout(searchTimer);
+            if (!q.trim()) { document.getElementById('search-dropdown').style.display = 'none'; return; }
+            searchTimer = setTimeout(() => {
+                const results = searchWords(q);
+                renderSearchDropdown(results, q);
+            }, SEARCH_DEBOUNCE);
+        }
+        document.addEventListener('click', (e) => {
+            if (!e.target.closest('.search-wrap')) {
+                const dd = document.getElementById('search-dropdown');
+                if (dd) dd.style.display = 'none';
+            }
+        });
+
         // ===== УПРАЖНЕНИЯ НА ЧАСТИЦЫ =====
         let quizMode = 'words';
         let particleItems = [], particleIndex = 0, particleScore = 0, particleAnswered = false;
@@ -4835,6 +4956,8 @@
             await initAuth();
             applyTheme();
             loadVocabulary();
+            const si = document.getElementById('search-input');
+            if (si) si.addEventListener('input', onSearchInput);
             loadCards();
             loadStats();
             loadChallenge();
