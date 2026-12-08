@@ -320,6 +320,28 @@ async def init_db():
                 PRIMARY KEY (user_id, day)
             )
         """)
+        await conn.execute("""
+            CREATE TABLE IF NOT EXISTS sessions (
+                id BIGSERIAL PRIMARY KEY,
+                user_id BIGINT NOT NULL,
+                platform TEXT NOT NULL DEFAULT 'app',
+                started_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+                ended_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+                seconds INTEGER NOT NULL DEFAULT 0
+            )
+        """)
+        await conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_sessions_user_started ON sessions (user_id, started_at)"
+        )
+        await conn.execute("""
+            CREATE TABLE IF NOT EXISTS session_state (
+                user_id BIGINT NOT NULL,
+                platform TEXT NOT NULL,
+                session_id BIGINT NOT NULL,
+                last_beat TIMESTAMPTZ NOT NULL DEFAULT now(),
+                PRIMARY KEY (user_id, platform)
+            )
+        """)
         # Чистим возможный артефакт прошлых попыток миграции
         await conn.execute("ALTER TABLE history DROP COLUMN IF EXISTS created_at")
         # Индекс для быстрого поиска по дате активности
@@ -643,6 +665,9 @@ async def compute_report(user_id: int, days: int) -> dict:
             "COUNT(*) FILTER (WHERE interval>=4) AS learned "
             "FROM vocabulary WHERE user_id=$1 AND topic IS NOT NULL GROUP BY topic",
             user_id)
+        time_seconds = await conn.fetchval(
+            "SELECT COALESCE(SUM(seconds),0) FROM sessions WHERE user_id=$1 AND started_at >= now() - make_interval(days => $2)",
+            user_id, days)
     weak = sorted(
         topics,
         key=lambda t: (t["mistakes"], t["words"] - t["learned"]),
@@ -661,6 +686,7 @@ async def compute_report(user_id: int, days: int) -> dict:
             {"topic": w["topic"], "words": w["words"], "learned": w["learned"], "mistakes": w["mistakes"]}
             for w in weak
         ],
+        "time_seconds": int(time_seconds or 0),
     }
 
 
@@ -672,6 +698,7 @@ def build_report_text(rep: dict, label: str) -> str:
         f"📚 Новых слов: <b>{rep['new_words']}</b>",
         f"✅ Выучено всего (interval≥4): <b>{rep['mastered']}</b>",
         f"🔁 Действий и повторений: <b>{rep['actions']}</b>",
+        f"⏱ Время занятий: <b>{fmt_duration(rep.get('time_seconds', 0))}</b>",
         f"🔥 Стрик: <b>{rep['streak']}</b> дн. · дней активности: {rep['active_days']} · "
         f"в среднем {rep['avg_per_day']} действий/день",
     ]
@@ -781,6 +808,86 @@ async def forecast_line(user_id: int) -> str:
         f"🎯 При текущем темпе ({pace:.2f} слов/день) вы освоите {goal} слов "
         f"через {days} дн. (~{eta:%d.%m.%Y})."
     )
+
+# --- Трекинг времени обучения ---
+SESSION_GAP = timedelta(minutes=10)
+
+
+def fmt_duration(seconds: int) -> str:
+    seconds = int(seconds or 0)
+    h, rem = divmod(seconds, 3600)
+    m, s = divmod(rem, 60)
+    if h:
+        return f"{h} ч {m} мин"
+    if m:
+        return f"{m} мин"
+    return f"{s} с"
+
+
+async def session_beat(user_id: int, platform: str):
+    now = datetime.now(UTC)
+    async with db_pool.acquire() as conn:
+        row = await conn.fetchrow(
+            "SELECT session_id, last_beat FROM session_state WHERE user_id=$1 AND platform=$2",
+            user_id, platform)
+        if not row or (now - row["last_beat"]) > SESSION_GAP:
+            sid = await conn.fetchval(
+                "INSERT INTO sessions (user_id, platform, started_at, ended_at, seconds) "
+                "VALUES ($1,$2,$3,$3,0) RETURNING id",
+                user_id, platform, now)
+            await conn.execute(
+                """INSERT INTO session_state (user_id, platform, session_id, last_beat)
+                   VALUES ($1,$2,$3,$4)
+                   ON CONFLICT (user_id, platform) DO UPDATE SET
+                     session_id=EXCLUDED.session_id, last_beat=EXCLUDED.last_beat""",
+                user_id, platform, sid, now)
+            return
+        await conn.execute(
+            "UPDATE session_state SET last_beat=$1 WHERE user_id=$2 AND platform=$3",
+            now, user_id, platform)
+        await conn.execute(
+            "UPDATE sessions SET ended_at=$1, "
+            "seconds=GREATEST(0, EXTRACT(EPOCH FROM ($1 - started_at))::int) WHERE id=$2",
+            now, row["session_id"])
+
+
+@dp.update.outer_middleware()
+async def session_middleware(handler, event, data):
+    uid = None
+    if isinstance(event, types.Message) and event.from_user:
+        uid = event.from_user.id
+    elif isinstance(event, types.CallbackQuery) and event.from_user:
+        uid = event.from_user.id
+    if uid:
+        try:
+            await session_beat(uid, "bot")
+        except Exception:
+            pass
+    return await handler(event, data)
+
+
+@api.post("/api/session/beat")
+async def session_beat_api(user_id: int = Depends(require_user), platform: str = Query("app")):
+    await session_beat(user_id, platform if platform in ("app", "bot") else "app")
+    return {"ok": True}
+
+
+@api.get("/api/session/stats")
+async def session_stats(user_id: int = Depends(require_user)):
+    async with db_pool.acquire() as conn:
+        today = await conn.fetchval(
+            "SELECT COALESCE(SUM(seconds),0) FROM sessions WHERE user_id=$1 AND started_at >= date_trunc('day', now() AT TIME ZONE 'UTC')",
+            user_id)
+        week = await conn.fetchval(
+            "SELECT COALESCE(SUM(seconds),0) FROM sessions WHERE user_id=$1 AND started_at >= date_trunc('day', now() AT TIME ZONE 'UTC') - interval '6 days'",
+            user_id)
+        total = await conn.fetchval(
+            "SELECT COALESCE(SUM(seconds),0) FROM sessions WHERE user_id=$1", user_id)
+        cnt = await conn.fetchval("SELECT COUNT(*) FROM sessions WHERE user_id=$1", user_id)
+    return {
+        "today": int(today or 0), "week": int(week or 0), "total": int(total or 0),
+        "sessions": int(cnt or 0), "avg": int(round((total or 0) / cnt)) if cnt else 0,
+    }
 
 # --- Достижения ---
 async def _active_streak(conn, uid: int) -> int:

@@ -1235,6 +1235,7 @@
         <h2>Статистика обучения</h2>
         <div id="report-card" class="wordday-card" style="margin-bottom:12px"></div>
         <div id="forecast-card" class="wordday-card" style="margin-bottom:12px"></div>
+        <div id="time-card" class="wordday-card" style="margin-bottom:12px"></div>
         <div id="stats-content" class="loading">Загрузка...</div>
     </div>
     <!-- /stats -->
@@ -3117,6 +3118,48 @@
                 }).join('') + `</div>`;
         }
 
+        // ===== ТРЕКИНГ ВРЕМЕНИ СЕССИЙ =====
+        let sessionBeatTimer = null;
+        function sessionBeatSend(keepalive) {
+            if (!userId) return;
+            fetch(`${API_URL}/api/session/beat?user_id=${userId}&platform=app`, {
+                method: 'POST', headers: authHeaders(), keepalive: !!keepalive
+            }).catch(() => {});
+        }
+        function startSessionTracking() {
+            sessionBeatSend(false);
+            if (sessionBeatTimer) clearInterval(sessionBeatTimer);
+            sessionBeatTimer = setInterval(() => { if (!document.hidden) sessionBeatSend(false); }, 30000);
+            document.addEventListener('visibilitychange', () => {
+                if (document.hidden) sessionBeatSend(true); else sessionBeatSend(false);
+            });
+            window.addEventListener('pagehide', () => sessionBeatSend(true));
+        }
+        function fmtDur(sec) {
+            sec = Math.max(0, Math.round(sec || 0));
+            const h = Math.floor(sec / 3600), m = Math.floor((sec % 3600) / 60), s = sec % 60;
+            if (h) return `${h} ч ${m} мин`;
+            if (m) return `${m} мин`;
+            return `${s} с`;
+        }
+        async function loadTimeStats() {
+            if (!userId) return;
+            const box = document.getElementById('time-card');
+            if (!box) return;
+            box.innerHTML = '<p class="loading">Считаю время…</p>';
+            try {
+                const t = await fetchJSON(`${API_URL}/api/session/stats?user_id=${userId}`);
+                box.innerHTML = `
+                    <b>⏱ Время обучения</b>
+                    <div class="wordday-block">
+                        <p>Сегодня: <b>${fmtDur(t.today)}</b> · за неделю: <b>${fmtDur(t.week)}</b></p>
+                        <p>Всего: <b>${fmtDur(t.total)}</b> · сессий: ${t.sessions} · средняя: ${fmtDur(t.avg)}</p>
+                    </div>`;
+            } catch (e) {
+                box.innerHTML = `<p class="error">Время недоступно: ${e.message}</p>`;
+            }
+        }
+
         // ===== ПРОГНОЗ ДОСТИЖЕНИЯ ЦЕЛИ =====
         async function loadForecast() {
             if (!userId) return;
@@ -4108,6 +4151,7 @@
                 if (tab.dataset.section === 'rank') loadCircles();
                 if (tab.dataset.section === 'stats') loadReport();
                 if (tab.dataset.section === 'stats') loadForecast();
+                if (tab.dataset.section === 'stats') loadTimeStats();
             });
         });
 
@@ -4575,6 +4619,7 @@
             loadCards();
             loadStats();
             loadChallenge();
+            startSessionTracking();
             preloadHangulAudio();
         })();
     </script>
