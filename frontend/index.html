@@ -377,6 +377,15 @@
         .hm-cell.l4 { background: #39d353; border-color: #39d353; }
         .hm-legend { display: flex; align-items: center; gap: 4px; font-size: 11px; color: var(--tg-theme-hint-color); margin-top: 8px; }
         .hm-legend .hm-cell { cursor: default; }
+        .ach-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 10px; }
+        .ach-card { background: var(--tg-theme-secondary-bg-color); border: 1px solid var(--tg-theme-hint-color); border-radius: 14px; padding: 14px 12px; text-align: center; opacity: .55; filter: grayscale(.6); transition: all .25s; }
+        .ach-card.unlocked { opacity: 1; filter: none; border-color: #f5c518; box-shadow: 0 0 14px rgba(245,197,24,.25); }
+        .ach-emoji { font-size: 30px; }
+        .ach-title { font-size: 14px; font-weight: 700; margin-top: 6px; }
+        .ach-desc { font-size: 11px; color: var(--tg-theme-hint-color); margin-top: 4px; line-height: 1.4; }
+        .ach-bar { height: 6px; border-radius: 4px; background: var(--tg-theme-bg-color); margin-top: 8px; overflow: hidden; }
+        .ach-bar i { display: block; height: 100%; background: linear-gradient(90deg, #f5c518, #ff8a3d); border-radius: 4px; }
+        .ach-meta { font-size: 11px; color: var(--tg-theme-hint-color); margin-top: 6px; }
         .spell-sub { color: var(--tg-theme-hint-color); font-size: 14px; margin-top: -8px; }
         .spell-input-row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
         .spell-input-row .dict-input { flex: 1; margin-bottom: 0; }
@@ -897,6 +906,7 @@
         <button class="tab" data-section="dictation">✍️ Диктант</button>
         <button class="tab" data-section="challenge">🏆 Челлендж</button>
         <button class="tab" data-section="stats">📊 Статистика</button>
+        <button class="tab" data-section="achieve">🏆 Ачивки</button>
     </div>
 
     <!-- ============================================ -->
@@ -1215,6 +1225,12 @@
         <div id="stats-content" class="loading">Загрузка...</div>
     </div>
     <!-- /stats -->
+    <div id="achieve" class="section">
+        <h2>🏆 Достижения</h2>
+        <p class="spell-sub">Открываются автоматически за прогресс — даже закрытые показывают, сколько осталось.</p>
+        <div id="achieve-content" class="loading">Загрузка...</div>
+    </div>
+    <!-- /achieve -->
     <div id="tag-modal" class="import-modal">
         <div class="import-card">
             <h3>Тема слова</h3>
@@ -2959,6 +2975,35 @@
                 metric('Итог', overall, '#4cd964');
         }
 
+        // ===== ДОСТИЖЕНИЯ =====
+        async function loadAchievements() {
+            if (!userId) { renderLoginPrompt('achieve-content'); return; }
+            const box = document.getElementById('achieve-content');
+            box.innerHTML = '<p class="loading">Загрузка…</p>';
+            try {
+                const list = await fetchJSON(`${API_URL}/api/achievements?user_id=${userId}`);
+                renderAchievements(list);
+            } catch (e) {
+                box.innerHTML = `<p class="error">Достижения недоступны: ${e.message}</p>`;
+            }
+        }
+        function renderAchievements(list) {
+            const box = document.getElementById('achieve-content');
+            const unlocked = list.filter(a => a.unlocked).length;
+            box.innerHTML = `<p class="fav-count">Открыто: ${unlocked} из ${list.length}</p>
+                <div class="ach-grid">` + list.map(a => {
+                    const pct = Math.min(100, Math.round((a.value / a.target) * 100));
+                    const when = a.unlocked_at ? new Date(a.unlocked_at).toLocaleDateString('ru-RU') : '';
+                    return `<div class="ach-card ${a.unlocked ? 'unlocked' : ''}">
+                        <div class="ach-emoji">${a.emoji}</div>
+                        <div class="ach-title">${a.title}</div>
+                        <div class="ach-desc">${a.desc}</div>
+                        <div class="ach-bar"><i style="width:${pct}%"></i></div>
+                        <div class="ach-meta">${a.unlocked ? '🎉 открыто ' + when : `${a.value} / ${a.target}`}</div>
+                    </div>`;
+                }).join('') + `</div>`;
+        }
+
         // ===== ТЕПЛОВАЯ КАРТА АКТИВНОСТИ =====
         const MONTHS_RU = ['янв', 'фев', 'мар', 'апр', 'май', 'июн', 'июл', 'авг', 'сен', 'окт', 'ноя', 'дек'];
         async function loadActivity() {
@@ -3861,6 +3906,7 @@
                 if (tab.dataset.section === 'mistakes') renderMistakes();
                 if (tab.dataset.section === 'wordday') loadWordday();
                 if (tab.dataset.section === 'pronounce') { populatePronPick(); drawPron(); updatePronMetrics(); }
+                if (tab.dataset.section === 'achieve') loadAchievements();
             });
         });
 

@@ -272,6 +272,21 @@ async def init_db():
                 PRIMARY KEY (user_id, day)
             )
         """)
+        await conn.execute("""
+            CREATE TABLE IF NOT EXISTS achievements (
+                user_id BIGINT NOT NULL,
+                key TEXT NOT NULL,
+                unlocked_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+                PRIMARY KEY (user_id, key)
+            )
+        """)
+        await conn.execute("""
+            CREATE TABLE IF NOT EXISTS dictation_stats (
+                user_id BIGINT PRIMARY KEY,
+                total_rounds INTEGER NOT NULL DEFAULT 0,
+                perfect_rounds INTEGER NOT NULL DEFAULT 0
+            )
+        """)
         # Чистим возможный артефакт прошлых попыток миграции
         await conn.execute("ALTER TABLE history DROP COLUMN IF EXISTS created_at")
         # Индекс для быстрого поиска по дате активности
@@ -574,6 +589,110 @@ async def bump_activity(user_id: int, n: int = 1):
     except Exception as e:
         logging.error(f"activity bump: {e}")
 
+
+# --- Достижения ---
+async def _active_streak(conn, uid: int) -> int:
+    rows = await conn.fetch(
+        "SELECT DISTINCT day FROM activity WHERE user_id=$1 ORDER BY day DESC LIMIT 120", uid
+    )
+    if not rows:
+        return 0
+    days = {r["day"] for r in rows}
+    today = datetime.now(UTC).date()
+    if today in days:
+        cur = today
+    elif (today - timedelta(days=1)) in days:
+        cur = today - timedelta(days=1)
+    else:
+        return 0
+    n = 0
+    while cur in days:
+        n += 1
+        cur -= timedelta(days=1)
+    return n
+
+
+async def _val_words(conn, uid: int) -> int:
+    return await conn.fetchval("SELECT COUNT(*) FROM vocabulary WHERE user_id=$1", uid) or 0
+
+
+async def _val_topik1(conn, uid: int) -> int:
+    return await conn.fetchval(
+        "SELECT COUNT(*) FROM vocabulary WHERE user_id=$1 AND level=1 AND interval>=4", uid
+    ) or 0
+
+
+async def _val_perfect(conn, uid: int) -> int:
+    return await conn.fetchval(
+        "SELECT perfect_rounds FROM dictation_stats WHERE user_id=$1", uid
+    ) or 0
+
+
+ACHIEVEMENTS = {
+    "first_word": {"emoji": "🌱", "title": "Первое слово", "desc": "Сохраните первое слово в словарь",
+                   "target": 1, "compute": _val_words},
+    "words_100": {"emoji": "📚", "title": "100 слов", "desc": "Накопите 100 слов в словаре",
+                  "target": 100, "compute": _val_words},
+    "streak_7": {"emoji": "🔥", "title": "7 дней подряд", "desc": "Занимайтесь 7 дней без пропуска",
+                 "target": 7, "compute": _active_streak},
+    "streak_30": {"emoji": "🌋", "title": "30 дней подряд", "desc": "Месяц ежедневных занятий",
+                  "target": 30, "compute": _active_streak},
+    "topik1_first": {"emoji": "🥇", "title": "Первый TOPIK-1", "desc": "Выучите первое слово уровня TOPIK 1",
+                     "target": 1, "compute": _val_topik1},
+    "dict_perfect_10": {"emoji": "✍️", "title": "10 диктантов без ошибок",
+                        "desc": "Пройдите 10 диктантов на отлично", "target": 10, "compute": _val_perfect},
+}
+
+
+async def record_dictation_round(user_id: int, perfect: bool):
+    async with db_pool.acquire() as conn:
+        await conn.execute(
+            """INSERT INTO dictation_stats (user_id, total_rounds, perfect_rounds)
+               VALUES ($1, 1, $2)
+               ON CONFLICT (user_id) DO UPDATE SET
+                 total_rounds = dictation_stats.total_rounds + 1,
+                 perfect_rounds = dictation_stats.perfect_rounds + EXCLUDED.perfect_rounds""",
+            user_id, 1 if perfect else 0
+        )
+
+
+async def evaluate_achievements(user_id: int) -> list[dict]:
+    async with db_pool.acquire() as conn:
+        owned = {r["key"]: r["unlocked_at"] for r in await conn.fetch(
+            "SELECT key, unlocked_at FROM achievements WHERE user_id=$1", user_id)}
+        results, newly = [], []
+        for key, meta in ACHIEVEMENTS.items():
+            value = await meta["compute"](conn, user_id)
+            unlocked = value >= meta["target"]
+            if unlocked and key not in owned:
+                await conn.execute(
+                    "INSERT INTO achievements (user_id, key) VALUES ($1,$2) ON CONFLICT DO NOTHING",
+                    user_id, key
+                )
+                owned[key] = datetime.now(UTC)
+                newly.append(key)
+            results.append({
+                "key": key, "emoji": meta["emoji"], "title": meta["title"], "desc": meta["desc"],
+                "target": meta["target"], "value": min(value, meta["target"]),
+                "unlocked": key in owned,
+                "unlocked_at": owned[key].isoformat() if owned.get(key) else None,
+            })
+    for key in newly:
+        try:
+            m = ACHIEVEMENTS[key]
+            await bot.send_message(
+                user_id,
+                f"{m['emoji']} <b>Достижение открыто: {m['title']}!</b>\n{m['desc']}.",
+                parse_mode="HTML"
+            )
+        except Exception as e:
+            logging.error(f"achievement notify: {e}")
+    return results
+
+
+@api.get("/api/achievements")
+async def get_achievements(user_id: int = Depends(require_user)):
+    return await evaluate_achievements(user_id)
 
 @api.get("/api/activity")
 async def get_activity(user_id: int = Depends(require_user), days: int = Query(365)):
@@ -885,7 +1004,7 @@ async def dictation_next(user_id: int = Depends(require_user)):
     _prune_rounds()
     word, translation = await pick_dictation_word(user_id)
     rid = uuid.uuid4().hex
-    DICTATION_ROUNDS[rid] = {"user_id": user_id, "word": word, "translation": translation, "ts": time.time()}
+    DICTATION_ROUNDS[rid] = {"user_id": user_id, "word": word, "translation": translation, "ts": time.time(), "mistakes": 0, "pos": 0}
     return {"round_id": rid, "syllables": len(normalize_hangul(word)), "translation": translation}
 
 
@@ -901,12 +1020,34 @@ async def dictation_audio(round_id: str = Query(...), user_id: int = Depends(req
 
 @api.post("/api/dictation/check")
 async def dictation_check(data: dict, user_id: int = Depends(require_user)):
-    r = DICTATION_ROUNDS.get(data.get("round_id"))
-    if not r or r["user_id"] != user_id:
+    round_id = data.get("round_id")
+    answer = normalize_hangul(data.get("answer", ""))
+    rnd = DICTATION_ROUNDS.get(round_id)
+    if not rnd:
         raise HTTPException(status_code=404, detail="round not found")
-    given = normalize_hangul(data.get("answer") or "")
-    target = normalize_hangul(r["word"])
-    return {"correct": bool(given) and given == target, "target": r["word"], "translation": r["translation"]}
+    words = rnd.get("words") or []
+    if not words:
+        raise HTTPException(status_code=400, detail="empty round")
+    idx = data.get("index")
+    idx = int(idx) if idx is not None else int(rnd.get("pos", 0))
+    idx = max(0, min(len(words) - 1, idx))
+    target = normalize_hangul(words[idx].get("kr", ""))
+    correct = bool(answer) and answer == target
+    if not correct:
+        rnd["mistakes"] = int(rnd.get("mistakes", 0)) + 1
+    rnd["pos"] = idx + 1
+    done = rnd["pos"] >= len(words)
+    if done and not rnd.get("finished"):
+        rnd["finished"] = True
+        await record_dictation_round(user_id, rnd.get("mistakes", 0) == 0)
+        await bump_activity(user_id)
+    return {
+        "correct": correct,
+        "target": words[idx].get("kr", ""),
+        "translation": words[idx].get("ru", ""),
+        "done": done,
+        "mistakes": rnd.get("mistakes", 0),
+    }
 
 # --- Темы словаря ---
 @api.get("/api/topics")
