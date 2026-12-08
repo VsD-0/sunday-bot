@@ -4638,26 +4638,6 @@
                  '--tg-theme-button-color','--tg-theme-button-text-color']
                     .forEach(v => document.documentElement.style.removeProperty(v));
             }
-            window.toggleTheme = function () {
-                const next = document.documentElement.getAttribute('data-theme') === 'dark' ? 'light' : 'dark';
-                document.documentElement.setAttribute('data-theme', next);
-                store.set('theme', next);
-                if (!inTg) {
-                    ['--tg-theme-bg-color','--tg-theme-text-color','--tg-theme-hint-color',
-                     '--tg-theme-link-color','--tg-theme-secondary-bg-color',
-                     '--tg-theme-button-color','--tg-theme-button-text-color']
-                        .forEach(v => document.documentElement.style.removeProperty(v));
-                }
-                haptic('light');
-                showToast(next === 'dark' ? 'Тёмная тема' : 'Светлая тема');
-            };
-            const themeBtn = document.createElement('button');
-            themeBtn.textContent = '🌓 Тема';
-            themeBtn.style.cssText = 'width:100%;padding:10px 14px;border:none;border-radius:10px;' +
-                'background:var(--tg-theme-secondary-bg-color);color:var(--tg-theme-text-color);' +
-                'font-size:13px;font-weight:600;cursor:pointer;';
-            themeBtn.onclick = () => window.toggleTheme();
-            installBar.appendChild(themeBtn);
 
             window.doReset = async function () {
                 showToast('Сбрасываю кэш и Service Worker…');
