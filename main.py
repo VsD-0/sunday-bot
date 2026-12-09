@@ -26,7 +26,7 @@ import time
 import unicodedata
 import uuid
 from datetime import UTC, date, datetime, timedelta
-from urllib.parse import parse_qsl
+from urllib.parse import parse_qsl, quote
 
 import asyncpg
 import edge_tts
@@ -3834,6 +3834,87 @@ async def report_callback(cb: types.CallbackQuery, state: FSMContext):
             report_settings_text(s), parse_mode="HTML", reply_markup=report_settings_keyboard(s))
     except TelegramBadRequest:
         pass
+
+# ============================================
+# INLINE-РЕЖИМ (@sunday_vsd_bot слово в любом чате)
+# ============================================
+PUBLIC_URL = os.getenv("PUBLIC_URL", "https://sunday-bot-yg41.onrender.com")
+INLINE_CACHE = {}
+INLINE_SEED = {
+    "안녕하세요": "здравствуйте", "감사합니다": "спасибо", "사랑해요": "я тебя люблю",
+    "물": "вода", "커피": "кофе", "학생": "студент", "선생님": "учитель",
+    "спасибо": "감사합니다", "здравствуйте": "안녕하세요", "вода": "물",
+    "кофе": "커피", "студент": "학생", "учитель": "선생님", "я тебя люблю": "사랑해요",
+}
+
+
+async def llm_inline(text: str, direction: str) -> str:
+    prompt = (
+        f"Переведи корейское слово/фразу на русский: {text}. Ответь строго одной строкой: русский перевод."
+        if direction == "ko" else
+        f"Переведи русское слово/фразу на корейский: {text}. Ответь строго одной строкой: корейское слово/фраза (хангыль)."
+    )
+    try:
+        resp = await client.chat.completions.create(
+            model=MODEL_NAME, messages=[{"role": "user", "content": prompt}],
+            temperature=0.2, max_tokens=60)
+        return (resp.choices[0].message.content or "").strip()
+    except Exception as e:
+        logging.error(f"inline llm: {e}")
+        return ""
+
+
+async def inline_translate(query: str):
+    q = query.strip()
+    if not q:
+        return None
+    if q in INLINE_CACHE:
+        return INLINE_CACHE[q]
+    m = HANGUL_RE.search(q)
+    if m:
+        ko = m.group(0)
+        ru = INLINE_SEED.get(ko) or await llm_inline(ko, "ko")
+        result = (ko, ru)
+    else:
+        ru = q.lower()
+        ko = INLINE_SEED.get(ru) or await llm_inline(ru, "ru")
+        result = (ko, ru)
+    if result[0] and result[1]:
+        INLINE_CACHE[q] = result
+    return result
+
+@dp.inline_query()
+async def inline_handler(inline_query: types.InlineQuery):
+    q = (inline_query.query or "").strip()
+    results = []
+    if q:
+        tr = await inline_translate(q)
+        if tr and tr[0] and tr[1]:
+            ko, ru = tr
+            tts_url = f"{PUBLIC_URL}/api/tts?text={quote(ko)}&lang=ko"
+            results.append(types.InlineQueryResultArticle(
+                id="tr", title=f"{ko} — {ru}",
+                description="Нажми, чтобы отправить перевод в чат",
+                input_message_content=types.InputTextMessageContent(
+                    message_text=f"🇰🇷 <b>{ko}</b> — 🇷🇺 {ru}\n<i>через @sunday_vsd_bot</i>",
+                    parse_mode="HTML"),
+            ))
+            results.append(types.InlineQueryResultAudio(
+                id="vo", audio_url=tts_url, title=f"🔊 {ko}",
+                performer="Sunday", caption=f"{ko} — {ru}",
+            ))
+    if not results:
+        for i, (k, r) in enumerate(list(INLINE_SEED.items())[:6]):
+            results.append(types.InlineQueryResultArticle(
+                id=f"s{i}", title=f"{k} — {r}",
+                description="Подсказка: введи своё слово",
+                input_message_content=types.InputTextMessageContent(
+                    message_text=f"🇰🇷 <b>{k}</b> — 🇷🇺 {r}", parse_mode="HTML"),
+            ))
+    await inline_query.answer(
+        results, cache_time=300, is_personal=False,
+        switch_pm_text="Открыть Sunday", switch_pm_parameter="inline",
+    )
 
 @dp.message(F.text)
 async def chat_handler(message: types.Message, state: FSMContext) -> None:
