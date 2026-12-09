@@ -311,6 +311,14 @@ async def init_db():
             )
         """)
         await conn.execute("""
+            CREATE TABLE IF NOT EXISTS group_quiz_stats (
+                user_id BIGINT PRIMARY KEY,
+                rounds INTEGER NOT NULL DEFAULT 0,
+                correct INTEGER NOT NULL DEFAULT 0,
+                wins INTEGER NOT NULL DEFAULT 0
+            )
+        """)
+        await conn.execute("""
             CREATE TABLE IF NOT EXISTS friend_circles (
                 id SERIAL PRIMARY KEY,
                 code TEXT UNIQUE NOT NULL,
@@ -3263,6 +3271,125 @@ async def exam_answer_handler(message: types.Message, state: FSMContext):
         logging.error(f"certificate: {e}")
     await bump_activity(uid)
     await message.answer("Главное меню.", reply_markup=get_main_keyboard())
+
+# ============================================
+# ГРУППОВОЙ РЕЖИМ (викторина в общем чате)
+# ============================================
+GROUP_QUIZ = {}
+
+
+def group_pool(count: int = 10):
+    seen, out = set(), []
+    for meta in TOPICS.values():
+        for kr, ru in meta["words"]:
+            if kr not in seen:
+                seen.add(kr)
+                out.append({"word": kr, "translation": ru})
+    random.shuffle(out)
+    return out[:count]
+
+
+def group_leaderboard_lines(scores: dict) -> list:
+    items = sorted(scores.items(), key=lambda kv: kv[1]["pts"], reverse=True)
+    medals = ["🥇", "🥈", "🥉"]
+    return [
+        f"{medals[i] if i < 3 else f'{i + 1}.'} {s['name']} — {s['pts']:g}"
+        for i, (_, s) in enumerate(items)
+    ]
+
+
+async def send_group_question(message: types.Message, cid: int):
+    g = GROUP_QUIZ[cid]
+    it = g["pool"][g["idx"]]
+    sent = await message.answer(
+        f"❓ {g['idx'] + 1}/{len(g['pool'])}: <b>{it['word']}</b>\n<i>отвечайте текстом в чат</i>",
+        parse_mode="HTML"
+    )
+    g["question_msg"] = sent.message_id
+    try:
+        path = await generate_voice(it["word"])
+        await message.answer_voice(voice=FSInputFile(path))
+        os.remove(path)
+    except Exception as e:
+        logging.error(f"group voice: {e}")
+
+
+async def finish_group_quiz(message: types.Message, cid: int):
+    g = GROUP_QUIZ.pop(cid, None)
+    if not g:
+        return
+    await message.answer(
+        "🏁 <b>Викторина завершена!</b>\n" + "\n".join(group_leaderboard_lines(g["scores"])),
+        parse_mode="HTML"
+    )
+    top_uid = max(g["scores"], key=lambda u: g["scores"][u]["pts"]) if g["scores"] else None
+    async with db_pool.acquire() as conn:
+        for uid, s in g["scores"].items():
+            await conn.execute(
+                """INSERT INTO group_quiz_stats (user_id, rounds, correct, wins) VALUES ($1,1,$2,$3)
+                   ON CONFLICT (user_id) DO UPDATE SET
+                     rounds = group_quiz_stats.rounds + 1,
+                     correct = group_quiz_stats.correct + EXCLUDED.correct,
+                     wins = group_quiz_stats.wins + EXCLUDED.wins""",
+                uid, int(s["pts"]), 1 if uid == top_uid else 0
+            )
+            await bump_activity(uid)
+
+
+@dp.message(Command("kviz"))
+async def group_quiz_start(message: types.Message):
+    if message.chat.type not in ("group", "supergroup"):
+        await message.answer("👥 Групповой режим работает в групповых чатах: добавь бота в группу и запусти /kviz там.")
+        return
+    cid = message.chat.id
+    if cid in GROUP_QUIZ:
+        await message.answer("⏳ Викторина уже идёт. Дождись конца или отправь /stopquiz.")
+        return
+    pool = group_pool(10)
+    GROUP_QUIZ[cid] = {"pool": pool, "idx": 0, "scores": {}}
+    await message.answer(
+        f"👥 <b>Групповая викторина стартует!</b> {len(pool)} вопросов.\n"
+        "Кто первый верно ответит текстом — тот и получает балл.",
+        parse_mode="HTML"
+    )
+    await send_group_question(message, cid)
+
+
+@dp.message(Command("stopquiz"))
+async def group_quiz_stop(message: types.Message):
+    cid = message.chat.id
+    if GROUP_QUIZ.pop(cid, None):
+        await message.answer("⏹ Викторина остановлена.")
+    else:
+        await message.answer("Викторина не идёт.")
+
+
+@dp.message(lambda m: m.chat.type in ("group", "supergroup") and m.chat.id in GROUP_QUIZ, F.text)
+async def group_quiz_answer(message: types.Message):
+    cid = message.chat.id
+    g = GROUP_QUIZ.get(cid)
+    if not g:
+        return
+    text = (message.text or "").strip()
+    if text.startswith("/"):
+        return
+    it = g["pool"][g["idx"]]
+    kind = match_quality(text, it["translation"])
+    uid = message.from_user.id
+    name = message.from_user.first_name or "Игрок"
+    rec = g["scores"].setdefault(uid, {"name": name, "pts": 0.0})
+    if kind == "correct":
+        rec["pts"] += 1
+        await message.answer(f"✅ {name} +1! {it['word']} — {it['translation']}")
+        g["idx"] += 1
+        if g["idx"] < len(g["pool"]):
+            await send_group_question(message, cid)
+        else:
+            await finish_group_quiz(message, cid)
+    elif kind == "almost":
+        await message.answer(f"🤔 {name}: почти, продолжайте.")
+    else:
+        await message.answer(f"❌ {name}: мимо.")
 
 @dp.message(F.text, lambda msg: match_context(msg.text or "") is not None)
 async def context_word_handler(message: types.Message, state: FSMContext):
