@@ -946,8 +946,10 @@
     <!-- ============================================ -->
     <div id="vocab" class="section active">
         <h2>Мои слова</h2>
-        <div class="search-wrap">
-            <input type="text" id="search-input" class="dict-input" placeholder="Поиск: слово, перевод, транслит, буквы (ㄱ, )..." autocomplete="off" autocapitalize="off" spellcheck="false">
+        <div class="search-wrap" style="margin-bottom:12px;">
+            <input type="text" id="search" placeholder="Поиск: слово, перевод, транслит, буквы (ㄸ, )..."
+                   oninput="onSearchInput()"
+                   style="width:100%; padding:10px; border-radius:8px; border:1px solid var(--tg-theme-hint-color); margin-bottom:0;">
             <div id="search-dropdown" class="search-dropdown" style="display:none"></div>
         </div>
         <div class="vocab-tools">
@@ -4076,16 +4078,13 @@
         }
 
         // ===== ПОИСК С АВТОДОПОЛНЕНИЕМ =====
-        const SEARCH_DEBOUNCE = 120;
         let searchTimer = null;
-
-        function escapeHtml(s) {
+        function searchEscape(s) {
             return String(s || '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
         }
         function jamoOf(word) {
-            const clean = normalize_hangul(word);
             const out = [];
-            for (const ch of clean) {
+            for (const ch of (word || '')) {
                 const code = ch.codePointAt(0);
                 if (code < 0xAC00 || code > 0xD7A3) { out.push(ch); continue; }
                 const v = code - 0xAC00;
@@ -4097,65 +4096,56 @@
             return out.join('');
         }
         function searchWords(query) {
-            if (!query) return [];
-            const q = query.toLowerCase().trim();
-            const qNorm = normalize_hangul(q);
-            const isJamo = /^[ㄱ-ㅎㅏ-ㅣ]+$/.test(q);
+            const raw = (query || '').trim();
+            if (!raw) return [];
+            const q = raw.toLowerCase();
+            const isJamo = /^[ㄱ-ㅎㅏ-ㅣ]+$/.test(raw);
             const results = [];
             for (const w of allWords) {
                 const kr = extractKorean(w.word) || '';
-                const krNorm = normalize_hangul(kr);
                 const ru = (w.translation || '').toLowerCase();
                 const rom = romanize(kr).toLowerCase();
                 const jamo = jamoOf(kr);
                 let score = 0, match = '';
-                if (krNorm && krNorm.includes(qNorm)) { score = 10; match = 'kr'; }
+                if (kr && kr.includes(raw)) { score = 10; match = 'kr'; }
                 else if (ru.includes(q)) { score = 8; match = 'ru'; }
                 else if (rom.includes(q)) { score = 6; match = 'rom'; }
-                else if (isJamo && jamo.includes(q)) { score = 4; match = 'jamo'; }
+                else if (isJamo && jamo.includes(raw)) { score = 4; match = 'jamo'; }
                 if (score > 0) results.push({ w, score, match });
             }
             results.sort((a, b) => b.score - a.score || (a.w.word || '').localeCompare(b.w.word || ''));
             return results.slice(0, 10);
         }
         function highlightText(text, query) {
-            if (!query) return escapeHtml(text);
+            if (!query) return searchEscape(text);
             const q = query.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-            return escapeHtml(text).replace(new RegExp(q, 'gi'), m => `<mark>${m}</mark>`);
+            return searchEscape(text).replace(new RegExp(q, 'gi'), m => `<mark>${m}</mark>`);
         }
         function renderSearchDropdown(results, query) {
             const dd = document.getElementById('search-dropdown');
-            if (!results.length) {
-                dd.innerHTML = '<div class="search-empty">Ничего не найдено</div>';
-                dd.style.display = 'block';
-                return;
-            }
+            if (!dd) return;
+            if (!results.length) { dd.innerHTML = '<div class="search-empty">Ничего не найдено</div>'; dd.style.display = 'block'; return; }
             dd.innerHTML = results.map(r => {
                 const kr = extractKorean(r.w.word) || '';
                 const rom = romanize(kr);
-                let display;
-                if (r.match === 'kr') display = highlightText(kr, query);
-                else if (r.match === 'ru') display = highlightText(r.w.translation || '', query);
-                else if (r.match === 'rom') display = highlightText(rom, query);
-                else display = escapeHtml(kr);
+                const display = r.match === 'kr' ? highlightText(kr, query)
+                    : r.match === 'ru' ? highlightText(r.w.translation || '', query)
+                    : r.match === 'rom' ? highlightText(rom, query)
+                    : searchEscape(kr);
                 return `<div class="search-item" data-id="${r.w.id}">
-                    <div style="flex:1">
-                        <div class="kr">${display}</div>
-                        <div class="roman">${escapeHtml(rom)}</div>
-                    </div>
+                    <div style="flex:1"><div class="kr">${display}</div><div class="roman">${searchEscape(rom)}</div></div>
                     <div class="ru">${highlightText(r.w.translation || '', query)}</div>
                 </div>`;
             }).join('');
-            dd.querySelectorAll('.search-item').forEach(el => {
-                el.onclick = () => goToWord(Number(el.dataset.id));
-            });
+            dd.querySelectorAll('.search-item').forEach(el => { el.onclick = () => goToWord(Number(el.dataset.id)); });
             dd.style.display = 'block';
         }
         function goToWord(id) {
-            document.getElementById('search-dropdown').style.display = 'none';
-            document.getElementById('search-input').value = '';
-            const vocabTab = document.querySelector('.tab[data-section="vocab"]');
-            if (vocabTab && !vocabTab.classList.contains('active')) vocabTab.click();
+            const dd = document.getElementById('search-dropdown'); if (dd) dd.style.display = 'none';
+            const inp = document.getElementById('search'); if (inp) inp.value = '';
+            if (typeof filterVocab === 'function') filterVocab();
+            const tab = document.querySelector('.tab[data-section="vocab"]');
+            if (tab && !tab.classList.contains('active')) tab.click();
             setTimeout(() => {
                 const row = document.querySelector(`tr[data-word-id="${id}"]`);
                 if (row) {
@@ -4163,18 +4153,17 @@
                     row.classList.add('search-highlight');
                     setTimeout(() => row.classList.remove('search-highlight'), 1600);
                 } else {
-                    showToast('Слово не найдено в текущем фильтре');
+                    showToast('Слово скрыто фильтром темы/уровня');
                 }
             }, 120);
         }
         function onSearchInput() {
-            const q = document.getElementById('search-input').value;
+            const q = document.getElementById('search').value;
+            if (typeof filterVocab === 'function') filterVocab();
             clearTimeout(searchTimer);
-            if (!q.trim()) { document.getElementById('search-dropdown').style.display = 'none'; return; }
-            searchTimer = setTimeout(() => {
-                const results = searchWords(q);
-                renderSearchDropdown(results, q);
-            }, SEARCH_DEBOUNCE);
+            const dd = document.getElementById('search-dropdown');
+            if (!q.trim()) { if (dd) dd.style.display = 'none'; return; }
+            searchTimer = setTimeout(() => renderSearchDropdown(searchWords(q), q), 120);
         }
         document.addEventListener('click', (e) => {
             if (!e.target.closest('.search-wrap')) {
@@ -4956,8 +4945,6 @@
             await initAuth();
             applyTheme();
             loadVocabulary();
-            const si = document.getElementById('search-input');
-            if (si) si.addEventListener('input', onSearchInput);
             loadCards();
             loadStats();
             loadChallenge();
