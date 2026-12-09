@@ -301,6 +301,16 @@ async def init_db():
             "CREATE INDEX IF NOT EXISTS idx_context_user ON context_words (user_id, created_at DESC, id DESC)"
         )
         await conn.execute("""
+            CREATE TABLE IF NOT EXISTS exam_results (
+                id BIGSERIAL PRIMARY KEY,
+                user_id BIGINT NOT NULL,
+                day DATE NOT NULL DEFAULT (now() AT TIME ZONE 'UTC')::date,
+                score REAL NOT NULL,
+                total INTEGER NOT NULL,
+                percent INTEGER NOT NULL
+            )
+        """)
+        await conn.execute("""
             CREATE TABLE IF NOT EXISTS friend_circles (
                 id SERIAL PRIMARY KEY,
                 code TEXT UNIQUE NOT NULL,
@@ -1740,6 +1750,7 @@ MENU_LABELS = {
     "🎲 Случайное слово", "📚 Мои слова", "🔄 Повторить слова",
     "🔔 Напоминания", "📱 Приложение", "🗂 Темы", "🎧 Аудио-повторы",
     "👂 Аудирование", "📕 Ошибки", "🌅 Слово дня", "🏅 Рейтинг", "📊 Отчёт",
+    "🎓 Экзамен",
 }
 DICTATION_ROUNDS: dict = {}
 
@@ -2975,6 +2986,7 @@ class BotStates(StatesGroup):
     waiting_for_sense = State()
     waiting_for_mistakes_review = State()
     waiting_for_circle_code = State()
+    waiting_for_exam_answer = State()
 
 
 # ============================================
@@ -2990,6 +3002,7 @@ def get_main_keyboard():
         [KeyboardButton(text="📝 Частицы"), KeyboardButton(text="👂 Аудирование")],
         [KeyboardButton(text="📕 Ошибки"), KeyboardButton(text="🌅 Слово дня")],
         [KeyboardButton(text="🏅 Рейтинг")], [KeyboardButton(text="📊 Отчёт")],
+        [KeyboardButton(text="🎓 Экзамен")],
     ]
     if MINI_APP_URL:
         rows.append([KeyboardButton(text="📱 Приложение", web_app=WebAppInfo(url=MINI_APP_URL))])
@@ -3080,6 +3093,176 @@ async def get_context_words(user_id: int) -> list[dict]:
             user_id)
     return [dict(r) for r in rows]
 
+
+# ============================================
+# РЕЖИМ «ЭКЗАМЕН» (20 слов, балл, сертификат)
+# ============================================
+EXAM_SIZE = 20
+EXAM_MIN_LEARNED = 10
+
+
+def exam_grade(percent: int) -> str:
+    if percent >= 90:
+        return "Отлично 🏆"
+    if percent >= 75:
+        return "Хорошо 🎉"
+    if percent >= 60:
+        return "Удовлетворительно 👍"
+    return "Стоит повторить 📚"
+
+
+def exam_percent(score: float, total: int) -> int:
+    return round(score / total * 100) if total else 0
+
+
+def _cert_font(size: int, bold: bool = False):
+    from PIL import ImageFont
+    paths = [
+        "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf" if bold else "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+        "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf" if bold else "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
+        "/System/Library/Fonts/Supplemental/Arial Bold.ttf" if bold else "/System/Library/Fonts/Supplemental/Arial.ttf",
+        "C:/Windows/Fonts/arialbd.ttf" if bold else "C:/Windows/Fonts/arial.ttf",
+    ]
+    for p in paths:
+        try:
+            return ImageFont.truetype(p, size)
+        except Exception:
+            continue
+    return ImageFont.load_default()
+
+
+def render_certificate_png(name, score, total, percent, grade, date_str, learned, streak) -> str:
+    from PIL import Image, ImageDraw
+    W, H = 1200, 850
+    BG, GOLD, JADE, VERM, TEXT, HINT = (13, 18, 32), (245, 196, 81), (79, 209, 165), (232, 84, 75), (244, 237, 224), (147, 160, 192)
+    img = Image.new("RGB", (W, H), BG)
+    d = ImageDraw.Draw(img)
+    d.rectangle([30, 30, W - 30, H - 30], outline=GOLD, width=6)
+    d.rectangle([48, 48, W - 48, H - 48], outline=JADE, width=2)
+
+    def center(y, text, font, fill):
+        w = d.textlength(text, font=font)
+        d.text(((W - w) / 2, y), text, font=font, fill=fill)
+
+    center(80, "SUNDAY · КОРЕЙСКИЙ ЯЗЫК", _cert_font(26, True), GOLD)
+    center(130, "СЕРТИФИКАТ", _cert_font(72, True), TEXT)
+    center(215, "о прохождении итогового экзамена", _cert_font(28), HINT)
+    center(290, f"Выдан: {name}", _cert_font(40, True), TEXT)
+    center(360, f"{score:g} / {total}", _cert_font(96, True), GOLD)
+    center(480, f"{percent}%  ·  {grade}", _cert_font(44, True), JADE)
+    center(560, f"Выучено слов: {learned}   ·   Стрик: {streak} дн.", _cert_font(30), HINT)
+    center(615, date_str, _cert_font(28), HINT)
+    cx, cy, r = W - 190, H - 190, 92
+    d.ellipse([cx - r, cy - r, cx + r, cy + r], outline=VERM, width=6)
+    d.ellipse([cx - r + 14, cy - r + 14, cx + r - 14, cy + r - 14], outline=VERM, width=2)
+    pw = d.textlength(f"{percent}%", font=_cert_font(44, True))
+    d.text((cx - pw / 2, cy - 30), f"{percent}%", font=_cert_font(44, True), fill=GOLD)
+    sw = d.textlength("EXAM", font=_cert_font(22, True))
+    d.text((cx - sw / 2, cy + 22), "EXAM", font=_cert_font(22, True), fill=VERM)
+    center(H - 90, "@sunday_vsd_bot", _cert_font(22), HINT)
+    path = tempfile.NamedTemporaryFile(delete=False, suffix=".png").name
+    img.save(path, "PNG")
+    return path
+
+
+async def send_exam_question(message: types.Message, pool: list, idx: int):
+    it = pool[idx]
+    await message.answer(
+        f"🎓 Вопрос {idx + 1}/{len(pool)}: <b>{it['word']}</b>\nПереведи на русский.",
+        parse_mode="HTML"
+    )
+
+
+async def start_exam(message: types.Message, state: FSMContext):
+    await state.clear()
+    async with db_pool.acquire() as conn:
+        rows = await conn.fetch(
+            "SELECT word, translation FROM vocabulary WHERE user_id=$1 AND interval>=4 ORDER BY random() LIMIT $2",
+            message.from_user.id, EXAM_SIZE)
+    if len(rows) < EXAM_MIN_LEARNED:
+        await message.answer(
+            f"🎓 Для экзамена нужно минимум {EXAM_MIN_LEARNED} выученных слов (interval≥4). Сейчас: {len(rows)}. Поднакопи и возвращайся!")
+        return
+    pool = [dict(r) for r in rows]
+    await state.set_state(BotStates.waiting_for_exam_answer)
+    await state.update_data(pool=pool, idx=0, score=0.0, correct=0, almost=0, wrong=0)
+    await message.answer(f"🎓 <b>Экзамен начался!</b> {len(pool)} слов, без подсказок. Поехали.")
+    await send_exam_question(message, pool, 0)
+
+
+@dp.message(Command("exam"))
+async def exam_command(message: types.Message, state: FSMContext):
+    await start_exam(message, state)
+
+
+@dp.message(lambda msg: msg.text == "🎓 Экзамен")
+async def exam_button(message: types.Message, state: FSMContext):
+    await start_exam(message, state)
+
+
+@dp.message(StateFilter(BotStates.waiting_for_exam_answer), F.text)
+async def exam_answer_handler(message: types.Message, state: FSMContext):
+    text = (message.text or "").strip()
+    if text in MENU_LABELS:
+        await state.clear()
+        await message.answer("🎓 Экзамен прерван.", reply_markup=get_main_keyboard())
+        return
+    data = await state.get_data()
+    pool = data.get("pool") or []
+    idx = data.get("idx", 0)
+    if not pool or idx >= len(pool):
+        await state.clear()
+        await message.answer("Экзамен уже завершён.", reply_markup=get_main_keyboard())
+        return
+    it = pool[idx]
+    kind = match_quality(text, it["translation"])
+    score = data.get("score", 0.0)
+    correct, almost, wrong = data.get("correct", 0), data.get("almost", 0), data.get("wrong", 0)
+    if kind == "correct":
+        score += 1
+        correct += 1
+        await message.answer(f"✅ Верно: {it['word']} — {it['translation']}")
+    elif kind == "almost":
+        score += 0.5
+        almost += 1
+        await message.answer(f"🤔 Почти. Точно: {it['translation']}")
+    else:
+        wrong += 1
+        await message.answer(f"❌ Неверно. Правильно: {it['translation']}")
+    idx += 1
+    await state.update_data(idx=idx, score=score, correct=correct, almost=almost, wrong=wrong)
+    if idx < len(pool):
+        await send_exam_question(message, pool, idx)
+        return
+    await state.clear()
+    total = len(pool)
+    percent = exam_percent(score, total)
+    grade = exam_grade(percent)
+    uid = message.from_user.id
+    async with db_pool.acquire() as conn:
+        await conn.execute(
+            "INSERT INTO exam_results (user_id, score, total, percent) VALUES ($1,$2,$3,$4)",
+            uid, score, total, percent)
+        name = await conn.fetchval("SELECT display_name FROM user_settings WHERE user_id=$1", uid)
+        learned = await conn.fetchval("SELECT COUNT(*) FROM vocabulary WHERE user_id=$1 AND interval>=4", uid)
+        streak = await _active_streak(conn, uid)
+    name = name or message.from_user.first_name or "Ученик"
+    date_str = datetime.now(UTC).strftime("%d.%m.%Y")
+    await message.answer(
+        f"🎓 <b>Экзамен завершён!</b>\n"
+        f"Балл: <b>{score:g} / {total}</b> ({percent}%)\n"
+        f"✅ {correct} · 🤔 {almost} · ❌ {wrong}\n"
+        f"Оценка: <b>{grade}</b>",
+        parse_mode="HTML"
+    )
+    try:
+        path = render_certificate_png(name, score, total, percent, grade, date_str, learned or 0, streak)
+        await message.answer_photo(photo=FSInputFile(path), caption=f"🎓 Сертификат Sunday · {percent}% · {date_str}")
+        os.remove(path)
+    except Exception as e:
+        logging.error(f"certificate: {e}")
+    await bump_activity(uid)
+    await message.answer("Главное меню.", reply_markup=get_main_keyboard())
 
 @dp.message(F.text, lambda msg: match_context(msg.text or "") is not None)
 async def context_word_handler(message: types.Message, state: FSMContext):
