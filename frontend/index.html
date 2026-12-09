@@ -330,6 +330,8 @@
         .search-highlight { animation: searchPulse 1.6s ease; }
         @keyframes searchPulse { 0%,100% { background: transparent; } 30% { background: rgba(245,197,24,.3); } }
         .search-empty { padding: 14px; text-align: center; color: var(--tg-theme-hint-color); font-size: 13px; }
+        .offline-banner { background: rgba(245,166,35,.15); border: 1px solid rgba(245,166,35,.5); color: var(--tg-theme-text-color); border-radius: 10px; padding: 10px 12px; font-size: 13px; margin-bottom: 10px; }
+        .offline-row { display: flex; align-items: center; gap: 10px; margin-bottom: 10px; font-size: 12px; color: var(--tg-theme-hint-color); }
         .cards-empty { text-align: center; padding: 40px 20px; color: var(--tg-theme-hint-color); }
         .cards-empty .emoji { font-size: 48px; margin-bottom: 16px; }
         .cards-audio-bar { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin: 0 0 12px; }
@@ -1223,6 +1225,8 @@
     <!-- ============================================ -->
     <div id="quiz" class="section">
         <h2>Проверка знаний</h2>
+        <div id="offline-banner" class="offline-banner" style="display:none">📴 Офлайн-режим: квиз работает локально, результаты синхронизируются при подключении.</div>
+        <div class="offline-row"><span id="offline-badge"></span><button id="offline-sync" class="pron-btn ghost" style="display:none" onclick="flushOfflineQueue()">🔄 Синхронизировать</button></div>
         <div class="quiz-modes">
             <button id="mode-words" class="audio-toggle" aria-pressed="true" onclick="setQuizMode('words')">🎯 Слова и фразы</button>
             <button id="mode-particles" class="audio-toggle" aria-pressed="false" onclick="setQuizMode('particles')">📝 Частицы</button>
@@ -4424,6 +4428,106 @@
             }
         });
 
+        // ===== ОФЛАЙН-ОЧЕРЕДЬ И СИНХРОНИЗАЦИЯ =====
+        const OQ_KEY = 'sunday_offline_queue';
+        const OQ_SKIP = ['/api/session/beat'];
+        function oqRead() { try { return JSON.parse(localStorage.getItem(OQ_KEY)) || []; } catch (e) { return []; } }
+        function oqWrite(a) { localStorage.setItem(OQ_KEY, JSON.stringify(a)); updateOfflineUI(); }
+        function enqueueOffline(url, payload) { const a = oqRead(); a.push({ url, payload, ts: Date.now() }); oqWrite(a); }
+        let __flushing = false;
+        async function flushOfflineQueue() {
+            if (__flushing || !navigator.onLine || !userId) { updateOfflineUI(); return; }
+            const a = oqRead(); if (!a.length) { updateOfflineUI(); return; }
+            __flushing = true;
+            const remaining = [];
+            for (const item of a) {
+                try {
+                    const r = await fetch(item.url, { method: 'POST', headers: { 'Content-Type': 'application/json', ...authHeaders() }, body: JSON.stringify(item.payload) });
+                    if (!r.ok) throw new Error('HTTP ' + r.status);
+                } catch (e) { remaining.push(item); }
+            }
+            const synced = a.length - remaining.length;
+            oqWrite(remaining);
+            __flushing = false;
+            if (synced > 0) showToast('✅ Синхронизировано результатов: ' + synced);
+            updateOfflineUI();
+        }
+        function updateOfflineUI() {
+            const n = oqRead().length;
+            const badge = document.getElementById('offline-badge');
+            const banner = document.getElementById('offline-banner');
+            const sync = document.getElementById('offline-sync');
+            if (badge) badge.textContent = n ? ('⏳ ожидают синхронизации: ' + n) : '';
+            if (banner) banner.style.display = navigator.onLine ? 'none' : 'block';
+            if (sync) sync.style.display = (n && navigator.onLine) ? 'inline-block' : 'none';
+        }
+        // Перехватываем POST к API: офлайн → в очередь, при ошибке сети → в очередь.
+        const __origFetch = window.fetch.bind(window);
+        window.fetch = function (input, init) {
+            const url = typeof input === 'string' ? input : (input && input.url) || '';
+            const method = ((init && init.method) || (typeof input !== 'string' && input.method) || 'GET').toUpperCase();
+            if (method === 'POST' && url.startsWith(API_URL) && !OQ_SKIP.some(s => url.includes(s))) {
+                let payload = null;
+                try { payload = init && typeof init.body === 'string' ? JSON.parse(init.body) : null; } catch (e) { payload = null; }
+                if (payload) {
+                    if (!navigator.onLine) {
+                        enqueueOffline(url, payload);
+                        return Promise.resolve(new Response(JSON.stringify({ queued: true, offline: true }), { status: 202, headers: { 'Content-Type': 'application/json' } }));
+                    }
+                    return __origFetch(input, init).catch(() => {
+                        enqueueOffline(url, payload);
+                        return new Response(JSON.stringify({ queued: true, offline: true }), { status: 202, headers: { 'Content-Type': 'application/json' } });
+                    });
+                }
+            }
+            return __origFetch(input, init);
+        };
+        window.addEventListener('online', () => { updateOfflineUI(); flushOfflineQueue(); });
+        window.addEventListener('offline', updateOfflineUI);
+        setInterval(() => { if (navigator.onLine) flushOfflineQueue(); }, 30000);
+
+        // ===== ЛОКАЛЬНЫЙ ГЕНЕРАТОР ЧАСТИЦ (офлайн) =====
+        const P_PAIRS = { topic: ['은', '는'], subject: ['이', '가'], object: ['을', '를'] };
+        const P_ROLE_RU = { topic: 'тема (о чём говорим)', subject: 'подлежащее (кто/что делает)', object: 'дополнение (кого/что)' };
+        const P_TEMPLATES = {
+            topic: [['___ 제 친구예요.', '___ мой друг.'], ['___ 정말 재미있어요.', '___ очень интересное.'], ['___ 오늘 아주 신선해요.', '___ сегодня очень свежее.']],
+            subject: [['___ 필요해요.', 'Нужен/нужна ___.'], ['___ 여기서 멈춰요.', '___ останавливается здесь.'], ['___ 맛있게 보여요.', '___ выглядит вкусно.']],
+            object: [['___ 주문할게요.', 'Закажу ___.'], ['___ 좋아해요.', 'Люблю ___.'], ['___ 매일 마셔요.', 'Пью ___ каждый день.']]
+        };
+        const P_SEED = [['학생', 'студент'], ['선생님', 'учитель'], ['커피', 'кофе'], ['물', 'вода'], ['빵', 'хлеб'], ['사과', 'яблоко'], ['책', 'книга'], ['영화', 'фильм'], ['친구', 'друг'], ['가족', 'семья'], ['학교', 'школа'], ['회사', 'компания'], ['우유', 'молоко'], ['차', 'чай'], ['집', 'дом'], ['사람', 'человек']];
+        function pHasFinal(word) {
+            const clean = (word || '').replace(/[^가-힣]/g, '');
+            const ch = clean.slice(-1); if (!ch) return false;
+            const c = ch.codePointAt(0); if (c < 0xAC00 || c > 0xD7A3) return false;
+            return (c - 0xAC00) % 28 !== 0;
+        }
+        function pCorrect(word, role) { const p = P_PAIRS[role]; return pHasFinal(word) ? p[0] : p[1]; }
+        function pExplanation(word, role, chosen) {
+            const p = P_PAIRS[role];
+            const ending = pHasFinal(word) ? 'согласный (пакчим)' : 'гласный';
+            let base = `Слово «${word}» заканчивается на ${ending}, а в роли «${P_ROLE_RU[role]}» пара ${p[0]}/${p[1]} даёт форму «${pCorrect(word, role)}» (${p[0]} после согласных, ${p[1]} после гласных).`;
+            if (chosen && chosen !== pCorrect(word, role)) base += ` Форма «${chosen}» ставится после ${['은', '이', '을'].includes(chosen) ? 'согласных' : 'гласных'}, поэтому здесь она не подходит.`;
+            return base;
+        }
+        function pBuildItem(noun, translation) {
+            const roles = Object.keys(P_PAIRS);
+            const role = roles[Math.floor(Math.random() * roles.length)];
+            const tpl = P_TEMPLATES[role][Math.floor(Math.random() * P_TEMPLATES[role].length)];
+            const correct = pCorrect(noun, role);
+            const pair = P_PAIRS[role];
+            const wrongSame = correct === pair[0] ? pair[1] : pair[0];
+            const other = roles.filter(r => r !== role)[Math.floor(Math.random() * 2)];
+            const wrongOther = pCorrect(noun, other);
+            const options = [...new Set([correct, wrongSame, wrongOther])].sort(() => Math.random() - 0.5);
+            return { noun, translation, role, role_ru: P_ROLE_RU[role], sentence_kr: noun + '___' + tpl[0], sentence_ru: tpl[1], options, correct, explanation: pExplanation(noun, role) };
+        }
+        function localParticleItems(count) {
+            let pool = (allWords || []).map(w => [extractKorean(w.word), w.translation]).filter(x => x[0]);
+            if (pool.length < count) pool = pool.concat(P_SEED.filter(s => !pool.some(p => p[0] === s[0])));
+            pool = pool.slice().sort(() => Math.random() - 0.5).slice(0, count);
+            return pool.map(p => pBuildItem(p[0], p[1]));
+        }
+
         // ===== УПРАЖНЕНИЯ НА ЧАСТИЦЫ =====
         let quizMode = 'words';
         let particleItems = [], particleIndex = 0, particleScore = 0, particleAnswered = false;
@@ -4441,13 +4545,13 @@
             if (!userId) { renderLoginPrompt('particle-content'); return; }
             const box = document.getElementById('particle-content');
             box.innerHTML = '<p class="loading">Загрузка…</p>';
-            try {
-                particleItems = await fetchJSON(`${API_URL}/api/grammar/particles?user_id=${userId}&count=8`);
-                particleIndex = 0; particleScore = 0;
-                renderParticleQuestion();
-            } catch (e) {
-                box.innerHTML = `<p class="error">Упражнения недоступны: ${e.message}</p>`;
+            let items = null;
+            if (navigator.onLine) {
+                try { items = await fetchJSON(`${API_URL}/api/grammar/particles?user_id=${userId}&count=8`); } catch (e) { items = null; }
             }
+            if (!items || !items.length) items = localParticleItems(8);
+            particleItems = items; particleIndex = 0; particleScore = 0;
+            renderParticleQuestion();
         }
         function renderParticleQuestion() {
             const box = document.getElementById('particle-content');
@@ -5201,6 +5305,8 @@
             dictRenderComposer();
             await initAuth();
             setupWidget();
+            updateOfflineUI();
+            flushOfflineQueue();
             applyTheme();
             loadVocabulary();
             loadCards();
