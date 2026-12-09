@@ -1,0 +1,72 @@
+<!DOCTYPE html><html lang="ru"><head><meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#17212b"><link rel="manifest" href="./manifest.json">
+<link rel="icon" href="./icon.svg" type="image/svg+xml"><title>Sunday · виджет</title>
+<style>
+:root{--bg:#17212b;--s:#1e2a36;--s2:#232e3a;--line:rgba(244,237,224,.1);--t:#f4ede0;--h:#93a0c0;--jade:#4fd1a5;--gold:#f5c451;--blue:#5aa9f6;--grad:linear-gradient(135deg,#f5c451,#f59e3d 55%,#e8544b)}
+html[data-theme=light]{--bg:#f4ede0;--s:#fffaf1;--s2:#f6ecdb;--line:rgba(28,32,54,.12);--t:#1c2036;--h:#6b7390}
+*{box-sizing:border-box}body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;padding:14px;background:var(--bg);color:var(--t);font-family:'Segoe UI',Roboto,sans-serif}
+body::-webkit-scrollbar{width:9px}body::-webkit-scrollbar-thumb{background:var(--s2);border-radius:6px}
+.w{width:100%;max-width:400px;background:linear-gradient(160deg,var(--s),var(--bg));border:1px solid var(--line);border-radius:24px;padding:18px;box-shadow:0 24px 60px -28px rgba(0,0,0,.7)}
+.head{display:flex;justify-content:space-between;align-items:center;margin-bottom:14px}
+.brand{font-weight:800;letter-spacing:.14em;font-size:13px}
+.chip{display:flex;gap:6px;align-items:center;padding:6px 11px;border-radius:999px;font-weight:800;background:linear-gradient(135deg,rgba(245,196,81,.2),rgba(232,84,75,.18));border:1px solid rgba(245,196,81,.35);color:var(--gold)}
+.ib{width:34px;height:34px;border-radius:11px;border:1px solid var(--line);background:var(--s2);color:var(--t);cursor:pointer;font-size:15px}
+.card{background:var(--s2);border:1px solid var(--line);border-radius:18px;padding:16px}
+.lbl{font-size:10px;letter-spacing:.22em;color:var(--h);text-transform:uppercase;margin-bottom:6px}
+.row{display:flex;justify-content:space-between;gap:10px}
+.word{font-size:40px;font-weight:800;line-height:1.05}
+.roman{color:var(--blue);font-size:14px;margin-top:3px}
+.say{flex:none;width:44px;height:44px;border-radius:14px;border:none;background:var(--grad);color:#0d1220;font-size:19px;cursor:pointer}
+.tr{margin-top:10px;font-size:17px;font-weight:600}
+.ety{margin-top:7px;font-size:12.5px;color:var(--h);border-top:1px dashed var(--line);padding-top:8px}
+.stats{display:flex;gap:14px;align-items:center;margin:14px 2px}
+.week{display:flex;gap:6px;flex:1}.dot{height:8px;flex:1;border-radius:4px;background:var(--s2);border:1px solid var(--line)}
+.dot.on{background:linear-gradient(90deg,var(--jade),#2fa583);border-color:transparent}
+.due{font-size:12.5px;color:var(--h)}.due b{color:var(--gold)}
+.cta{margin-top:14px;width:100%;border:none;border-radius:16px;padding:15px;font-size:16px;font-weight:800;color:#0d1220;background:var(--grad);cursor:pointer}
+.foot{display:flex;justify-content:space-between;margin-top:11px;font-size:11px;color:var(--h)}
+.pill{padding:3px 9px;border-radius:999px;border:1px solid var(--line);background:var(--s2)}
+.pill.off{color:#e8544b}.pill.live{color:var(--jade)}
+</style></head><body>
+<main class="w">
+ <div class="head"><span class="brand">☀ SUNDAY</span>
+  <span style="display:flex;gap:8px"><button class="ib" id="snd">🔊</button><span class="chip">🔥 <span id="streak">0</span></span></span></div>
+ <section class="card"><div class="lbl">Слово дня</div>
+  <div class="row"><div><div class="word" id="word">—</div><div class="roman" id="roman"></div></div>
+  <button class="say" id="say">🔊</button></div>
+  <div class="tr" id="tr">—</div><div class="ety" id="ety" hidden></div></section>
+ <section class="stats"><div class="week" id="week"></div></section>
+ <div class="due" style="margin:0 2px">К повторению: <b id="due">0</b> · цель <span id="goal">500</span></div>
+ <button class="cta" id="rep">Повторить →</button>
+ <div class="foot"><span class="pill" id="st">обновление…</span><span id="up"></span></div>
+</main>
+<script>
+const AK='sunday_widget_auth';let sound=localStorage.getItem('sw_sound')!=='0',cur=null,au=null;
+document.documentElement.setAttribute('data-theme',localStorage.getItem('sw_theme')||'dark');
+function auth(){try{const a=JSON.parse(localStorage.getItem(AK));if(a&&a.uid)return a;}catch(e){}return null;}
+const A=auth(),API=(A&&A.api)||location.origin;
+function rom(s){return(s||'').replace(/[가-힣]/g,c=>{const C=['g','kk','n','d','tt','r','m','b','pp','s','ss','','j','jj','ch','k','t','p','h'],V=['a','ae','ya','yae','eo','e','yeo','ye','o','wa','wae','oe','yo','u','wo','we','wi','yu','eu','ui','i'],F=['','k','k','k','n','n','n','t','l','k','m','l','l','p','l','m','p','t','t','ng','t','t','k','t','p','t'];const n=c.charCodeAt(0)-0xAC00;return C[n/588|0]+V[(n%588)/28|0]+F[n%28];});}
+function st(t,c){const e=document.getElementById('st');e.textContent=t;e.className='pill'+(c?' '+c:'');}
+function render(d){cur=d;document.getElementById('word').textContent=d.word||'—';
+ document.getElementById('roman').textContent=rom(d.word);document.getElementById('tr').textContent=d.translation||'';
+ const et=document.getElementById('ety');if(d.etymology){et.hidden=false;et.textContent=d.etymology.slice(0,140);}else et.hidden=true;
+ document.getElementById('streak').textContent=d.streak||0;document.getElementById('due').textContent=d.due||0;
+ document.getElementById('goal').textContent=d.goal||500;
+ const w=document.getElementById('week');w.innerHTML='';for(let i=6;i>=0;i--){const x=document.createElement('div');x.className='dot'+((d.streak||0)>i?' on':'');w.appendChild(x);}
+ document.getElementById('up').textContent=new Date().toLocaleTimeString('ru-RU',{hour:'2-digit',minute:'2-digit'});
+ try{navigator.setAppBadge&&((d.streak||0)>0?navigator.setAppBadge(d.streak):navigator.clearAppBadge());}catch(e){}}
+async function load(){if(!A){st('не подключён','off');return;}st('обновление…');
+ try{const r=await fetch(`${API}/api/widget?user_id=${A.uid}`,{headers:A.headers||{},cache:'no-store'});
+  if(!r.ok)throw 0;render(await r.json());st('в сети','live');}
+ catch(e){try{const c=await caches.open('sunday-widget');const h=await c.match('./last');if(h){render(await h.json());st('офлайн · кэш','off');return;}}catch(x){}st('нет сети','off');}}
+document.getElementById('say').onclick=async()=>{if(!cur||!sound)return;try{if(au)au.pause();
+ const r=await fetch(`${API}/api/tts?text=${encodeURIComponent(cur.word)}&lang=ko`);au=new Audio(URL.createObjectURL(await r.blob()));await au.play();}catch(e){}};
+document.getElementById('rep').onclick=()=>location.href='index.html?source=pwa&tab=cards';
+document.getElementById('snd').onclick=e=>{sound=!sound;localStorage.setItem('sw_sound',sound?'1':'0');e.currentTarget.textContent=sound?'🔊':'🔇';};
+document.getElementById('snd').textContent=sound?'🔊':'🔇';
+document.addEventListener('visibilitychange',()=>{if(!document.hidden)load();});
+if('serviceWorker'in navigator){navigator.serviceWorker.register('./sw.js').then(r=>{if(A)r.active&&r.active.postMessage({type:'WIDGET_AUTH',auth:A});});
+ navigator.serviceWorker.addEventListener('message',e=>{if(e.data&&e.data.type==='WIDGET_DATA')render(e.data.data);});}
+load();setInterval(load,15*60*1000);
+</script></body></html>

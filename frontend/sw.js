@@ -1,8 +1,11 @@
-const VER = 'sunday-v10';
+const VER = 'sunday-v11';
 const STATIC = VER + '-static';
 const AUDIO = VER + '-audio';
 const DATA = VER + '-data';
-const SHELL_URLS = ['./', './index.html', './index.html?source=pwa', './manifest.json', './icon.svg'];
+const WIDGET = 'sunday-widget';
+const WAUTH = 'sunday-widget-auth';
+const KEEP = new Set([WIDGET, WAUTH]);
+const SHELL_URLS = ['./', './index.html', './index.html?source=pwa', './manifest.json', './icon.svg', './widget.html', './widget-ac.json'];
 
 const OFFLINE_SHELL = `<!doctype html><html lang="ru"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
@@ -45,7 +48,7 @@ self.addEventListener('install', event => {
 self.addEventListener('activate', event => {
     event.waitUntil((async () => {
         const keys = await caches.keys();
-        await Promise.all(keys.filter(k => !k.startsWith(VER)).map(k => caches.delete(k)));
+        await Promise.all(keys.filter(k => !k.startsWith(VER) && !KEEP.has(k)).map(k => caches.delete(k)));
         if (self.registration.navigationPreload) await self.registration.navigationPreload.disable();
         await self.clients.claim();
         await broadcast({ type: 'SW_VERSION', version: VER });
@@ -61,6 +64,15 @@ async function trim(name, max) {
 self.addEventListener('message', event => {
     const data = event.data || {};
     if (data.type === 'SKIP_WAITING') { self.skipWaiting(); return; }
+    if (data.type === 'WIDGET_AUTH') {
+        event.waitUntil((async () => {
+            const c = await caches.open(WAUTH);
+            await c.put('./auth', new Response(JSON.stringify(data.auth || {}), { headers: { 'Content-Type': 'application/json' } }));
+            await refreshWidget();
+        })());
+        return;
+    }
+    if (data.type === 'REFRESH_WIDGET') { event.waitUntil(refreshWidget()); return; }
     if (data.type === 'RESET') {
         event.waitUntil((async () => {
             const keys = await caches.keys();
@@ -95,6 +107,31 @@ self.addEventListener('message', event => {
     })());
 });
 
+async function readWidgetAuth() {
+    try { const c = await caches.open(WAUTH); const r = await c.match('./auth'); return r ? await r.json() : null; }
+    catch (e) { return null; }
+}
+async function refreshWidget() {
+    const auth = await readWidgetAuth();
+    if (!auth || !auth.uid) return;
+    try {
+        const res = await fetch(`${auth.api}/api/widget?user_id=${auth.uid}`, { headers: auth.headers || {} });
+        if (!res.ok) return;
+        const data = await res.json();
+        const c = await caches.open(WIDGET);
+        await c.put('./last', new Response(JSON.stringify(data), { headers: { 'Content-Type': 'application/json' } }));
+        try { if (self.widgets && self.widgets.updateByTag) await self.widgets.updateByTag('sunday-daily', { data }); } catch (e) {}
+        await broadcast({ type: 'WIDGET_DATA', data });
+    } catch (e) {}
+}
+self.addEventListener('periodicsync', e => { if (e.tag === 'sunday-widget') e.waitUntil(refreshWidget()); });
+self.addEventListener('sync', e => { if (e.tag === 'sunday-widget') e.waitUntil(refreshWidget()); });
+try {
+    self.addEventListener('widgetinstall', e => e.waitUntil(refreshWidget()));
+    self.addEventListener('widgetresume', e => e.waitUntil(refreshWidget()));
+    self.addEventListener('widgetupdate', e => e.waitUntil(refreshWidget()));
+} catch (e) {}
+
 self.addEventListener('fetch', event => {
     const req = event.request;
     if (req.method !== 'GET') return;
@@ -106,16 +143,22 @@ self.addEventListener('fetch', event => {
             // Кэшируем под ключом оболочки ТОЛЬКО саму оболочку,
             // иначе reset.html или любая другая HTML-страница затрёт её.
             const isShell = url.pathname.endsWith('/') || url.pathname.endsWith('/index.html');
+            const isWidget = url.pathname.endsWith('/widget.html');
             try {
                 const res = await fetch(req, { redirect: 'follow', cache: 'no-cache' });
                 const ct = (res && res.headers.get('content-type')) || '';
                 if (res && res.ok && ct.includes('text/html')) {
                     if (isShell) await cache.put('./index.html', res.clone());
+                    else if (isWidget) await cache.put('./widget.html', res.clone());
                     return res;
                 }
             } catch (e) { /* офлайн — уходим в кэш */ }
             if (isShell) {
                 const hit = await cache.match('./index.html') || await cache.match('./');
+                if (hit) return hit;
+            }
+            if (isWidget) {
+                const hit = await cache.match('./widget.html');
                 if (hit) return hit;
             }
             return new Response(OFFLINE_SHELL, {
@@ -139,6 +182,22 @@ self.addEventListener('fetch', event => {
                 }
                 return res;
             } catch (e) { return new Response('', { status: 504 }); }
+        })());
+        return;
+    }
+
+    if (url.pathname.includes('/api/widget')) {
+        event.respondWith((async () => {
+            const cache = await caches.open(WIDGET);
+            try {
+                const res = await fetch(req);
+                if (res && res.ok) { await cache.put('./last', res.clone()); return res; }
+                throw new Error('bad');
+            } catch (e) {
+                const hit = await cache.match('./last');
+                if (hit) return hit;
+                return new Response(JSON.stringify({ offline: true }), { status: 503, headers: { 'Content-Type': 'application/json' } });
+            }
         })());
         return;
     }

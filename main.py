@@ -1244,6 +1244,27 @@ async def get_activity(user_id: int = Depends(require_user), days: int = Query(3
         )
     return [{"day": r["day"].isoformat(), "actions": r["actions"]} for r in rows]
 
+@api.get("/api/widget")
+async def api_widget(user_id: int = Depends(require_user)):
+    async with db_pool.acquire() as conn:
+        day = await user_local_day(conn, user_id)
+    wd = await get_or_create_wordday(user_id, day)
+    mastered, total = await snapshot_today(user_id)
+    async with db_pool.acquire() as conn:
+        streak = await _active_streak(conn, user_id)
+        due = await conn.fetchval(
+            "SELECT COUNT(*) FROM vocabulary WHERE user_id=$1 AND next_review <= now()", user_id)
+        goal = await conn.fetchval(
+            "SELECT goal_words FROM user_settings WHERE user_id=$1", user_id) or 500
+    return {
+        "word": wd.get("word"), "translation": wd.get("translation"),
+        "etymology": wd.get("etymology"), "example_kr": wd.get("example_kr"),
+        "example_ru": wd.get("example_ru"),
+        "streak": streak, "due": due or 0,
+        "mastered": mastered, "total": total, "goal": goal,
+        "day": day.isoformat(),
+    }
+
 @api.get("/api/wordday")
 async def api_wordday(user_id: int = Depends(require_user)):
     async with db_pool.acquire() as conn:

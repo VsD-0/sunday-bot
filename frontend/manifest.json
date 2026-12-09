@@ -44,6 +44,27 @@
       "short_name": "Хангыль",
       "url": "./index.html?source=pwa&tab=hangul",
       "icons": [{ "src": "icon.svg", "sizes": "any", "type": "image/svg+xml" }]
+    },
+    {
+      "name": "Виджет: слово дня",
+      "short_name": "Виджет",
+      "url": "./widget.html",
+      "icons": [{ "src": "icon.svg", "sizes": "any", "type": "image/svg+xml" }]
+    }
+  ],
+    "widgets": [
+    {
+      "name": "Sunday · слово дня",
+      "short_name": "Sunday",
+      "description": "Слово дня, streak и кнопка «Повторить»",
+      "tag": "sunday-daily",
+      "ms_ac_template": "./widget-ac.json",
+      "data": "https://sunday-bot-yg41.onrender.com/api/widget",
+      "type": "application/json",
+      "auth": true,
+      "update": 43200,
+      "icons": [{ "src": "icon.svg", "sizes": "any", "type": "image/svg+xml" }],
+      "backgrounds": [{ "src": "icon.svg", "sizes": "any", "type": "image/svg+xml" }]
     }
   ]
 }

@@ -2761,6 +2761,24 @@
             }
         }
 
+        async function setupWidget() {
+            if (!userId) return;
+            const auth = { uid: userId, headers: authHeaders(), api: API_URL };
+            try { localStorage.setItem('sunday_widget_auth', JSON.stringify(auth)); } catch (e) {}
+            try {
+                const reg = await navigator.serviceWorker.ready;
+                reg.active && reg.active.postMessage({ type: 'WIDGET_AUTH', auth });
+                if (reg.periodicSync) {
+                    try { const p = await navigator.permissions.query({ name: 'periodic-background-sync' });
+                        if (p.state === 'granted') await reg.periodicSync.register('sunday-widget', { minInterval: 12 * 3600 * 1000 }); } catch (e) {}
+                }
+            } catch (e) {}
+        }
+        if ('serviceWorker' in navigator) navigator.serviceWorker.addEventListener('message', e => {
+            const d = e.data || {};
+            if (d.type === 'WIDGET_DATA' && d.data) { try { navigator.setAppBadge && ((d.data.streak || 0) > 0 ? navigator.setAppBadge(d.data.streak) : navigator.clearAppBadge()); } catch (x) {} }
+        });
+
         // ===== РЕЖИМ «ТОЛЬКО АУДИО» =====
         let aoList = [], aoIndex = 0, aoRunning = false, aoCurrent = null, aoPlayResolve = null;
         let aoSpeed = 1, aoRepeatCount = 2, aoGapWord = 1200, aoGapNext = 1500, aoAuto = true, aoAutoDelay = 3000;
@@ -5121,6 +5139,11 @@
             diagBtn.innerHTML = '<span>🩺</span><span>Диагностика сети</span>';
             diagBtn.onclick = openNetModal;
             installBar.appendChild(diagBtn);
+            const wBtn = document.createElement('button');
+            wBtn.className = 'audio-toggle';
+            wBtn.innerHTML = '<span>📲</span><span>Виджет на экран</span>';
+            wBtn.onclick = () => window.open('widget.html', '_blank');
+            installBar.appendChild(wBtn);
             updateSoundUI();
         })();
 
@@ -5177,6 +5200,7 @@
             updateSoundUI();
             dictRenderComposer();
             await initAuth();
+            setupWidget();
             applyTheme();
             loadVocabulary();
             loadCards();
