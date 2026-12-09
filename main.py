@@ -3916,6 +3916,81 @@ async def inline_handler(inline_query: types.InlineQuery):
         switch_pm_text="Открыть Sunday", switch_pm_parameter="inline",
     )
 
+# ============================================
+# /random С ФИЛЬТРОМ (тема=еда уровень=1)
+# ============================================
+TOPIC_ALIASES = {}
+for _k, _meta in TOPICS.items():
+    TOPIC_ALIASES[_k] = _k
+    TOPIC_ALIASES[_meta["label"].lower()] = _k
+TOPIC_ALIASES.update({"еда": "food", "семья": "family", "транспорт": "transport", "работа": "work"})
+
+
+def parse_random_filters(text: str):
+    topic, level = None, None
+    for tok in (text or "").split()[1:]:
+        if "=" not in tok:
+            continue
+        k, v = tok.split("=", 1)
+        k, v = k.strip().lower(), v.strip().lower()
+        if k in ("тема", "topic"):
+            topic = TOPIC_ALIASES.get(v) or (v if v in TOPICS else None)
+        elif k in ("уровень", "level"):
+            try:
+                level = int(v)
+            except ValueError:
+                level = None
+    return topic, level
+
+
+async def send_random_word(message: types.Message, topic=None, level=None):
+    async with db_pool.acquire() as conn:
+        q = "SELECT word, translation, topic, level FROM vocabulary WHERE user_id=$1"
+        args = [message.from_user.id]
+        i = 2
+        if topic:
+            q += f" AND topic=${i}"
+            args.append(topic)
+            i += 1
+        if level is not None:
+            q += f" AND level=${i}"
+            args.append(level)
+            i += 1
+        q += " ORDER BY random() LIMIT 1"
+        row = await conn.fetchrow(q, *args)
+    if not row:
+        hint = "Попробуй /random без фильтров или добавь слова в словарь."
+        if topic:
+            hint = f"В теме «{TOPICS[topic]['label']}» нет слов" + (f" уровня {level}" if level is not None else "") + ". " + hint
+        elif level is not None:
+            hint = f"Нет слов уровня {level}. " + hint
+        await message.answer("🎲 " + hint)
+        return
+    kr, ru = row["word"], row["translation"]
+    lines = [f"🎲 <b>{kr}</b> — {ru}"]
+    if row["topic"] and row["topic"] in TOPICS:
+        lines.append(f"🏷 {TOPICS[row['topic']]['emoji']} {TOPICS[row['topic']]['label']}")
+    if row["level"]:
+        lines.append(f"🎚 TOPIK {row['level']}")
+    await message.answer("\n".join(lines), parse_mode="HTML")
+    try:
+        path = await generate_voice(kr)
+        await message.answer_voice(voice=FSInputFile(path))
+        os.remove(path)
+    except Exception as e:
+        logging.error(f"random voice: {e}")
+
+
+@dp.message(Command("random"))
+async def random_command(message: types.Message):
+    topic, level = parse_random_filters(message.text)
+    await send_random_word(message, topic, level)
+
+@dp.message(F.text.startswith("🎲"))
+async def random_button(message: types.Message, state: FSMContext):
+    await state.clear()
+    await send_random_word(message)
+
 @dp.message(F.text)
 async def chat_handler(message: types.Message, state: FSMContext) -> None:
     """Обработчик обычных сообщений."""
