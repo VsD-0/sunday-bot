@@ -64,6 +64,11 @@ from openai import AsyncOpenAI
 from starlette.background import BackgroundTask
 
 load_dotenv()
+ADMIN_IDS = {int(x.strip()) for x in os.getenv("ADMIN_IDS", "").split(",") if x.strip().isdigit()}
+
+
+def is_admin(user_id: int) -> bool:
+    return user_id in ADMIN_IDS
 logging.basicConfig(level=logging.INFO)
 
 # ============================================
@@ -4405,6 +4410,108 @@ async def random_command(message: types.Message):
 async def random_button(message: types.Message, state: FSMContext):
     await state.clear()
     await send_random_word(message)
+
+# ============================================
+# АДМИН-КОМАНДЫ
+# ============================================
+@dp.message(Command("stats"))
+async def admin_stats(message: types.Message):
+    if not is_admin(message.from_user.id):
+        await message.answer("⛔ Доступ запрещён.")
+        return
+    parts = (message.text or "").split()
+    if len(parts) < 2:
+        await message.answer("Использование: /stats <user_id>")
+        return
+    try:
+        uid = int(parts[1])
+    except ValueError:
+        await message.answer("⚠️ Неверный user_id.")
+        return
+    async with db_pool.acquire() as conn:
+        user = await conn.fetchrow("SELECT * FROM user_settings WHERE user_id=$1", uid)
+        if not user:
+            await message.answer(f"Пользователь {uid} не найден.")
+            return
+        words = await conn.fetchval("SELECT COUNT(*) FROM vocabulary WHERE user_id=$1", uid)
+        learned = await conn.fetchval("SELECT COUNT(*) FROM vocabulary WHERE user_id=$1 AND interval>=4", uid)
+        streak = await _active_streak(conn, uid)
+        actions = await conn.fetchval(
+            "SELECT COALESCE(SUM(actions),0) FROM activity WHERE user_id=$1", uid)
+        last_activity = await conn.fetchval(
+            "SELECT MAX(created_at) FROM history WHERE user_id=$1", uid)
+    lines = [
+        f"📊 <b>Статистика пользователя {uid}</b>",
+        f"👤 Имя: {user.get('display_name') or '—'}",
+        f"📚 Слов в словаре: <b>{words}</b>",
+        f"✅ Выучено (interval≥4): <b>{learned}</b>",
+        f"🔥 Стрик: <b>{streak}</b> дн.",
+        f"🔁 Всего действий: <b>{actions}</b>",
+        f"⏱ Последняя активность: {last_activity:%d.%m.%Y %H:%M}" if last_activity else "⏱ Последняя активность: —",
+        f"🎯 Цель: {user.get('goal_words', 500)} слов",
+        f"🌅 Слово дня: {'вкл' if user.get('wordday_enabled') else 'выкл'} в {user.get('wordday_hour', 9)}:00",
+        f"📊 Отчёты: {'вкл' if user.get('report_enabled') else 'выкл'}",
+    ]
+    await message.answer("\n".join(lines), parse_mode="HTML")
+
+
+@dp.message(Command("reset_srs"))
+async def admin_reset_srs(message: types.Message):
+    if not is_admin(message.from_user.id):
+        await message.answer("⛔ Доступ запрещён.")
+        return
+    parts = (message.text or "").split()
+    if len(parts) < 2:
+        await message.answer("Использование: /reset_srs <user_id>")
+        return
+    try:
+        uid = int(parts[1])
+    except ValueError:
+        await message.answer("⚠️ Неверный user_id.")
+        return
+    async with db_pool.acquire() as conn:
+        user = await conn.fetchrow("SELECT user_id FROM user_settings WHERE user_id=$1", uid)
+        if not user:
+            await message.answer(f"Пользователь {uid} не найден.")
+            return
+        await conn.execute(
+            """UPDATE vocabulary SET
+                 interval=0, ef=2.5, reps=0, next_review=now(),
+                 updated_at=now()
+               WHERE user_id=$1""",
+            uid)
+    await message.answer(f"✅ SRS сброшен для пользователя {uid}.")
+    logging.info(f"admin {message.from_user.id} reset SRS for {uid}")
+
+
+@dp.message(Command("broadcast"))
+async def admin_broadcast(message: types.Message):
+    if not is_admin(message.from_user.id):
+        await message.answer("⛔ Доступ запрещён.")
+        return
+    text = (message.text or "").split(maxsplit=1)
+    if len(text) < 2 or not text[1].strip():
+        await message.answer("Использование: /broadcast <сообщение>")
+        return
+    msg_text = text[1].strip()
+    async with db_pool.acquire() as conn:
+        users = await conn.fetch("SELECT user_id FROM user_settings")
+    sent, failed = 0, 0
+    progress = await message.answer(f"📢 Рассылаю {len(users)} пользователям…")
+    for u in users:
+        try:
+            await bot.send_message(u["user_id"], msg_text, parse_mode="HTML")
+            sent += 1
+        except Exception as e:
+            failed += 1
+            logging.error(f"broadcast to {u['user_id']}: {e}")
+        if sent % 50 == 0:
+            try:
+                await progress.edit_text(f"📢 Отправлено: {sent}/{len(users)} (ошибок: {failed})")
+            except Exception:
+                pass
+    await progress.edit_text(f"✅ Рассылка завершена: {sent} отправлено, {failed} ошибок.")
+    logging.info(f"admin {message.from_user.id} broadcast to {sent}/{len(users)} users")
 
 @dp.message(F.text)
 async def chat_handler(message: types.Message, state: FSMContext) -> None:
