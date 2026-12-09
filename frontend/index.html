@@ -292,6 +292,7 @@
         .card-fav-btn.on { color: #f5c518; }
         .card-fav-btn:active { transform: scale(1.25); }
         .ao-overlay { position: fixed; inset: 0; z-index: 300; background: linear-gradient(160deg,#0b1220,#101a2c 55%,#0d1526); color: #f0f4f8; display: flex; flex-direction: column; padding: 16px; overflow-y: auto; }
+        .ao-overlay[hidden] { display: none; }
         .ao-overlay::-webkit-scrollbar { width: 10px; }
         .ao-overlay::-webkit-scrollbar-track { background: #0b1220; }
         .ao-overlay::-webkit-scrollbar-thumb { background: #2c3e50; border-radius: 6px; }
@@ -2867,9 +2868,11 @@
         }
         async function startAudioOnly() {
             if (!userId) { showToast('Нужна авторизация'); return; }
-            document.getElementById('audio-only').hidden = false;
+            const ov = document.getElementById('audio-only');
+            ov.hidden = false;
+            ov.style.display = '';
             await aoRebuild();
-            if (!aoList.length) { showToast('Нет слов для аудио-режима'); document.getElementById('audio-only').hidden = true; return; }
+            if (!aoList.length) { showToast('Нет слов для аудио-режима'); const ov2 = document.getElementById('audio-only'); ov2.hidden = true; ov2.style.display = 'none'; return; }
             aoRunning = true;
             try { if (navigator.wakeLock) aoWake = await navigator.wakeLock.request('screen'); } catch (e) {}
             if (navigator.mediaSession) {
@@ -2884,7 +2887,9 @@
         }
         function stopAudioOnly() {
             aoRunning = false; aoStopAudio(); aoResolveAdvance();
-            document.getElementById('audio-only').hidden = true;
+            const ov = document.getElementById('audio-only');
+            ov.hidden = true;
+            ov.style.display = 'none';
             if (aoWake) { try { aoWake.release(); } catch (e) {} aoWake = null; }
         }
         document.addEventListener('visibilitychange', async () => {
