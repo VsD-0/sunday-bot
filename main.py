@@ -109,6 +109,12 @@ api.add_middleware(
 
 api.add_middleware(GZipMiddleware, minimum_size=500)
 
+PUBLIC_URL = os.getenv("PUBLIC_URL", "https://sunday-bot-yg41.onrender.com")
+WEBHOOK_SECRET = os.getenv("WEBHOOK_SECRET", "")
+USE_WEBHOOK = os.getenv("USE_WEBHOOK", "false").lower() in ("1", "true", "yes")
+WEBHOOK_PATH = "/webhook"
+WEBHOOK_ALLOWED_UPDATES = ["message", "callback_query", "inline_query"]
+
 @api.exception_handler(Exception)
 async def unhandled_exception_handler(request: Request, exc: Exception):
     logging.exception("API error on %s", request.url.path)
@@ -1297,6 +1303,18 @@ async def api_widget(user_id: int = Depends(require_user)):
         "mastered": mastered, "total": total, "goal": goal,
         "day": day.isoformat(),
     }
+
+@api.post(WEBHOOK_PATH)
+async def telegram_webhook(request: Request):
+    if not verify_webhook_secret(request.headers.get("X-Telegram-Bot-Api-Secret-Token", "")):
+        raise HTTPException(status_code=403, detail="bad secret")
+    try:
+        data = await request.json()
+        update = types.Update.model_validate(data)
+    except Exception:
+        raise HTTPException(status_code=400, detail="bad update")
+    asyncio.create_task(_safe_feed(update))
+    return {"ok": True}
 
 @api.get("/api/wordday")
 async def api_wordday(user_id: int = Depends(require_user)):
@@ -4258,7 +4276,20 @@ async def report_callback(cb: types.CallbackQuery, state: FSMContext):
 # ============================================
 # INLINE-РЕЖИМ (@sunday_vsd_bot слово в любом чате)
 # ============================================
-PUBLIC_URL = os.getenv("PUBLIC_URL", "https://sunday-bot-yg41.onrender.com")
+
+
+
+def verify_webhook_secret(header: str) -> bool:
+    if not WEBHOOK_SECRET:
+        return True
+    return hmac.compare_digest(header or "", WEBHOOK_SECRET)
+
+
+async def _safe_feed(update: types.Update):
+    try:
+        await dp.feed_update(bot, update)
+    except Exception as e:
+        logging.error(f"webhook update error: {e}")
 INLINE_CACHE = {}
 INLINE_SEED = {
     "안녕하세요": "здравствуйте", "감사합니다": "спасибо", "사랑해요": "я тебя люблю",
@@ -4954,7 +4985,6 @@ async def run_api():
     server = uvicorn.Server(config)
     await server.serve()
 
-
 async def main() -> None:
     """Главная функция запуска."""
     await init_db()
@@ -4963,9 +4993,23 @@ async def main() -> None:
     scheduler.add_job(send_word_of_day, trigger='cron', minute=0)
     scheduler.add_job(send_weekly_reports, trigger='cron', minute=0)
     scheduler.start()
-    logging.info("Бот и API запущены.")
 
-    await asyncio.gather(dp.start_polling(bot), run_api())
+    if USE_WEBHOOK:
+        webhook_url = f"{PUBLIC_URL}{WEBHOOK_PATH}"
+        await bot.set_webhook(
+            url=webhook_url,
+            secret_token=WEBHOOK_SECRET or None,
+            allowed_updates=WEBHOOK_ALLOWED_UPDATES,
+            drop_pending_updates=True,
+        )
+        logging.info(f"WEBHOOK mode: {webhook_url}")
+        # Только uvicorn. Апдейты Telegram сам пришлёт на POST /webhook.
+        await run_api()
+    else:
+        # На всякий случай снимаем webhook, если он был установлен ранее.
+        await bot.delete_webhook(drop_pending_updates=False)
+        logging.info("POLLING mode")
+        await asyncio.gather(dp.start_polling(bot), run_api())
 
 
 if __name__ == "__main__":
