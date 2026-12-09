@@ -286,6 +286,11 @@
         .swipe-hint.left { right: 14px; background: rgba(39,174,96,.92); color: #fff; }
         .swipe-hint.right { left: 14px; background: rgba(231,76,60,.92); color: #fff; }
         .card-gesture-hint { text-align: center; font-size: 12px; color: var(--tg-theme-hint-color); margin-top: 10px; }
+        .card-topbar { display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px; }
+        .card-counter { font-size: 12px; color: var(--tg-theme-hint-color); }
+        .card-fav-btn { background: transparent; border: none; font-size: 22px; cursor: pointer; color: var(--tg-theme-hint-color); padding: 2px 6px; transition: transform .15s, color .2s; }
+        .card-fav-btn.on { color: #f5c518; }
+        .card-fav-btn:active { transform: scale(1.25); }
         .search-wrap { position: relative; }
         .search-dropdown { position: absolute; top: calc(100% + 4px); left: 0; right: 0; max-height: 280px; overflow-y: auto; background: var(--tg-theme-secondary-bg-color); border: 1px solid var(--tg-theme-hint-color); border-radius: 10px; z-index: 100; box-shadow: 0 8px 24px rgba(0,0,0,.35); }
         .search-item { padding: 10px 12px; cursor: pointer; border-bottom: 1px solid var(--app-grid); display: flex; gap: 10px; align-items: center; transition: background .15s; }
@@ -2641,6 +2646,10 @@
                 </div>
                 <div class="cards-container">
                     <div class="flashcard-wrapper">
+                        <div class="card-topbar">
+                            <span class="card-counter">${currentCardIndex + 1} / ${currentCards.length}</span>
+                            <button id="card-fav" class="card-fav-btn" onclick="toggleCardFav()" title="Пометить как сложное (в избранное)">☆</button>
+                        </div>
                         <div class="flashcard" id="flashcard">
                             <div class="flashcard-face flashcard-front">
                                 <div class="flashcard-word">${card.word}</div>
@@ -2674,6 +2683,7 @@
             loadCardRelations(card.id);
             cardShownAt = Date.now();
             bindCardGestures();
+            renderCardStar();
             stopCardAudio();
             autoPlayCard(korean);
             const next = currentCards[currentCardIndex + 1];
@@ -2681,6 +2691,25 @@
                 const nk = extractKorean(next.word) || extractKorean(next.translation);
                 if (nk) getAudioBlob(nk).catch(() => {});
             }
+        }
+
+        // ===== ИЗБРАННОЕ В КАРТОЧКАХ =====
+        function renderCardStar() {
+            const btn = document.getElementById('card-fav');
+            const card = currentCards[currentCardIndex];
+            if (!btn || !card) return;
+            const mirror = allWords.find(x => x.id === card.id);
+            const fav = mirror ? !!mirror.fav : !!card.fav;
+            btn.textContent = fav ? '★' : '☆';
+            btn.classList.toggle('on', fav);
+        }
+        async function toggleCardFav() {
+            const card = currentCards[currentCardIndex];
+            if (!card || card.id == null) return;
+            await toggleFav(card.id);
+            const mirror = allWords.find(x => x.id === card.id);
+            card.fav = mirror ? !!mirror.fav : !card.fav;
+            renderCardStar();
         }
 
         // ===== ЖЕСТЫ В КАРТОЧКАХ =====
