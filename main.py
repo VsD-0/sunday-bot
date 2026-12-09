@@ -608,18 +608,16 @@ async def get_mistakes(user_id: int = Depends(require_user)):
     return out
 
 # --- Сравнение произношения с носителем ---
-async def transcribe_bytes(data: bytes, filename: str) -> str:
+async def transcribe_bytes(data: bytes, filename: str, language: str | None = "ko") -> str:
     try:
-        resp = await client.audio.transcriptions.create(
-            model="whisper-large-v3",
-            file=(filename, data, "audio/webm"),
-            language="ko",
-        )
+        kwargs = {"model": "whisper-large-v3", "file": (filename, data, "audio/webm")}
+        if language:
+            kwargs["language"] = language
+        resp = await client.audio.transcriptions.create(**kwargs)
         return (resp.text or "").strip()
     except Exception as e:
         logging.error(f"stt: {e}")
         return ""
-
 
 def syllable_accuracy(target: str, spoken: str) -> float:
     t = normalize_hangul(target)
@@ -4153,79 +4151,83 @@ async def audio_callback(cb: types.CallbackQuery):
 # ============================================
 # 11. ГОЛОСОВЫЕ СООБЩЕНИЯ
 # ============================================
+# ============================================
+# ГОЛОСОВЫЕ КОМАНДЫ («повтори», «следующее», «переведи»)
+# ============================================
+LAST_VOICE = {}
+VOICE_STOP = ("стоп", "хватит", "останов", "stop", "выйти")
+VOICE_REPEAT = ("повтори", "повторить", "ещё раз", "repeat")
+VOICE_NEXT = ("следующ", "дальше", "далее", "next")
+VOICE_TRANSLATE = ("переведи", "перевед", "перевод", "translate")
+
+
+def match_voice_command(text: str):
+    t = re.sub(r"\s+", " ", (text or "").lower().strip().strip(".!?,;:"))
+    if any(k in t for k in VOICE_STOP):
+        return "stop", ""
+    if any(t.startswith(k) for k in VOICE_TRANSLATE):
+        kw = next(k for k in VOICE_TRANSLATE if t.startswith(k))
+        return "translate", t[len(kw):].strip()
+    if any(k in t for k in VOICE_REPEAT):
+        return "repeat", ""
+    if any(k in t for k in VOICE_NEXT):
+        return "next", ""
+    if any(k in t for k in VOICE_TRANSLATE):
+        kw = next(k for k in VOICE_TRANSLATE if k in t)
+        return "translate", t.split(kw, 1)[1].strip()
+    return None, t
+
+
+async def send_voice_of(message: types.Message, korean: str):
+    LAST_VOICE[message.from_user.id] = korean
+    path = await generate_voice(korean)
+    await message.answer_voice(voice=FSInputFile(path))
+    os.remove(path)
+
+
+async def voice_repeat(message: types.Message, state: FSMContext):
+    data = await state.get_data()
+    korean = data.get("korean") or data.get("word") or LAST_VOICE.get(message.from_user.id)
+    if not korean:
+        await message.answer("🔁 Пока нечего повторять — переведи слово или скажи «следующее».")
+        return
+    await send_voice_of(message, korean)
+
+
+async def voice_next(message: types.Message, state: FSMContext):
+    await send_next_quiz(message, message.from_user.id)
+
 @dp.message(F.voice)
-async def voice_message_handler(message: types.Message, state: FSMContext):
-    user_id = message.from_user.id
-    await message.bot.send_chat_action(chat_id=message.chat.id, action="typing")
-
-    file_id = message.voice.file_id
-    file = await bot.get_file(file_id)
-    file_path = f"voice_{uuid.uuid4().hex}.ogg"
-    await bot.download_file(file.file_path, file_path)
-
+async def voice_command_handler(message: types.Message, state: FSMContext):
+    await bot.send_chat_action(message.chat.id, "typing")
     try:
-        # Получаем последнюю фразу бота
-        async with db_pool.acquire() as conn:
-            row = await conn.fetchrow(
-                "SELECT content FROM history WHERE user_id = $1 AND role = 'assistant' ORDER BY id DESC LIMIT 1",
-                user_id
-            )
-            last_bot_text = row['content'][:250] if row else ""
-
-        logging.info("Распознавание речи через Groq Whisper API...")
-
-        with open(file_path, "rb") as audio_file:
-            transcript = await client.audio.transcriptions.create(
-                model="whisper-large-v3-turbo",
-                file=audio_file,
-                language="ko",
-                prompt="안녕하세요. 집, 사과, 가족, 친구, 물, 사랑, 행복."
-            )
-
-        recognized_text = transcript.text.strip()
-
-        if not recognized_text or len(recognized_text) < 1:
-            await message.answer("Я не разобрал, что ты сказал. Попробуй ещё раз.")
-            return
-
-        await message.answer(f"🎤 <i>Я услышал:</i> {recognized_text}", parse_mode="HTML")
-
-        # Логика проверки
-        target_word = ""
-        word_match = re.search(r'(?:слово|повтори)[^가-힣ㄱ-ㅎㅏ-ㅣ]*?([가-힣ㄱ-ㅎㅏ-ㅣ]+)', last_bot_text)
-        if word_match:
-            target_word = word_match.group(1).strip()
-        else:
-            runs = re.findall(r'[가-힣ㄱ-ㅎㅏ-ㅣ]+', last_bot_text)
-            target_word = runs[-1] if runs else ""
-
-        clean_recognized = re.sub(r'[^\w\s]', '', recognized_text).strip()
-        clean_target = re.sub(r'[^\w\s]', '', target_word).strip() if target_word else ""
-
-        if clean_target and (clean_recognized == clean_target or clean_target in clean_recognized):
-            prompt = (
-                f"Твое предыдущее сообщение: '{last_bot_text}'. "
-                f"Ученик сказал в микрофон: '{recognized_text}'. "
-                f"ВНИМАНИЕ: Распознанный текст ИДЕАЛЬНО СОВПАДАЕТ с целевым словом! "
-                f"ОБЯЗАТЕЛЬНО похвали ученика и сразу дай НОВОЕ корейское слово. "
-                f"Никаких 'почти' или исправлений!"
-            )
-        else:
-            prompt = (
-                f"Твое предыдущее сообщение: '{last_bot_text}'. "
-                f"Система распознавания услышала: '{recognized_text}'. "
-                f"Сравни эти тексты. Если ученик правильно повторил корейское слово, похвали его и дай новое. "
-                f"Если он ошибся, мягко попроси повторить правильное корейское слово. Все объяснения только на РУССКОМ."
-            )
-
-        await process_and_reply(message, user_id, prompt)
-
+        file = await bot.get_file(message.voice.file_id)
+        blob = await bot.download_file(file.file_path)
+        raw = blob.read() if hasattr(blob, "read") else blob
+        transcript = await transcribe_bytes(raw, "voice.ogg", language=None)
     except Exception as e:
-        logging.error(f"Ошибка Whisper API: {e}")
-        await message.answer("Произошла ошибка при распознавании твоего голоса.")
-    finally:
-        if os.path.exists(file_path):
-            os.remove(file_path)
+        logging.error(f"voice stt: {e}")
+        await message.answer("⚠️ Не удалось распознать голосовое.")
+        return
+    if not transcript:
+        await message.answer("🤔 Не расслышал. Повтори голосом или напиши текстом.")
+        return
+    cmd, phrase = match_voice_command(transcript)
+    if cmd == "stop":
+        await state.clear()
+        await message.answer("⏹ Остановил. Главное меню.", reply_markup=get_main_keyboard())
+        return
+    if cmd == "repeat":
+        await voice_repeat(message, state)
+        return
+    if cmd == "next":
+        await voice_next(message, state)
+        return
+    if cmd == "translate":
+        target = phrase or transcript
+        await process_and_reply(message, message.from_user.id, target, is_translation=True, word_to_save=target)
+        return
+    await process_and_reply(message, message.from_user.id, transcript, is_translation=True, word_to_save=transcript)
 
 
 # ============================================
