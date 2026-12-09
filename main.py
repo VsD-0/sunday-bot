@@ -514,12 +514,14 @@ async def health_check(response: Response):
 
 # --- TTS (озвучка) ---
 @api.get("/api/tts")
-async def text_to_speech(text: str = Query(...)):
-    """Генерирует аудио для корейского текста."""
+async def text_to_speech(text: str = Query(...), lang: str = Query("ko")):
+    """Генерирует аудио: ko — корейский голос, ru — русский (для перевода в аудио-режиме)."""
+    voice = "ru-RU-SvetlanaNeural" if lang == "ru" else "ko-KR-SunHiNeural"
+    rate = "+0%" if lang == "ru" else "-20%"
     with tempfile.NamedTemporaryFile(delete=False, suffix='.mp3') as tmp:
         tmp_path = tmp.name
     try:
-        communicate = edge_tts.Communicate(text, "ko-KR-SunHiNeural", rate="-20%")
+        communicate = edge_tts.Communicate(text, voice, rate=rate)
         await communicate.save(tmp_path)
     except Exception as e:
         logging.error(f"TTS error: {e}")

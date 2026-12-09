@@ -291,6 +291,32 @@
         .card-fav-btn { background: transparent; border: none; font-size: 22px; cursor: pointer; color: var(--tg-theme-hint-color); padding: 2px 6px; transition: transform .15s, color .2s; }
         .card-fav-btn.on { color: #f5c518; }
         .card-fav-btn:active { transform: scale(1.25); }
+        .ao-overlay { position: fixed; inset: 0; z-index: 300; background: linear-gradient(160deg,#0b1220,#101a2c 55%,#0d1526); color: #f0f4f8; display: flex; flex-direction: column; padding: 16px; overflow-y: auto; }
+        .ao-overlay::-webkit-scrollbar { width: 10px; }
+        .ao-overlay::-webkit-scrollbar-track { background: #0b1220; }
+        .ao-overlay::-webkit-scrollbar-thumb { background: #2c3e50; border-radius: 6px; }
+        .ao-overlay::-webkit-scrollbar-thumb:hover { background: #34aadc; }
+        .ao-head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px; }
+        .ao-title { font-weight: 800; font-size: 18px; }
+        .ao-exit { background: rgba(255,255,255,.1); border: none; color: #f0f4f8; padding: 8px 14px; border-radius: 10px; cursor: pointer; }
+        .ao-stage { text-align: center; padding: 20px 0; }
+        .ao-counter { color: #8b98a5; font-size: 13px; }
+        .ao-word { font-size: 44px; font-weight: 800; color: #52a8f6; margin: 8px 0; }
+        .ao-roman { color: #8b98a5; font-size: 15px; }
+        .ao-translation { font-size: 24px; margin-top: 10px; }
+        .ao-state { margin-top: 8px; color: #f5a623; font-size: 13px; }
+        .ao-mark { display: flex; gap: 12px; justify-content: center; margin: 12px 0; }
+        .ao-btn { flex: 1; max-width: 200px; padding: 16px; border: none; border-radius: 14px; font-size: 17px; font-weight: 700; cursor: pointer; }
+        .ao-btn.wrong { background: #e74c3c; color: #fff; }
+        .ao-btn.correct { background: #27ae60; color: #fff; }
+        .ao-transport { display: flex; gap: 10px; justify-content: center; align-items: center; margin-bottom: 16px; }
+        .ao-t { background: rgba(255,255,255,.12); border: none; color: #f0f4f8; width: 52px; height: 52px; border-radius: 50%; font-size: 20px; cursor: pointer; }
+        .ao-t.big { width: 68px; height: 68px; font-size: 26px; background: #34aadc; }
+        .ao-controls { display: grid; grid-template-columns: repeat(auto-fit,minmax(220px,1fr)); gap: 12px; background: rgba(255,255,255,.06); padding: 14px; border-radius: 14px; }
+        .ao-controls label { display: flex; flex-direction: column; gap: 6px; font-size: 12px; color: #8b98a5; }
+        .ao-controls select { background: #101a2c; color: #f0f4f8; border: 1px solid #2c3e50; border-radius: 8px; padding: 6px; }
+        .ao-controls input[type=range] { accent-color: #34aadc; }
+        .ao-controls input[type=checkbox] { width: 20px; height: 20px; accent-color: #34aadc; }
         .search-wrap { position: relative; }
         .search-dropdown { position: absolute; top: calc(100% + 4px); left: 0; right: 0; max-height: 280px; overflow-y: auto; background: var(--tg-theme-secondary-bg-color); border: 1px solid var(--tg-theme-hint-color); border-radius: 10px; z-index: 100; box-shadow: 0 8px 24px rgba(0,0,0,.35); }
         .search-item { padding: 10px 12px; cursor: pointer; border-bottom: 1px solid var(--app-grid); display: flex; gap: 10px; align-items: center; transition: background .15s; }
@@ -1094,6 +1120,7 @@
             </button>
             <span class="cards-audio-hint">Слово произносится при показе карточки</span>
         </div>
+        <button class="quiz-start-btn" style="margin:0 0 12px" onclick="startAudioOnly()">🎧 Только аудио (без экрана)</button>
         <div id="cards-content" class="loading">Загрузка...</div>
     </div>
     <!-- /cards -->
@@ -1281,6 +1308,46 @@
         <div id="rank-content" class="loading">Загрузка...</div>
     </div>
     <!-- /rank -->
+    <div id="audio-only" class="ao-overlay" hidden>
+        <div class="ao-head">
+            <span class="ao-title">🎧 Только аудио</span>
+            <button class="ao-exit" onclick="stopAudioOnly()">✕ Выйти</button>
+        </div>
+        <div class="ao-stage">
+            <div class="ao-counter" id="ao-counter">0 / 0</div>
+            <div class="ao-word" id="ao-word">—</div>
+            <div class="ao-roman" id="ao-roman"></div>
+            <div class="ao-translation" id="ao-translation">—</div>
+            <div class="ao-state" id="ao-state">готов</div>
+        </div>
+        <div class="ao-mark">
+            <button class="ao-btn wrong" onclick="aoMark('wrong')">❌ Не знаю</button>
+            <button class="ao-btn correct" onclick="aoMark('correct')">✅ Знаю</button>
+        </div>
+        <div class="ao-transport">
+            <button class="ao-t" onclick="aoPrev()">⏮</button>
+            <button class="ao-t" onclick="aoRepeatWord()">🔁</button>
+            <button class="ao-t big" id="ao-playpause" onclick="aoToggle()">⏸</button>
+            <button class="ao-t" onclick="aoNext()">⏭</button>
+        </div>
+        <div class="ao-controls">
+            <label>Источник
+                <select id="ao-source" onchange="aoRebuild()">
+                    <option value="due">К повторению</option>
+                    <option value="fav">Избранное</option>
+                    <option value="mistakes">Ошибки</option>
+                    <option value="all">Все слова</option>
+                </select>
+            </label>
+            <label>Скорость <input type="range" id="ao-speed" min="0.6" max="1.4" step="0.05" value="1" oninput="aoSetSpeed(+this.value)"><span id="ao-speed-v">1×</span></label>
+            <label>Повторов слова <input type="range" id="ao-repeat" min="1" max="3" step="1" value="2" oninput="aoRepeatCount=+this.value;document.getElementById('ao-repeat-v').textContent=this.value"><span id="ao-repeat-v">2</span></label>
+            <label>Пауза слово→перевод <input type="range" id="ao-gap1" min="0.3" max="4" step="0.1" value="1.2" oninput="aoGapWord=+this.value*1000;document.getElementById('ao-gap1-v').textContent=this.value+'с'"><span id="ao-gap1-v">1.2с</span></label>
+            <label>Пауза перед следующим <input type="range" id="ao-gap2" min="0.3" max="5" step="0.1" value="1.5" oninput="aoGapNext=+this.value*1000;document.getElementById('ao-gap2-v').textContent=this.value+'с'"><span id="ao-gap2-v">1.5с</span></label>
+            <label>Авто-переход <input type="checkbox" id="ao-auto" checked onchange="aoAuto=this.checked"></label>
+            <label>Задержка авто <input type="range" id="ao-autodelay" min="1" max="8" step="0.5" value="3" oninput="aoAutoDelay=+this.value*1000;document.getElementById('ao-autodelay-v').textContent=this.value+'с'"><span id="ao-autodelay-v">3с</span></label>
+            <label>Перемешать <input type="checkbox" id="ao-shuffle" onchange="aoRebuild()"></label>
+        </div>
+    </div>
     <div id="tag-modal" class="import-modal">
         <div class="import-card">
             <h3>Тема слова</h3>
@@ -2692,6 +2759,139 @@
                 if (nk) getAudioBlob(nk).catch(() => {});
             }
         }
+
+        // ===== РЕЖИМ «ТОЛЬКО АУДИО» =====
+        let aoList = [], aoIndex = 0, aoRunning = false, aoCurrent = null, aoPlayResolve = null;
+        let aoSpeed = 1, aoRepeatCount = 2, aoGapWord = 1200, aoGapNext = 1500, aoAuto = true, aoAutoDelay = 3000;
+        let aoAdvance = null, aoTimer = null, aoWake = null;
+        const aoCache = {};
+        async function aoBlob(text, lang) {
+            const k = lang + ':' + text;
+            if (aoCache[k]) return aoCache[k];
+            const r = await fetch(`${API_URL}/api/tts?text=${encodeURIComponent(text)}&lang=${lang}`);
+            if (!r.ok) throw new Error('HTTP ' + r.status);
+            const u = URL.createObjectURL(await r.blob());
+            aoCache[k] = u;
+            return u;
+        }
+        function aoPlay(text, lang) {
+            return new Promise(async res => {
+                try {
+                    const u = await aoBlob(text, lang);
+                    if (!aoRunning) { res(); return; }
+                    const a = new Audio(u);
+                    a.playbackRate.value = aoSpeed;
+                    aoCurrent = a; aoPlayResolve = res;
+                    const done = () => { if (aoCurrent === a) aoCurrent = null; if (aoPlayResolve === res) aoPlayResolve = null; res(); };
+                    a.onended = done; a.onerror = done;
+                    await a.play();
+                } catch (e) { aoCurrent = null; aoPlayResolve = null; res(); }
+            });
+        }
+        function aoStopAudio() {
+            if (aoCurrent) { try { aoCurrent.pause(); } catch (e) {} aoCurrent = null; }
+            if (aoPlayResolve) { const r = aoPlayResolve; aoPlayResolve = null; r(); }
+        }
+        const aoSleep = ms => new Promise(r => setTimeout(r, ms));
+        async function aoRebuild() {
+            const src = document.getElementById('ao-source').value;
+            let list = [];
+            if (src === 'due') list = await fetchJSON(`${API_URL}/api/due-words?user_id=${userId}`).catch(() => []);
+            else if (src === 'fav') list = allWords.filter(w => w.fav);
+            else if (src === 'mistakes') list = allWords.filter(w => (w.mistakes || 0) >= 2);
+            else list = allWords.slice();
+            if (!list.length) list = allWords.slice();
+            if (document.getElementById('ao-shuffle').checked) list = list.slice().sort(() => Math.random() - 0.5);
+            aoList = list; aoIndex = 0;
+            aoUpdateUI();
+        }
+        function aoUpdateUI() {
+            const w = aoList[aoIndex];
+            document.getElementById('ao-counter').textContent = `${Math.min(aoIndex + 1, aoList.length)} / ${aoList.length}`;
+            document.getElementById('ao-word').textContent = w ? (extractKorean(w.word) || w.word) : '—';
+            document.getElementById('ao-roman').textContent = w ? romanize(extractKorean(w.word) || w.word) : '';
+            document.getElementById('ao-translation').textContent = w ? w.translation : '—';
+            document.getElementById('ao-playpause').textContent = aoRunning ? '⏸' : '▶';
+            if (w && navigator.mediaSession) {
+                try { navigator.mediaSession.metadata = new MediaMetadata({ title: extractKorean(w.word) || w.word, artist: w.translation, album: 'Sunday · аудио' }); } catch (e) {}
+            }
+        }
+        function aoSetSpeed(v) { aoSpeed = v; document.getElementById('ao-speed-v').textContent = v + '×'; if (aoCurrent) aoCurrent.playbackRate.value = v; }
+        async function aoLoop() {
+            while (aoRunning && aoIndex < aoList.length) {
+                const w = aoList[aoIndex];
+                aoUpdateUI();
+                document.getElementById('ao-state').textContent = 'слово…';
+                const kr = extractKorean(w.word) || w.word;
+                for (let r = 0; r < aoRepeatCount && aoRunning; r++) {
+                    await aoPlay(kr, 'ko');
+                    if (r < aoRepeatCount - 1) await aoSleep(aoGapWord);
+                }
+                if (!aoRunning) break;
+                await aoSleep(aoGapWord);
+                document.getElementById('ao-state').textContent = 'перевод…';
+                await aoPlay(w.translation, 'ru');
+                if (!aoRunning) break;
+                await aoSleep(aoGapNext);
+                document.getElementById('ao-state').textContent = aoAuto ? 'авто-переход…' : 'оцени или ⏭';
+                await new Promise(res => {
+                    aoAdvance = res;
+                    if (aoAuto) aoTimer = setTimeout(() => { aoIndex++; aoAdvance = null; res(); }, aoAutoDelay);
+                });
+                clearTimeout(aoTimer);
+            }
+            aoRunning = false;
+            aoUpdateUI();
+            document.getElementById('ao-state').textContent = aoIndex >= aoList.length ? 'сессия завершена 🎉' : 'пауза';
+        }
+        function aoResolveAdvance() { clearTimeout(aoTimer); if (aoAdvance) { const r = aoAdvance; aoAdvance = null; r(); } }
+        async function aoMark(kind) {
+            const w = aoList[aoIndex];
+            if (w && w.id != null) {
+                fetch(`${API_URL}/api/update-srs`, {
+                    method: 'POST', headers: { 'Content-Type': 'application/json', ...authHeaders() },
+                    body: JSON.stringify({ user_id: userId, word_id: w.id, is_correct: kind === 'correct', almost: false, response_ms: null })
+                }).catch(() => {});
+            }
+            haptic(kind === 'correct' ? 'success' : 'error');
+            aoIndex = Math.min(aoList.length, aoIndex + 1);
+            aoStopAudio(); aoResolveAdvance();
+        }
+        function aoNext() { aoIndex = Math.min(aoList.length, aoIndex + 1); aoStopAudio(); aoResolveAdvance(); }
+        function aoPrev() { aoIndex = Math.max(0, aoIndex - 1); aoStopAudio(); aoResolveAdvance(); }
+        async function aoRepeatWord() { const w = aoList[aoIndex]; if (w) await aoPlay(extractKorean(w.word) || w.word, 'ko'); }
+        function aoToggle() {
+            if (aoRunning) { aoRunning = false; aoStopAudio(); aoResolveAdvance(); }
+            else { aoRunning = true; aoLoop(); }
+            aoUpdateUI();
+        }
+        async function startAudioOnly() {
+            if (!userId) { showToast('Нужна авторизация'); return; }
+            document.getElementById('audio-only').hidden = false;
+            await aoRebuild();
+            if (!aoList.length) { showToast('Нет слов для аудио-режима'); document.getElementById('audio-only').hidden = true; return; }
+            aoRunning = true;
+            try { if (navigator.wakeLock) aoWake = await navigator.wakeLock.request('screen'); } catch (e) {}
+            if (navigator.mediaSession) {
+                try {
+                    navigator.mediaSession.setActionHandler('play', () => { if (!aoRunning) aoToggle(); });
+                    navigator.mediaSession.setActionHandler('pause', () => { if (aoRunning) aoToggle(); });
+                    navigator.mediaSession.setActionHandler('nexttrack', aoNext);
+                    navigator.mediaSession.setActionHandler('previoustrack', aoPrev);
+                } catch (e) {}
+            }
+            aoLoop();
+        }
+        function stopAudioOnly() {
+            aoRunning = false; aoStopAudio(); aoResolveAdvance();
+            document.getElementById('audio-only').hidden = true;
+            if (aoWake) { try { aoWake.release(); } catch (e) {} aoWake = null; }
+        }
+        document.addEventListener('visibilitychange', async () => {
+            if (!document.hidden && aoRunning && navigator.wakeLock && !aoWake) {
+                try { aoWake = await navigator.wakeLock.request('screen'); } catch (e) {}
+            }
+        });
 
         // ===== ИЗБРАННОЕ В КАРТОЧКАХ =====
         function renderCardStar() {
