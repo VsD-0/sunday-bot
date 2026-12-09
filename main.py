@@ -289,6 +289,18 @@ async def init_db():
             )
         """)
         await conn.execute("""
+            CREATE TABLE IF NOT EXISTS context_words (
+                id BIGSERIAL PRIMARY KEY,
+                user_id BIGINT NOT NULL,
+                word TEXT NOT NULL,
+                translation TEXT NOT NULL,
+                created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+            )
+        """)
+        await conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_context_user ON context_words (user_id, created_at DESC, id DESC)"
+        )
+        await conn.execute("""
             CREATE TABLE IF NOT EXISTS friend_circles (
                 id SERIAL PRIMARY KEY,
                 code TEXT UNIQUE NOT NULL,
@@ -2923,6 +2935,7 @@ async def process_and_reply(message: types.Message, user_id: int, prompt_text: s
             topic = guess_topic(korean, translation)
             seed_level = LEVEL_SEED.get(korean)
             wid = await save_word(user_id, korean, translation[:100], topic, seed_level)
+            await push_context_word(user_id, korean, translation)
             if wid:
                 asyncio.create_task(ensure_examples(wid, korean, translation[:100]))
                 asyncio.create_task(ensure_relations(wid, korean, translation[:100]))
@@ -3004,6 +3017,100 @@ async def start_translation(message: types.Message, state: FSMContext):
     await state.set_state(BotStates.waiting_for_translation)
     await message.answer("Напишите слово (на русском или корейском), которое хотите перевести.")
 
+# ============================================
+# КОНТЕКСТНЫЙ ПЕРЕВОД (последние 5 слов, «а как будет второе?»)
+# ============================================
+ORDINAL_WORDS = {
+    "первое": 1, "первая": 1, "первый": 1, "первую": 1,
+    "второе": 2, "вторая": 2, "второй": 2, "вторую": 2,
+    "третье": 3, "третья": 3, "третий": 3, "третью": 3,
+    "четвертое": 4, "четвёртое": 4, "четвертая": 4, "четвёртая": 4, "четвертый": 4, "четвёртый": 4,
+    "пятое": 5, "пятая": 5, "пятый": 5, "пятую": 5,
+    "последнее": -1, "последняя": -1, "последний": -1,
+    "предпоследнее": -2, "предпоследняя": -2, "предпоследний": -2,
+}
+CONTEXT_CUES = ("как будет", "слово", "повтори", "напомни", "ещё раз", "еще раз", "напиши", "скажи", "переведи")
+CONTEXT_DIGITS = "1️⃣2️⃣3️⃣4️⃣5️⃣"
+
+
+def ordinal_of_token(tok: str):
+    tok = (tok or "").strip("?!.,;: ")
+    if tok in ORDINAL_WORDS:
+        return ORDINAL_WORDS[tok]
+    if tok.startswith("№") and tok[1:].isdigit():
+        return int(tok[1:])
+    m = re.fullmatch(r"(\d)-?(?:е|я|й|ое|ая|ый|ую)", tok)
+    if m:
+        return int(m.group(1))
+    return None
+
+
+def match_context(text: str):
+    tokens = (text or "").lower().strip().strip("?!.,;:").split()
+    if not tokens:
+        return None
+    ords = [ordinal_of_token(t) for t in tokens]
+    found = [o for o in ords if o is not None]
+    if not found:
+        return None
+    if len(tokens) == 1:
+        return found[0]
+    if ords[-1] is not None:
+        return ords[-1]
+    if any(c in " ".join(tokens) for c in CONTEXT_CUES):
+        return found[0]
+    return None
+
+
+async def push_context_word(user_id: int, word: str, translation: str):
+    async with db_pool.acquire() as conn:
+        await conn.execute(
+            "INSERT INTO context_words (user_id, word, translation) VALUES ($1,$2,$3)",
+            user_id, word, translation)
+        await conn.execute(
+            "DELETE FROM context_words WHERE user_id=$1 AND id NOT IN ("
+            "SELECT id FROM context_words WHERE user_id=$1 ORDER BY created_at DESC, id DESC LIMIT 5)",
+            user_id)
+
+
+async def get_context_words(user_id: int) -> list[dict]:
+    async with db_pool.acquire() as conn:
+        rows = await conn.fetch(
+            "SELECT word, translation FROM context_words WHERE user_id=$1 ORDER BY created_at ASC, id ASC",
+            user_id)
+    return [dict(r) for r in rows]
+
+
+@dp.message(F.text, lambda msg: match_context(msg.text or "") is not None)
+async def context_word_handler(message: types.Message, state: FSMContext):
+    idx = match_context(message.text or "")
+    words = await get_context_words(message.from_user.id)
+    if not words:
+        await message.answer("🧠 Пока нечего вспоминать — сначала переведи пару слов.")
+        return
+    pos = idx if idx > 0 else len(words) + idx + 1
+    if pos < 1 or pos > len(words):
+        await message.answer(f"🧠 В памяти сейчас {len(words)} слов(а): номера от 1 до {len(words)}.")
+        return
+    w = words[pos - 1]
+    emoji = CONTEXT_DIGITS[pos - 1] if pos <= 5 else "🔹"
+    await message.answer(f"{emoji} <b>{w['word']}</b> — {w['translation']}", parse_mode="HTML")
+    try:
+        path = await generate_voice(w["word"])
+        await message.answer_voice(voice=FSInputFile(path))
+        os.remove(path)
+    except Exception as e:
+        logging.error(f"context voice: {e}")
+
+
+@dp.message(Command("context"))
+async def context_list(message: types.Message):
+    words = await get_context_words(message.from_user.id)
+    if not words:
+        await message.answer("🧠 Память контекста пуста.")
+        return
+    lines = [f"{CONTEXT_DIGITS[i]} <b>{w['word']}</b> — {w['translation']}" for i, w in enumerate(words)]
+    await message.answer("🧠 Последние слова:\n" + "\n".join(lines), parse_mode="HTML")
 
 @dp.message(StateFilter(BotStates.waiting_for_translation), F.text)
 async def translate_word_handler(message: types.Message, state: FSMContext):
