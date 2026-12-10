@@ -330,6 +330,14 @@ async def init_db():
             )
         """)
         await conn.execute("""
+            CREATE TABLE IF NOT EXISTS llm_cache (
+                key TEXT PRIMARY KEY,
+                response TEXT NOT NULL,
+                hits INTEGER NOT NULL DEFAULT 0,
+                created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+            )
+        """)
+        await conn.execute("""
             CREATE TABLE IF NOT EXISTS friend_circles (
                 id SERIAL PRIMARY KEY,
                 code TEXT UNIQUE NOT NULL,
@@ -1943,14 +1951,13 @@ async def guess_level(word: str, translation: str) -> int | None:
     )
     for extra in ({"reasoning_effort": "low"}, {}):
         try:
-            resp = await client.chat.completions.create(
-                model=MODEL_NAME,
-                messages=[{"role": "user", "content": prompt}],
+            text = await cached_chat(
+                [{"role": "user", "content": prompt}],
+                cache_parts=(word, "level"),
                 temperature=0.1,
                 max_tokens=64,
                 extra_body=extra,
             )
-            text = (resp.choices[0].message.content or "").strip()
             m = re.search(r"[1-6]", text)
             if m:
                 return int(m.group(0))
@@ -2420,13 +2427,13 @@ async def generate_wordday(word: str, translation: str) -> dict:
         f"без пояснений и без markdown."
     )
     try:
-        resp = await client.chat.completions.create(
-            model=MODEL_NAME,
-            messages=[{"role": "user", "content": prompt}],
+        raw = await cached_chat(
+            [{"role": "user", "content": prompt}],
+            cache_parts=(word, "wordday"),
             temperature=0.6,
             max_tokens=700,
         )
-        return parse_wordday_payload(resp.choices[0].message.content or "")
+        return parse_wordday_payload(raw)
     except Exception as e:
         logging.error(f"wordday generation: {e}")
         return parse_wordday_payload("")
@@ -2577,13 +2584,13 @@ async def generate_examples(word: str, translation: str) -> list[dict]:
         f"без пояснений и без markdown."
     )
     try:
-        resp = await client.chat.completions.create(
-            model=MODEL_NAME,
-            messages=[{"role": "user", "content": prompt}],
+        raw = await cached_chat(
+            [{"role": "user", "content": prompt}],
+            cache_parts=(word, "examples"),
             temperature=0.7,
             max_tokens=400,
         )
-        return parse_examples_payload(resp.choices[0].message.content or "")
+        return parse_examples_payload(raw)
     except Exception as e:
         logging.error(f"examples generation: {e}")
         return []
@@ -2730,16 +2737,16 @@ async def resolve_relation_translations(user_id: int, items: list[dict]) -> list
     still = [i["kr"] for i in items if not i["ru"]]
     if still:
         try:
-            resp = await client.chat.completions.create(
-                model=MODEL_NAME,
-                messages=[{"role": "user", "content": (
+            raw = await cached_chat(
+                [{"role": "user", "content": (
                     "Переведи на русский короткие корейские слова одним JSON-объектом "
                     'вида {"слово": "перевод"}: ' + ", ".join(still) + ". Только JSON, без пояснений."
                 )}],
+                cache_parts=("batch-rel", ",".join(sorted(still))),
                 temperature=0.2,
                 max_tokens=200,
             )
-            m = re.search(r"\{.*\}", resp.choices[0].message.content or "", re.S)
+            m = re.search(r"\{.*\}", raw, re.S)
             if m:
                 mapping = json.loads(m.group(0))
                 for i in items:
@@ -2767,14 +2774,14 @@ async def generate_relations(word: str, translation: str) -> dict | None:
     fallback = None
     for extra in ({"reasoning_effort": "low"}, {}):
         try:
-            resp = await client.chat.completions.create(
-                model=MODEL_NAME,
-                messages=[{"role": "user", "content": prompt}],
+            raw = await cached_chat(
+                [{"role": "user", "content": prompt}],
+                cache_parts=(word, "relations"),
                 temperature=0.4,
                 max_tokens=1200,
                 extra_body=extra,
             )
-            parsed = parse_relations_payload(resp.choices[0].message.content or "")
+            parsed = parse_relations_payload(raw)
         except Exception as e:
             logging.error(f"relations generation: {e}")
             continue
@@ -2929,6 +2936,54 @@ async def get_examples(word_id: int = Query(...), user_id: int = Depends(require
     return await ensure_examples(row["id"], row["word"], row["translation"])
 
 # ============================================
+# КЭШ LLM-ОТВЕТОВ (одинаковые запросы не тратят токены)
+# ============================================
+LLM_CACHE_TTL_DAYS = 30
+LLM_CACHE_MAX_ROWS = 2000
+
+
+def llm_cache_key(*parts) -> str:
+    norm = " ".join(" ".join(str(p).split()).lower() for p in parts)
+    return hashlib.sha256(norm.encode("utf-8")).hexdigest()
+
+
+async def llm_cache_get(key: str):
+    async with db_pool.acquire() as conn:
+        row = await conn.fetchrow(
+            "SELECT response FROM llm_cache WHERE key=$1 AND created_at >= now() - make_interval(days => $2)",
+            key, LLM_CACHE_TTL_DAYS)
+        if row:
+            await conn.execute("UPDATE llm_cache SET hits = hits + 1 WHERE key=$1", key)
+            return row["response"]
+    return None
+
+
+async def llm_cache_set(key: str, response: str):
+    async with db_pool.acquire() as conn:
+        await conn.execute(
+            """INSERT INTO llm_cache (key, response) VALUES ($1,$2)
+               ON CONFLICT (key) DO UPDATE SET response=EXCLUDED.response, created_at=now()""",
+            key, response)
+        await conn.execute(
+            "DELETE FROM llm_cache WHERE key NOT IN (SELECT key FROM llm_cache ORDER BY created_at DESC LIMIT $1)",
+            LLM_CACHE_MAX_ROWS)
+
+
+async def cached_chat(messages, cache_parts=None, **kwargs):
+    """Обёртка над Groq: при попадании в кэш возвращает ответ без запроса к API."""
+    key = llm_cache_key(*cache_parts) if cache_parts is not None else None
+    if key:
+        hit = await llm_cache_get(key)
+        if hit is not None:
+            logging.info(f"llm cache hit: {key[:8]}")
+            return hit
+    resp = await client.chat.completions.create(model=MODEL_NAME, messages=messages, **kwargs)
+    text = (resp.choices[0].message.content or "").strip()
+    if key and text:
+        await llm_cache_set(key, text)
+    return text
+
+# ============================================
 # 7. ОБРАБОТКА СООБЩЕНИЙ (LLM)
 # ============================================
 async def process_and_reply(message: types.Message, user_id: int, prompt_text: str, is_translation: bool = False,
@@ -2943,15 +2998,14 @@ async def process_and_reply(message: types.Message, user_id: int, prompt_text: s
             messages.extend(history)
             messages.append({"role": "user", "content": prompt_text})
 
-            response = await client.chat.completions.create(
-                model=MODEL_NAME,
-                messages=messages,
+            response_text = await cached_chat(
+                messages,
+                cache_parts=(prompt_text, "translate" if is_translation else "chat"),
                 temperature=0.6,
                 max_tokens=800,
                 presence_penalty=0.3,
                 frequency_penalty=0.3
             )
-            response_text = response.choices[0].message.content or ""
 
             if re.search(r'скажи слово|повтори', response_text, re.I) and not HANGUL_RE.search(response_text):
                 logging.warning(f"Попытка {attempt + 1}: нет хангыля. Перегенерация...")
@@ -3774,10 +3828,7 @@ async def dialog_answer(message: types.Message, state: FSMContext):
     messages.append({"role": "user", "content": text})
     await message.bot.send_chat_action(chat_id=message.chat.id, action="typing")
     try:
-        resp = await client.chat.completions.create(
-            model=MODEL_NAME, messages=messages, temperature=0.7, max_tokens=300
-        )
-        raw = resp.choices[0].message.content or ""
+        raw = await cached_chat(messages, cache_parts=None, temperature=0.7, max_tokens=300)
     except Exception as e:
         logging.error(f"dialog llm: {e}")
         await message.answer("Не получилось ответить, попробуй ещё раз.")
@@ -4306,10 +4357,11 @@ async def llm_inline(text: str, direction: str) -> str:
         f"Переведи русское слово/фразу на корейский: {text}. Ответь строго одной строкой: корейское слово/фраза (хангыль)."
     )
     try:
-        resp = await client.chat.completions.create(
-            model=MODEL_NAME, messages=[{"role": "user", "content": prompt}],
-            temperature=0.2, max_tokens=60)
-        return (resp.choices[0].message.content or "").strip()
+        return await cached_chat(
+            [{"role": "user", "content": prompt}],
+            cache_parts=(text, direction, "inline"),
+            temperature=0.2, max_tokens=60,
+        )
     except Exception as e:
         logging.error(f"inline llm: {e}")
         return ""
