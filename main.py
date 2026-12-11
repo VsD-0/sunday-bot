@@ -338,6 +338,14 @@ async def init_db():
             )
         """)
         await conn.execute("""
+            CREATE TABLE IF NOT EXISTS culture_notes (
+                word TEXT PRIMARY KEY,
+                speech TEXT NOT NULL DEFAULT 'mixed',
+                note TEXT NOT NULL,
+                created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+            )
+        """)
+        await conn.execute("""
             CREATE TABLE IF NOT EXISTS friend_circles (
                 id SERIAL PRIMARY KEY,
                 code TEXT UNIQUE NOT NULL,
@@ -1323,6 +1331,80 @@ async def telegram_webhook(request: Request):
         raise HTTPException(status_code=400, detail="bad update")
     asyncio.create_task(_safe_feed(update))
     return {"ok": True}
+
+# ============================================
+# КУЛЬТУРНЫЕ ЗАМЕТКИ (этикет, уровни вежливости)
+# ============================================
+SPEECH_LABELS = {
+    "formal": "формальный (합쇼체)",
+    "polite": "вежливый (해요체)",
+    "casual": "неформальный (반말/해체)",
+    "mixed": "зависит от контекста",
+}
+CULTURE_SEED = {
+    "안녕하세요": ("polite", "Универсальное вежливое приветствие: к старшим, незнакомым, коллегам, в любое время суток. В официальной обстановке (новости, презентации) формальнее 안녕하십니까."),
+    "감사합니다": ("polite", "Вежливая благодарность старшим и незнакомым. Другу или младшему можно 고마워 (неформально). В письменной официальной речи 감사합니다 уместно всегда."),
+    "사랑해": ("casual", "Признание на 반말 — только партнёру, близким, детям. Вежливо 사랑해요, формально 사랑합니다. Незнакомому или старшему так не говорят."),
+    "미안해": ("casual", "Извинение между друзьями/младшими. Старшим и в сервисе 미안합니다 или 죄송합니다 (формальнее и уважительнее)."),
+    "주세요": ("polite", "Вежливая просьба «дайте/сделайте»: к персоналу, старшим, незнакомым. Другу можно 줘. очень вежливо 주십시오."),
+    "오빠": ("mixed", "Девушка зовёт старшего брата/близкого старшего парня. В дорамах — романтический оттенок. К незнакомому старшему мужчине официально не используют."),
+    "언니": ("mixed", "Девушка зовёт старшую сестру/близкую старшую подругу. Мужчина в той же роли скажет 누나."),
+    "누나": ("mixed", "Парень зовёт старшую сестру/близкую старшую подругу. Женщина в той же роли скажет 언니."),
+    "형": ("mixed", "Парень зовёт старшего брата/близкого старшего друга. Женщина в той же роли скажет 오빠."),
+    "선배": ("polite", "Обращение к старшему по учёбе/работе (сонбэ). Уважительно, нейтрально-вежливо; к нему добавляют 님 (선배님) для большей почтительности."),
+    "입니다": ("formal", "Формальный стиль 합쇼체: бизнес, новости, презентации, официальные объявления. К друзьям звучит сухо и дистанцированно."),
+    "이에요": ("polite", "Вежливый 해요체 после согласного (예요 после гласного): повседневное общение с незнакомыми и старшими без излишней официальности."),
+    "이야": ("casual", "Неформальная связка после согласного (야 после гласного): только друзья, младшие, близкие. К старшим — табу."),
+    "반말": ("casual", "Неформальная речь без 요: друзья-ровесники, младшие, или по взаимной договорённости. Переход на 반말 со старшим без разрешения — грубость."),
+    "존댓말": ("polite", "Вежливая речь с 요/습니다: старшие, незнакомые, работа, сервис. Безопасный выбор по умолчанию для новичка."),
+    "어서 오세요": ("polite", "Приветствие гостей в магазине/кафе/дома («добро пожаловать»). От клиента не требуется; персонал говорит её первым."),
+    "수고하셨습니다": ("polite", "«Вы потрудились» — благодарность коллегам/старшим в конце работы или встречи. Младшему можно 수고했어."),
+    "잘 먹겠습니다": ("polite", "Говорят перед едой, чтобы поблагодарить того, кто приготовил/угощает. Вежливо и уместно в гостях и с семьёй."),
+    "잘 먹었습니다": ("polite", "Говорят после еды как благодарность за угощение. Вежливый вариант 잘 먹었습니다; другу 잘 먹었어."),
+}
+
+
+async def get_culture(word: str) -> dict:
+    w = (word or "").strip()
+    if w in CULTURE_SEED:
+        speech, note = CULTURE_SEED[w]
+        return {"word": w, "speech": speech, "note": note, "source": "seed"}
+    async with db_pool.acquire() as conn:
+        row = await conn.fetchrow("SELECT speech, note FROM culture_notes WHERE word=$1", w)
+    if row:
+        return {"word": w, "speech": row["speech"], "note": row["note"], "source": "cache"}
+    prompt = (
+        f"Корейское слово/фраза: {w}. Дай краткую культурную справку об этикете для русскоязычного новичка: "
+        f"1) уровень вежливости речи (formal=합쇼체, polite=해요체, casual=해체/반말, mixed); "
+        f"2) когда и с кем уместно (старшие, незнакомые, друзья, бизнес), нюансы и табу. "
+        f'Верни ТОЛЬКО JSON {{"speech": "formal|polite|casual|mixed", "note": "2-4 предложения"}} без markdown.'
+    )
+    raw = await cached_chat(
+        [{"role": "user", "content": prompt}],
+        cache_parts=(w, "culture"), temperature=0.4, max_tokens=300)
+    speech, note = "mixed", ""
+    m = re.search(r"\{.*\}", raw, re.S)
+    if m:
+        try:
+            d = json.loads(m.group(0))
+            speech = d.get("speech", "mixed")
+            note = d.get("note", "")
+        except Exception:
+            pass
+    if note:
+        async with db_pool.acquire() as conn:
+            await conn.execute(
+                """INSERT INTO culture_notes (word, speech, note) VALUES ($1,$2,$3)
+                   ON CONFLICT (word) DO UPDATE SET speech=EXCLUDED.speech, note=EXCLUDED.note""",
+                w, speech, note)
+    return {"word": w, "speech": speech, "note": note or "Справка недоступна.", "source": "llm"}
+
+
+@api.get("/api/culture")
+async def api_culture(word: str = Query(...), user_id: int = Depends(require_user)):
+    d = await get_culture(word)
+    d["speech_label"] = SPEECH_LABELS.get(d["speech"], d["speech"])
+    return d
 
 @api.get("/api/packs")
 async def list_packs(user_id: int = Depends(require_user)):
@@ -3117,7 +3199,7 @@ async def process_and_reply(message: types.Message, user_id: int, prompt_text: s
                 temperature=0.6,
                 max_tokens=800,
                 presence_penalty=0.3,
-                frequency_penalty=0.3
+                frequency_penalty=0.3,
             )
 
             if re.search(r'скажи слово|повтори', response_text, re.I) and not HANGUL_RE.search(response_text):
@@ -3135,10 +3217,12 @@ async def process_and_reply(message: types.Message, user_id: int, prompt_text: s
         await save_message(user_id, "user", prompt_text)
         await save_message(user_id, "assistant", cleaned)
 
+        culture_word = None
         if is_translation and word_to_save:
             first = cleaned.split('\n')[0].strip().rstrip('.,;:!?-')
             m = re.search(r'[가-힣]+', first)
             korean = m.group(0) if m else word_to_save
+            culture_word = korean
             parts = re.split(r'\s*[—–-]\s*', first, maxsplit=1)
             translation = parts[1].strip() if len(parts) > 1 else first
             topic = guess_topic(korean, translation)
@@ -3155,10 +3239,15 @@ async def process_and_reply(message: types.Message, user_id: int, prompt_text: s
             if topic:
                 cleaned += f"\n🏷 Тема: {TOPICS[topic]['emoji']} {TOPICS[topic]['label']}"
 
+        kb = None
+        if culture_word:
+            kb = InlineKeyboardMarkup(inline_keyboard=[[
+                InlineKeyboardButton(text="🎎 Этикет", callback_data=f"culture:{culture_word}")
+            ]])
         try:
-            await message.answer(to_html(cleaned), parse_mode="HTML")
+            await message.answer(to_html(cleaned), parse_mode="HTML", reply_markup=kb)
         except TelegramBadRequest:
-            await message.answer(cleaned)
+            await message.answer(cleaned, reply_markup=kb)
 
         if voice_text:
             await message.bot.send_chat_action(chat_id=message.chat.id, action="record_voice")
@@ -4741,6 +4830,25 @@ async def pack_learn_cb(cb: types.CallbackQuery):
     await cb.message.answer(
         f"{p['emoji']} Пакет «{p['title']}»: добавлено {added} слов, пропущено уже существующих: {len(p['words']) - added}.")
     await cb.answer()
+
+@dp.callback_query(F.data.startswith("culture:"))
+async def culture_cb(cb: types.CallbackQuery):
+    word = cb.data.split(":", 1)[1]
+    d = await get_culture(word)
+    label = SPEECH_LABELS.get(d["speech"], d["speech"])
+    await cb.message.answer(f"🎎 <b>{word}</b> · {label}\n{d['note']}", parse_mode="HTML")
+    await cb.answer()
+
+
+@dp.message(Command("culture"))
+async def culture_command(message: types.Message):
+    parts = (message.text or "").split(maxsplit=1)
+    if len(parts) < 2:
+        await message.answer("Использование: /culture <слово или фраза>")
+        return
+    d = await get_culture(parts[1].strip())
+    label = SPEECH_LABELS.get(d["speech"], d["speech"])
+    await message.answer(f"🎎 <b>{d['word']}</b> · {label}\n{d['note']}", parse_mode="HTML")
 
 @dp.message(F.text)
 async def chat_handler(message: types.Message, state: FSMContext) -> None:
