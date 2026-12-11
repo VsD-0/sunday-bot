@@ -992,6 +992,7 @@
             <button class="tool-btn" onclick="document.getElementById('import-file').click()">⬆ Импорт</button>
             <button class="tool-btn" onclick="openTopicsModal()">🗂 Темы</button>
             <button class="tool-btn" onclick="backfillLevels()">🎚 Уровни</button>
+            <button class="tool-btn" onclick="openPacksModal()">📦 Пакеты</button>
             <input type="file" id="import-file" accept=".csv,.json,application/json,text/csv"
                    style="display:none" onchange="importVocabFile(this)">
         </div>
@@ -1313,6 +1314,16 @@
         <div id="rank-content" class="loading">Загрузка...</div>
     </div>
     <!-- /rank -->
+    <div id="packs-modal" class="import-modal">
+        <div class="import-card" style="max-width:520px">
+            <h3>📦 Пакеты слов «под ключ»</h3>
+            <p class="spell-sub">Готовые подборки — добавляй целиком или порциями по 10.</p>
+            <div id="packs-content" class="loading">Загрузка…</div>
+            <div class="import-actions" style="margin-top:12px">
+                <button class="pron-btn ghost" onclick="closePacksModal()">Закрыть</button>
+            </div>
+        </div>
+    </div>
     <div id="audio-only" class="ao-overlay" hidden>
         <div class="ao-head">
             <span class="ao-title">🎧 Только аудио</span>
@@ -4427,6 +4438,47 @@
                 if (dd) dd.style.display = 'none';
             }
         });
+
+        // ===== ПАКЕТЫ СЛОВ =====
+        async function openPacksModal() {
+            document.getElementById('packs-modal').classList.add('show');
+            await loadPacks();
+        }
+        function closePacksModal() { document.getElementById('packs-modal').classList.remove('show'); }
+        async function loadPacks() {
+            const box = document.getElementById('packs-content');
+            box.innerHTML = '<p class="loading">Загрузка…</p>';
+            try {
+                const packs = await fetchJSON(`${API_URL}/api/packs?user_id=${userId}`);
+                box.innerHTML = packs.map(p => {
+                    const pct = Math.round(p.added / p.total * 100);
+                    return `<div class="wordday-card" style="margin-bottom:10px">
+                        <b>${p.emoji} ${p.title}</b>
+                        <p class="spell-sub">${p.desc}</p>
+                        <div class="ach-bar"><i style="width:${pct}%"></i></div>
+                        <p class="spell-sub">в словаре ${p.added}/${p.total} · выучено ${p.learned}</p>
+                        <div class="spell-actions">
+                            <button class="pron-btn" onclick="learnPack('${p.id}',0)">Добавить все</button>
+                            <button class="pron-btn ghost" onclick="learnPack('${p.id}',10)">+10</button>
+                        </div>
+                    </div>`;
+                }).join('');
+            } catch (e) { box.innerHTML = `<p class="error">${e.message}</p>`; }
+        }
+        async function learnPack(pid, limit) {
+            try {
+                const r = await fetch(`${API_URL}/api/packs/learn?user_id=${userId}`, {
+                    method: 'POST', headers: { 'Content-Type': 'application/json', ...authHeaders() },
+                    body: JSON.stringify({ pack_id: pid, limit: limit })
+                });
+                if (!r.ok) throw new Error('HTTP ' + r.status);
+                const res = await r.json();
+                showToast(`Добавлено: ${res.added}`);
+                haptic('success');
+                await loadPacks();
+                await loadVocabulary();
+            } catch (e) { showToast(e.message); }
+        }
 
         // ===== ОФЛАЙН-ОЧЕРЕДЬ И СИНХРОНИЗАЦИЯ =====
         const OQ_KEY = 'sunday_offline_queue';
