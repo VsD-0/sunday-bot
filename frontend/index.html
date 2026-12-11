@@ -332,6 +332,11 @@
         .search-empty { padding: 14px; text-align: center; color: var(--tg-theme-hint-color); font-size: 13px; }
         .offline-banner { background: rgba(245,166,35,.15); border: 1px solid rgba(245,166,35,.5); color: var(--tg-theme-text-color); border-radius: 10px; padding: 10px 12px; font-size: 13px; margin-bottom: 10px; }
         .offline-row { display: flex; align-items: center; gap: 10px; margin-bottom: 10px; font-size: 12px; color: var(--tg-theme-hint-color); }
+        .speech-badge { display: inline-block; padding: 4px 10px; border-radius: 999px; font-size: 12px; font-weight: 700; }
+        .speech-badge.formal { background: rgba(90,169,246,.2); color: var(--tg-theme-link-color); }
+        .speech-badge.polite { background: rgba(79,209,165,.2); color: #2fa583; }
+        .speech-badge.casual { background: rgba(245,166,35,.2); color: #f5a623; }
+        .speech-badge.mixed { background: rgba(232,93,156,.2); color: #e85d9c; }
         .cards-empty { text-align: center; padding: 40px 20px; color: var(--tg-theme-hint-color); }
         .cards-empty .emoji { font-size: 48px; margin-bottom: 16px; }
         .cards-audio-bar { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin: 0 0 12px; }
@@ -1314,6 +1319,15 @@
         <div id="rank-content" class="loading">Загрузка...</div>
     </div>
     <!-- /rank -->
+    <div id="culture-modal" class="import-modal">
+        <div class="import-card" style="max-width:480px">
+            <h3>🎎 Этикет и вежливость</h3>
+            <div id="culture-content" class="loading">Загрузка…</div>
+            <div class="import-actions" style="margin-top:12px">
+                <button class="pron-btn ghost" onclick="closeCultureModal()">Закрыть</button>
+            </div>
+        </div>
+    </div>
     <div id="packs-modal" class="import-modal">
         <div class="import-card" style="max-width:520px">
             <h3>📦 Пакеты слов «под ключ»</h3>
@@ -2261,7 +2275,7 @@
                     <td class="kr-word">${w.word}<br><span class="roman">${romanize(korean || w.word)}</span><br>${badge}</td>
                     <td>${w.translation}${rels}</td>
                     <td class="date">${dateStr}</td>
-                    <td>${favBtn}${korean ? `<button class="speak-btn" data-word="${korean}">🔊</button>` : ''}${relEdit}</td>
+                    <td>${favBtn}${korean ? `<button class="speak-btn" data-word="${korean}">🔊</button><button class="speak-btn culture-btn" data-word="${korean}">🎎</button>` : ''}${relEdit}</td>
                 </tr>`;
             });
             html += `</table>`;
@@ -2280,6 +2294,9 @@
             });
             container.querySelectorAll('.fav-btn').forEach(btn => {
                 btn.onclick = () => toggleFav(Number(btn.dataset.id));
+            });
+            container.querySelectorAll('.culture-btn').forEach(btn => {
+                btn.onclick = () => openCultureModal(btn.dataset.word);
             });
         }
 
@@ -2748,6 +2765,7 @@
                             </div>
                         </div>
                     </div>
+                    <div id="card-culture" class="wordday-block" style="margin-top:8px"></div>
                     <div class="card-controls">
                         <button class="card-btn wrong" onclick="markCard('wrong')">❌ Не знаю</button>
                         <button class="card-btn almost" onclick="markCard('almost')">🤔 Почти</button>
@@ -2767,6 +2785,7 @@
             cardShownAt = Date.now();
             bindCardGestures();
             renderCardStar();
+            loadCardCulture(extractKorean(card.word) || card.word);
             stopCardAudio();
             autoPlayCard(korean);
             const next = currentCards[currentCardIndex + 1];
@@ -4438,6 +4457,32 @@
                 if (dd) dd.style.display = 'none';
             }
         });
+
+        // ===== КУЛЬТУРНЫЕ ЗАМЕТКИ =====
+        const SPEECH_LABELS_JS = { formal: 'формальный (합쇼체)', polite: 'вежливый (해요체)', casual: 'неформальный (반말/해체)', mixed: 'зависит от контекста' };
+        function renderCulture(d) {
+            return `<div class="speech-badge ${d.speech}">${SPEECH_LABELS_JS[d.speech] || d.speech}</div>
+                    <p style="margin-top:8px">${d.note}</p>`;
+        }
+        async function openCultureModal(word) {
+            document.getElementById('culture-modal').classList.add('show');
+            const box = document.getElementById('culture-content');
+            box.innerHTML = '<p class="loading">Загрузка…</p>';
+            try {
+                const d = await fetchJSON(`${API_URL}/api/culture?user_id=${userId}&word=${encodeURIComponent(word)}`);
+                box.innerHTML = `<b>🎎 ${d.word}</b>` + renderCulture(d);
+            } catch (e) { box.innerHTML = `<p class="error">${e.message}</p>`; }
+        }
+        function closeCultureModal() { document.getElementById('culture-modal').classList.remove('show'); }
+        async function loadCardCulture(word) {
+            const box = document.getElementById('card-culture');
+            if (!box || !word) return;
+            box.innerHTML = '';
+            try {
+                const d = await fetchJSON(`${API_URL}/api/culture?user_id=${userId}&word=${encodeURIComponent(word)}`);
+                box.innerHTML = `<b>🎎 Этикет</b>` + renderCulture(d);
+            } catch (e) { /* тихо */ }
+        }
 
         // ===== ПАКЕТЫ СЛОВ =====
         async function openPacksModal() {
