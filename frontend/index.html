@@ -337,6 +337,9 @@
         .speech-badge.polite { background: rgba(79,209,165,.2); color: #2fa583; }
         .speech-badge.casual { background: rgba(245,166,35,.2); color: #f5a623; }
         .speech-badge.mixed { background: rgba(232,93,156,.2); color: #e85d9c; }
+        .video-card { margin-bottom: 10px; }
+        .video-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+        .video-meta { display: flex; gap: 6px; flex-wrap: wrap; margin: 8px 0; }
         .cards-empty { text-align: center; padding: 40px 20px; color: var(--tg-theme-hint-color); }
         .cards-empty .emoji { font-size: 48px; margin-bottom: 16px; }
         .cards-audio-bar { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin: 0 0 12px; }
@@ -971,6 +974,7 @@
         <button class="tab" data-section="cards">🎴 Карточки</button>
         <button class="tab" data-section="rules">📖 Правила</button>
         <button class="tab" data-section="grammar">📝 Грамматика</button>
+        <button class="tab" data-section="videos">🎬 Видео</button>
         <button class="tab" data-section="phrases">✈️ Фразы</button>
         <button class="tab" data-section="quiz">🎯 Тесты</button>
         <button class="tab" data-section="dictation">✍️ Диктант</button>
@@ -1213,6 +1217,14 @@
         <div id="grammar-content"></div>
     </div>
     <!-- /grammar -->
+
+    <div id="videos" class="section">
+        <h2>🎬 Видео-разборы</h2>
+        <p class="spell-sub">Курируемая подборка ссылок на официальные YouTube-каналы авторов. Sunday не связан с каналами и не размещает их видео; все права принадлежат авторам.</p>
+        <div class="topic-bar" id="video-level-bar"></div>
+        <div id="videos-content" class="loading">Загрузка…</div>
+    </div>
+    <!-- /videos -->
 
     <!-- ============================================ -->
     <!-- СЕКЦИЯ 6: ФРАЗЫ ДЛЯ ПУТЕШЕСТВИЙ -->
@@ -4458,6 +4470,41 @@
             }
         });
 
+        // ===== ВИДЕО-РАЗБОРЫ =====
+        let videoLevel = 0;
+        function renderVideoLevelBar() {
+            document.getElementById('video-level-bar').innerHTML = [0, 1, 2, 3].map(l =>
+                `<button class="topic-chip ${videoLevel === l ? 'sel' : ''}" onclick="setVideoLevel(${l})">${l === 0 ? 'Все' : 'ур. ' + l}</button>`
+            ).join('');
+        }
+        function setVideoLevel(l) { videoLevel = l; loadVideos(); }
+        function openVideo(url) {
+            if (window.Telegram && Telegram.WebApp && Telegram.WebApp.openLink) Telegram.WebApp.openLink(url);
+            else window.open(url, '_blank');
+        }
+        async function loadVideos() {
+            if (!userId) { renderLoginPrompt('videos-content'); return; }
+            renderVideoLevelBar();
+            const box = document.getElementById('videos-content');
+            box.innerHTML = '<p class="loading">Загрузка…</p>';
+            try {
+                const list = await fetchJSON(`${API_URL}/api/videos?user_id=${userId}&level=${videoLevel}`);
+                box.innerHTML = list.length ? list.map(v => `
+                    <div class="wordday-card video-card">
+                        <div class="video-head"><b>${v.title}</b><span class="level-badge l${v.level}">ур. ${v.level}</span></div>
+                        <p class="spell-sub">${v.desc}</p>
+                        <div class="video-meta">
+                            <span class="topic-badge">${v.channel_lang === 'ru' ? '🇷' : '🇸'} ${v.channel_name}</span>
+                            ${v.pinned ? '<span class="topic-badge">✅ проверено</span>' : ''}
+                        </div>
+                        <div class="spell-actions">
+                            <button class="pron-btn" onclick="openVideo('${v.url}')">▶ Смотреть</button>
+                            <button class="pron-btn ghost" onclick="openVideo('${v.channel_url}')">📺 Канал</button>
+                        </div>
+                    </div>`).join('') : '<p class="empty">Нет видео под этот уровень.</p>';
+            } catch (e) { box.innerHTML = `<p class="error">${e.message}</p>`; }
+        }
+
         // ===== КУЛЬТУРНЫЕ ЗАМЕТКИ =====
         const SPEECH_LABELS_JS = { formal: 'формальный (합쇼체)', polite: 'вежливый (해요체)', casual: 'неформальный (반말/해체)', mixed: 'зависит от контекста' };
         function renderCulture(d) {
@@ -4881,6 +4928,7 @@
                 if (tab.dataset.section === 'pronounce') { populatePronPick(); drawPron(); updatePronMetrics(); }
                 if (tab.dataset.section === 'achieve') loadAchievements();
                 if (tab.dataset.section === 'rank') loadCircles();
+                if (tab.dataset.section === 'videos') loadVideos();
                 if (tab.dataset.section === 'stats') loadReport();
                 if (tab.dataset.section === 'stats') loadForecast();
                 if (tab.dataset.section === 'stats') loadTimeStats();

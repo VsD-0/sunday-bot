@@ -26,7 +26,7 @@ import time
 import unicodedata
 import uuid
 from datetime import UTC, date, datetime, timedelta
-from urllib.parse import parse_qsl, quote
+from urllib.parse import parse_qsl, quote, urlparse
 
 import asyncpg
 import edge_tts
@@ -342,6 +342,15 @@ async def init_db():
                 word TEXT PRIMARY KEY,
                 speech TEXT NOT NULL DEFAULT 'mixed',
                 note TEXT NOT NULL,
+                created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+            )
+        """)
+        await conn.execute("""
+            CREATE TABLE IF NOT EXISTS video_pins (
+                lesson_id TEXT PRIMARY KEY,
+                url TEXT NOT NULL,
+                title TEXT NOT NULL DEFAULT '',
+                added_by BIGINT,
                 created_at TIMESTAMPTZ NOT NULL DEFAULT now()
             )
         """)
@@ -1399,12 +1408,109 @@ async def get_culture(word: str) -> dict:
                 w, speech, note)
     return {"word": w, "speech": speech, "note": note or "Справка недоступна.", "source": "llm"}
 
+@api.get("/api/videos")
+async def api_videos(user_id: int = Depends(require_user), level: int = Query(0)):
+    async with db_pool.acquire() as conn:
+        pins = {r["lesson_id"]: r for r in await conn.fetch("SELECT lesson_id, url, title FROM video_pins")}
+    out = []
+    for lsn in VIDEO_LESSONS:
+        if level and lsn["level"] != level:
+            continue
+        pin = pins.get(lsn["id"])
+        ch = VIDEO_CHANNELS[lsn["channel"]]
+        out.append({
+            **lsn,
+            "url": lesson_url(lsn, pin["url"] if pin else None),
+            "pinned": bool(pin),
+            "pin_title": pin["title"] if pin else None,
+            "channel_name": ch["name"], "channel_url": ch["url"], "channel_lang": ch["lang"],
+        })
+    return out
+
+
+@api.post("/api/videos/pin")
+async def api_video_pin(data: dict, user_id: int = Depends(require_user)):
+    if not is_admin(user_id):
+        raise HTTPException(status_code=403, detail="admin only")
+    lid = (data.get("lesson_id") or "").strip()
+    url = (data.get("url") or "").strip()
+    title = (data.get("title") or "").strip()
+    if lid not in {lsn["id"] for lsn in VIDEO_LESSONS}:
+        raise HTTPException(status_code=404, detail="lesson not found")
+    if not (url.startswith("https://") and is_youtube_url(url)):
+        raise HTTPException(status_code=400, detail="bad url")
+    async with db_pool.acquire() as conn:
+        await conn.execute(
+            """INSERT INTO video_pins (lesson_id, url, title, added_by) VALUES ($1,$2,$3,$4)
+               ON CONFLICT (lesson_id) DO UPDATE SET url=EXCLUDED.url, title=EXCLUDED.title, added_by=EXCLUDED.added_by""",
+            lid, url, title, user_id)
+    return {"ok": True}
 
 @api.get("/api/culture")
 async def api_culture(word: str = Query(...), user_id: int = Depends(require_user)):
     d = await get_culture(word)
     d["speech_label"] = SPEECH_LABELS.get(d["speech"], d["speech"])
     return d
+
+# ============================================
+# ВИДЕО-РАЗБОРЫ (курируемая подборка YouTube)
+# ============================================
+VIDEO_CHANNELS = {
+    "ttmik": {"name": "Talk To Me In Korean", "url": "https://www.youtube.com/@talktomeinkorean", "lang": "en"},
+    "koreanclass101": {"name": "KoreanClass101", "url": "https://www.youtube.com/@KoreanClass101", "lang": "en"},
+    "gobilly": {"name": "Go Billy Korean", "url": "https://www.youtube.com/@GoBillyKorean", "lang": "en"},
+    "ru": {"name": "Русскоязычные разборы", "url": "https://www.youtube.com/results?search_query=%D0%BA%D0%BE%D1%80%D0%B5%D0%B9%D1%81%D0%BA%D0%B8%D0%B9+%D1%8F%D0%B7%D1%8B%D0%BA+%D0%B3%D1%80%D0%B0%D0%BC%D0%BC%D0%B0%D1%82%D0%B8%D0%BA%D0%B0+%D1%80%D0%B0%D0%B7%D0%B1%D0%BE%D1%80", "lang": "ru"},
+}
+VIDEO_LESSONS = [
+    {"id": "topic-subject", "title": "은/는 vs 이/가 — тема и подлежащее", "level": 1, "channel": "ttmik",
+     "desc": "Главная путаница новичков: когда тема, когда подлежащее.", "query": "Korean 은 는 vs 이 가 topic subject particle explained"},
+    {"id": "object", "title": "을/를 — объектные частицы", "level": 1, "channel": "gobilly",
+     "desc": "Как маркировать объект действия и когда частицу опускают.", "query": "Korean 을 를 object particle explained"},
+    {"id": "place", "title": "에 vs 에서 — место и место действия", "level": 1, "channel": "ttmik",
+     "desc": "Статичное местоположение против места, где что-то происходит.", "query": "Korean 에 vs 에서 difference explained"},
+    {"id": "direction", "title": "(으)로 — направление и способ", "level": 2, "channel": "gobilly",
+     "desc": "«В/к/через» и «с помощью»: направление, инструмент, выбор.", "query": "Korean (으)로 particle direction means explained"},
+    {"id": "connect", "title": "-고 / -아서/어서 — соединение и причина", "level": 2, "channel": "ttmik",
+     "desc": "«И» против «потому что/и затем»: как не перепутать связки.", "query": "Korean 고 아서 어서 connective reason explained"},
+    {"id": "past", "title": "-았/었- — прошедшее время", "level": 1, "channel": "koreanclass101",
+     "desc": "Как строится прошедшее время и почему 았/었/였 меняются.", "query": "Korean past tense 았 었 explained"},
+    {"id": "future", "title": "-(으)ㄹ 거예요 — будущее и предположение", "level": 2, "channel": "gobilly",
+     "desc": "Планы и догадки: одна форма, два смысла.", "query": "Korean (으)ㄹ 거예요 future conjecture explained"},
+    {"id": "polite", "title": "-(으)세요 и вежливые окончания", "level": 1, "channel": "ttmik",
+     "desc": "Вежливые просьбы и уважение к собеседнику.", "query": "Korean (으)세요 honorific polite endings explained"},
+    {"id": "negation", "title": "안 / 못 — отрицание", "level": 2, "channel": "gobilly",
+     "desc": "«Не хочу/не делаю» против «не могу»: два отрицания.", "query": "Korean 안 못 negation explained"},
+    {"id": "want", "title": "-고 싶다 — желание", "level": 2, "channel": "koreanclass101",
+     "desc": "Как сказать «хочу сделать» и про третье лицо.", "query": "Korean 고 싶다 want explained"},
+    {"id": "suggest", "title": "-(으)ㄹ까요? — предложение и мнение", "level": 2, "channel": "ttmik",
+     "desc": "«Сделаем?» и «как думаешь?»: мягкие предложения.", "query": "Korean (으)ㄹ까요 suggestion explained"},
+    {"id": "prohibit", "title": "-지 마세요 — запрет", "level": 2, "channel": "gobilly",
+     "desc": "«Не делай»: вежливый и неформальный запрет.", "query": "Korean 지 마세요 prohibition explained"},
+    {"id": "but-because", "title": "-지만 / -(으)니까 — но и потому что", "level": 3, "channel": "ttmik",
+     "desc": "Противопоставление и причина с нюансом субъективности.", "query": "Korean 지만 니까 but because explained"},
+    {"id": "condition", "title": "-(으)면 — если", "level": 2, "channel": "koreanclass101",
+     "desc": "Условные предложения и «если бы».", "query": "Korean (으)면 conditional explained"},
+    {"id": "ability", "title": "-(으)ㄹ 수 있다/없다 — могу/не могу", "level": 2, "channel": "gobilly",
+     "desc": "Возможность и умение:.can / can't по-корейски.", "query": "Korean (으)ㄹ 수 있다 없다 can cannot explained"},
+    {"id": "obligation", "title": "-아/어야 하다 — должен", "level": 3, "channel": "ttmik",
+     "desc": "Обязанность и необходимость: «надо сделать».", "query": "Korean 아야 어야 하다 have to explained"},
+    {"id": "speech-levels", "title": "반말 vs 존댓말 — уровни речи", "level": 1, "channel": "ru",
+     "desc": "Когда можно на 반말 и почему 존댓말 — безопасный дефолт.", "query": "корейский 반말 존댓말 уровни вежливости разбор"},
+]
+
+
+def youtube_search_url(query: str) -> str:
+    return "https://www.youtube.com/results?search_query=" + quote(query)
+
+def is_youtube_url(url: str) -> bool:
+    try:
+        host = urlparse(url).netloc.lower()
+    except Exception:
+        return False
+    return host in ("youtube.com", "www.youtube.com", "m.youtube.com", "youtu.be", "www.youtu.be")
+
+def lesson_url(lesson: dict, pin: str | None) -> str:
+    return pin or youtube_search_url(lesson["query"])
 
 @api.get("/api/packs")
 async def list_packs(user_id: int = Depends(require_user)):
@@ -4849,6 +4955,52 @@ async def culture_command(message: types.Message):
     d = await get_culture(parts[1].strip())
     label = SPEECH_LABELS.get(d["speech"], d["speech"])
     await message.answer(f"🎎 <b>{d['word']}</b> · {label}\n{d['note']}", parse_mode="HTML")
+
+@dp.message(Command("videos"))
+async def videos_command(message: types.Message):
+    parts = (message.text or "").split()
+    lvl = int(parts[1]) if len(parts) > 1 and parts[1].isdigit() else 0
+    async with db_pool.acquire() as conn:
+        pins = {r["lesson_id"]: r["url"] for r in await conn.fetch("SELECT lesson_id, url FROM video_pins")}
+    kb = []
+    for lsn in VIDEO_LESSONS:
+        if lvl and lsn["level"] != lvl:
+            continue
+        kb.append([InlineKeyboardButton(text=f"▶ {lsn['title']} (ур.{lsn['level']})", url=lesson_url(lsn, pins.get(lsn["id"])))])
+    kb.append([InlineKeyboardButton(text="📺 Каналы", callback_data="videos:channels")])
+    await message.answer(
+        "🎬 <b>Видео-разборы грамматики</b>\nКурируемая подборка ссылок на официальные каналы авторов. /videos 1 — фильтр по уровню.\n<i>Sunday не связан с каналами; права на видео принадлежат авторам.</i>",
+        parse_mode="HTML", reply_markup=InlineKeyboardMarkup(inline_keyboard=kb))
+
+
+@dp.callback_query(F.data == "videos:channels")
+async def videos_channels_cb(cb: types.CallbackQuery):
+    kb = [[InlineKeyboardButton(text=f"{'🇷🇺' if c['lang'] == 'ru' else '🇺🇸'} {c['name']}", url=c["url"])]
+          for c in VIDEO_CHANNELS.values()]
+    await cb.message.answer("📺 Проверенные каналы:", reply_markup=InlineKeyboardMarkup(inline_keyboard=kb))
+    await cb.answer()
+
+
+@dp.message(Command("addvideo"))
+async def addvideo_command(message: types.Message):
+    if not is_admin(message.from_user.id):
+        await message.answer("⛔ Доступ запрещён.")
+        return
+    parts = (message.text or "").split(maxsplit=2)
+    if len(parts) < 3:
+        await message.answer("Использование: /addvideo <lesson_id> <https://youtube…>")
+        return
+    lid, url = parts[1], parts[2]
+    lesson = next((lsn for lsn in VIDEO_LESSONS if lsn["id"] == lid), None)
+    if not lesson or not (url.startswith("https://") and is_youtube_url(url)):
+        await message.answer("⚠️ Неверный lesson_id или URL.")
+        return
+    async with db_pool.acquire() as conn:
+        await conn.execute(
+            """INSERT INTO video_pins (lesson_id, url, title, added_by) VALUES ($1,$2,$3,$4)
+               ON CONFLICT (lesson_id) DO UPDATE SET url=EXCLUDED.url, title=EXCLUDED.title, added_by=EXCLUDED.added_by""",
+            lid, url, lesson["title"], message.from_user.id)
+    await message.answer(f"✅ Закреплено видео для «{lesson['title']}».")
 
 @dp.message(F.text)
 async def chat_handler(message: types.Message, state: FSMContext) -> None:
