@@ -343,6 +343,9 @@
         .drama-line { background: var(--tg-theme-secondary-bg-color); border-radius: 10px; padding: 8px 10px; margin-top: 6px; font-size: 13px; }
         .drama-line .kr { color: var(--tg-theme-link-color); font-weight: 700; }
         .drama-scene { color: var(--tg-theme-hint-color); font-size: 12px; }
+        .season-banner { background: linear-gradient(135deg, rgba(245,196,81,.18), rgba(232,84,75,.14)); border: 1px solid rgba(245,196,81,.4); border-radius: 14px; padding: 12px 14px; margin-bottom: 12px; }
+        .season-trad { margin: 6px 0 0; padding-left: 18px; font-size: 13px; color: var(--tg-theme-hint-color); }
+        .season-greet { margin-top: 8px; font-size: 15px; }
         .cards-empty { text-align: center; padding: 40px 20px; color: var(--tg-theme-hint-color); }
         .cards-empty .emoji { font-size: 48px; margin-bottom: 16px; }
         .cards-audio-bar { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin: 0 0 12px; }
@@ -978,6 +981,7 @@
         <button class="tab" data-section="rules">📖 Правила</button>
         <button class="tab" data-section="grammar">📝 Грамматика</button>
         <button class="tab" data-section="videos">🎬 Видео</button>
+        <button class="tab" data-section="season">🎑 Сезоны</button>
         <button class="tab" data-section="phrases">✈️ Фразы</button>
         <button class="tab" data-section="quiz">🎯 Тесты</button>
         <button class="tab" data-section="dictation">✍️ Диктант</button>
@@ -1229,6 +1233,13 @@
         <div id="videos-content" class="loading">Загрузка…</div>
     </div>
     <!-- /videos -->
+
+    <div id="season" class="section">
+        <h2>🎑 Сезонные темы</h2>
+        <div id="season-banner"></div>
+        <div id="season-content" class="loading">Загрузка…</div>
+    </div>
+    <!-- /season -->
 
     <!-- ============================================ -->
     <!-- СЕКЦИЯ 6: ФРАЗЫ ДЛЯ ПУТЕШЕСТВИЙ -->
@@ -4488,6 +4499,72 @@
             }
         });
 
+        // ===== СЕЗОННЫЕ ТЕМЫ =====
+        async function loadSeason() {
+            if (!userId) { renderLoginPrompt('season-content'); return; }
+            const box = document.getElementById('season-content');
+            const banner = document.getElementById('season-banner');
+            box.innerHTML = '<p class="loading">Загрузка…</p>';
+            try {
+                const s = await fetchJSON(`${API_URL}/api/season?user_id=${userId}`);
+                if (s.active) {
+                    const h = s.holidays.find(x => x.id === s.active);
+                    banner.innerHTML = `<div class="season-banner">${h.emoji} <b>Сегодня ${h.title}!</b>
+                        <div class="season-greet">${h.greeting.kr} — ${h.greeting.ru}</div></div>`;
+                } else if (s.next) {
+                    banner.innerHTML = `<div class="season-banner">Ближайший: ${s.next.emoji} <b>${s.next.title}</b> через ${s.next.days_left} дн. (${s.next.date})</div>`;
+                } else banner.innerHTML = '';
+                box.innerHTML = s.holidays.map(h => {
+                    const pct = Math.round(h.added / h.total * 100);
+                    return `<div class="wordday-card" style="margin-bottom:12px">
+                        <b>${h.emoji} ${h.title}</b> <span class="topic-badge">${h.date_desc}</span>
+                        <p class="spell-sub">${h.desc}</p>
+                        <div class="ach-bar"><i style="width:${pct}%"></i></div>
+                        <p class="spell-sub">в словаре ${h.added}/${h.total} · выучено ${h.learned}</p>
+                        <div class="season-greet">${h.greeting.kr} — ${h.greeting.ru}
+                            <button class="speak-btn" onclick="playSeasonGreeting('${h.greeting.kr}')">🔊</button></div>
+                        <ul class="season-trad">${h.traditions.map(t => `<li>${t}</li>`).join('')}</ul>
+                        <div class="spell-actions">
+                            <button class="pron-btn" onclick="openSeasonHoliday('${h.id}')">📖 Слова</button>
+                            <button class="pron-btn ghost" onclick="learnSeason('${h.id}',0)">Добавить все</button>
+                        </div>
+                    </div>`;
+                }).join('');
+            } catch (e) { box.innerHTML = `<p class="error">${e.message}</p>`; }
+        }
+        async function playSeasonGreeting(kr) {
+            try { if (!playFromCache(kr)) { await getAudioBlob(kr); playFromCache(kr); } } catch (e) {}
+        }
+        async function openSeasonHoliday(id) {
+            const box = document.getElementById('season-content');
+            box.innerHTML = '<p class="loading">Загрузка…</p>';
+            try {
+                const h = await fetchJSON(`${API_URL}/api/season/holiday?user_id=${userId}&holiday_id=${id}`);
+                box.innerHTML = `<button class="pron-btn ghost" onclick="loadSeason()">← Назад</button>
+                    <div class="wordday-card" style="margin-top:10px"><b>${h.emoji} ${h.title}</b>
+                    <ul class="season-trad">${h.traditions.map(t => `<li>${t}</li>`).join('')}</ul></div>` +
+                    h.words.map(w => `<div class="wordday-card" style="margin-bottom:6px">
+                        <b>${w.word}</b> — ${w.translation} <span class="level-badge l${w.level}">ур. ${w.level}</span>
+                        ${w.added ? '<span class="topic-badge">✅ в словаре</span>' : ''}</div>`).join('') +
+                    `<div class="spell-actions"><button class="pron-btn" onclick="learnSeason('${id}',0)">Добавить все</button>
+                     <button class="pron-btn ghost" onclick="learnSeason('${id}',5)">+5</button></div>`;
+            } catch (e) { box.innerHTML = `<p class="error">${e.message}</p>`; }
+        }
+        async function learnSeason(id, limit) {
+            try {
+                const r = await fetch(`${API_URL}/api/season/learn?user_id=${userId}`, {
+                    method: 'POST', headers: { 'Content-Type': 'application/json', ...authHeaders() },
+                    body: JSON.stringify({ holiday_id: id, limit })
+                });
+                if (!r.ok) throw new Error('HTTP ' + r.status);
+                const res = await r.json();
+                showToast(`Добавлено: ${res.added}`);
+                haptic('success');
+                await loadSeason();
+                await loadVocabulary();
+            } catch (e) { showToast(e.message); }
+        }
+
         // ===== ПОДБОРКИ ПО ДОРАМАМ =====
         async function openDramasModal() {
             document.getElementById('dramas-modal').classList.add('show');
@@ -5022,6 +5099,7 @@
                 if (tab.dataset.section === 'achieve') loadAchievements();
                 if (tab.dataset.section === 'rank') loadCircles();
                 if (tab.dataset.section === 'videos') loadVideos();
+                if (tab.dataset.section === 'season') loadSeason();
                 if (tab.dataset.section === 'stats') loadReport();
                 if (tab.dataset.section === 'stats') loadForecast();
                 if (tab.dataset.section === 'stats') loadTimeStats();

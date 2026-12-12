@@ -367,6 +367,14 @@ async def init_db():
             )
         """)
         await conn.execute("""
+            CREATE TABLE IF NOT EXISTS season_push (
+                user_id BIGINT NOT NULL,
+                holiday_id TEXT NOT NULL,
+                year INTEGER NOT NULL,
+                PRIMARY KEY (user_id, holiday_id, year)
+            )
+        """)
+        await conn.execute("""
             CREATE TABLE IF NOT EXISTS friend_circles (
                 id SERIAL PRIMARY KEY,
                 code TEXT UNIQUE NOT NULL,
@@ -1531,6 +1539,59 @@ async def drama_scene(word: str = Query(...), user_id: int = Depends(require_use
                 "line_ru": row["line_ru"], "scene": row["scene"]}
     return drama_scene_lookup(word) or {}
 
+@api.get("/api/season")
+async def api_season(user_id: int = Depends(require_user)):
+    async with db_pool.acquire() as conn:
+        rows = await conn.fetch("SELECT word, interval FROM vocabulary WHERE user_id=$1", user_id)
+        day = await user_local_day(conn, user_id)
+    have = {r["word"]: r["interval"] for r in rows}
+    holidays = []
+    for hid, h in HOLIDAYS.items():
+        words = [w[0] for w in h["words"]]
+        holidays.append({
+            "id": hid, "title": h["title"], "emoji": h["emoji"], "date_desc": h["date_desc"],
+            "desc": h["desc"], "greeting": h["greeting"], "traditions": h["traditions"],
+            "total": len(words),
+            "added": sum(1 for w in words if w in have),
+            "learned": sum(1 for w in words if have.get(w, 0) >= 4),
+        })
+    return {"today": day.isoformat(), "active": holiday_today(day),
+            "next": next_holiday(day), "holidays": holidays}
+
+
+@api.get("/api/season/holiday")
+async def api_season_holiday(holiday_id: str = Query(...), user_id: int = Depends(require_user)):
+    h = HOLIDAYS.get(holiday_id)
+    if not h:
+        raise HTTPException(status_code=404, detail="holiday not found")
+    async with db_pool.acquire() as conn:
+        rows = await conn.fetch("SELECT word FROM vocabulary WHERE user_id=$1", user_id)
+    have = {r["word"] for r in rows}
+    return {"id": holiday_id, **{k: h[k] for k in ("title", "emoji", "date_desc", "desc", "greeting", "traditions")},
+            "words": [{"word": kr, "translation": ru, "level": lv, "added": kr in have} for kr, ru, lv in h["words"]]}
+
+
+@api.post("/api/season/learn")
+async def learn_season(data: dict, user_id: int = Depends(require_user)):
+    hid = data.get("holiday_id")
+    limit = int(data.get("limit") or 0)
+    h = HOLIDAYS.get(hid)
+    if not h:
+        raise HTTPException(status_code=404, detail="holiday not found")
+    words = h["words"][:limit] if limit else h["words"]
+    added = 0
+    async with db_pool.acquire() as conn:
+        for kr, ru, lv in words:
+            if await conn.fetchval("SELECT 1 FROM vocabulary WHERE user_id=$1 AND word=$2", user_id, kr):
+                continue
+            await conn.execute(
+                "INSERT INTO vocabulary (user_id, word, translation, topic, level, next_review) "
+                "VALUES ($1,$2,$3,$4,$5, now())",
+                user_id, kr, ru, guess_topic(kr, ru), lv)
+            added += 1
+    await bump_activity(user_id, added)
+    return {"added": added, "skipped": len(words) - added, "total": len(h["words"])}
+
 @api.get("/api/culture")
 async def api_culture(word: str = Query(...), user_id: int = Depends(require_user)):
     d = await get_culture(word)
@@ -1661,6 +1722,109 @@ def drama_scene_lookup(word: str):
                 return {"drama_id": did, "drama_title": d["title"], "word": kr, "translation": ru,
                         "level": lv, "episode": ep, "line_kr": lkr, "line_ru": lru, "scene": sc}
     return None
+
+# ============================================
+# СЕЗОННЫЕ ТЕМЫ (Чусок, Соллаль, День детей)
+# ============================================
+HOLIDAYS = {
+    "chuseok": {
+        "title": "Чусок (추석)", "emoji": "🎑",
+        "date_desc": "15-й день 8-го лунного месяца (сент–окт)",
+        "desc": "Праздник урожая и полнолуния: семья, благодарение предкам и сонпхён.",
+        "greeting": {"kr": "추석 잘 보내세요!", "ru": "Хорошего Чусока!"},
+        "traditions": [
+            "Готовят 송편 — рисовые пирожки в форме полумесяца с кунжутом и бобами.",
+            "Проводят 차례 — поминальный обряд с едой для предков.",
+            "Ездят на 성묘 — убирают и посещают могилы предков.",
+            "Загадывают желание под 보름달 (полнолуние).",
+            "Водят хоровод 강강술래 и играют в народные игры.",
+        ],
+        "words": [
+            ("추석", "Чусок (праздник урожая)", 2), ("송편", "сонпхён (рисовые пирожки)", 3),
+            ("한복", "ханбок (традиционная одежда)", 2), ("차례", "чайле (поминальный обряд)", 4),
+            ("성묘", "сонмё (посещение могил предков)", 4), ("보름달", "полнолуние", 3),
+            ("소원", "желание", 3), ("수확", "урожай", 3), ("감사", "благодарность", 2),
+            ("강강술래", "кангансуллэ (хоровод)", 4), ("토끼", "кролик (лунный)", 2),
+            ("햅쌀", "рис нового урожая", 4),
+        ],
+    },
+    "seollal": {
+        "title": "Соллаль (설날)", "emoji": "🧧",
+        "date_desc": "1-й день 1-го лунного месяца (янв–фев)",
+        "desc": "Лунный Новый год: 떡국, поклоны 세배 и новогодние деньги.",
+        "greeting": {"kr": "새해 복 많이 받으세요!", "ru": "Много счастья в новом году!"},
+        "traditions": [
+            "Едят 떡국 — суп с рисовыми клёцками; считается, что с ним прибавляется год.",
+            "Младшие делают 세배 — глубокий поклон старшим.",
+            "Старшие дарят 세뱃돈 — новогодние деньги в конверте.",
+            "Говорят 덕담 — пожелания добра на год.",
+            "Играют в 윷놀이 и запускают воздушных змеев 연날리기.",
+        ],
+        "words": [
+            ("설날", "Соллаль (лунный Новый год)", 2), ("떡국", "ттоккук (суп с клёцками)", 3),
+            ("세배", "сэбэ (новогодний поклон)", 4), ("세뱃돈", "сэбэттон (новогодние деньги)", 4),
+            ("덕담", "токдам (пожелания)", 4), ("윷놀이", "ютнори (настольная игра)", 4),
+            ("연날리기", "ённаллиги (запуск змея)", 4), ("복", "счастье/удача", 2),
+            ("조상", "предки", 3), ("설빔", "новая одежда на Соллаль", 4),
+            ("까치", "сорока (вестник удачи)", 3), ("한복", "ханбок", 2),
+        ],
+    },
+    "children": {
+        "title": "День детей (어린이날)", "emoji": "🎈",
+        "date_desc": "5 мая (фиксированная дата)",
+        "desc": "День ребёнка: подарки, парки и время с семьёй.",
+        "greeting": {"kr": "어린이날 축하해요!", "ru": "С Днём детей!"},
+        "traditions": [
+            "Дарят 선물 и 장난감 — подарки и игрушки.",
+            "Водят детей в 놀이공원 и 동물원 — парки и зоопарки.",
+            "Устраивают 나들이 — семейные прогулки и пикники.",
+            "Пекут 케이크 и украшают 풍선 — торт и шары.",
+        ],
+        "words": [
+            ("어린이날", "День детей", 2), ("어린이", "ребёнок", 1), ("선물", "подарок", 1),
+            ("장난감", "игрушка", 2), ("놀이공원", "парк аттракционов", 3), ("나들이", "прогулка/пикник", 3),
+            ("풍선", "воздушный шар", 2), ("케이크", "торт", 2), ("부모님", "родители", 2),
+            ("동물원", "зоопарк", 2), ("축하", "поздравление", 2), ("가족", "семья", 1),
+        ],
+    },
+}
+HOLIDAY_CALENDAR = {
+    2026: {"seollal": "2026-02-17", "chuseok": "2026-09-25"},
+    2027: {"seollal": "2027-02-06", "chuseok": "2027-09-15"},
+}
+HOLIDAY_FIXED = {"children": (5, 5)}
+
+
+def holiday_date(hid: str, year: int):
+    if hid in HOLIDAY_FIXED:
+        m, d = HOLIDAY_FIXED[hid]
+        return date(year, m, d)
+    s = HOLIDAY_CALENDAR.get(year, {}).get(hid)
+    return date.fromisoformat(s) if s else None
+
+
+def holiday_today(day: date):
+    for hid in HOLIDAYS:
+        d = holiday_date(hid, day.year)
+        if d and d == day:
+            return hid
+    return None
+
+
+def next_holiday(day: date):
+    best = None
+    for hid in HOLIDAYS:
+        for year in (day.year, day.year + 1):
+            d = holiday_date(hid, year)
+            if d and d >= day:
+                if best is None or d < best[1]:
+                    best = (hid, d)
+                break
+    if not best:
+        return None
+    hid, d = best
+    return {"id": hid, "title": HOLIDAYS[hid]["title"], "emoji": HOLIDAYS[hid]["emoji"],
+            "date": d.isoformat(), "days_left": (d - day).days}
 
 @api.get("/api/packs")
 async def list_packs(user_id: int = Depends(require_user)):
@@ -5201,6 +5365,48 @@ async def drama_callback(cb: types.CallbackQuery):
     await cb.message.answer("\n".join(lines), parse_mode="HTML")
     await cb.answer()
 
+@dp.message(Command("season"))
+async def season_command(message: types.Message):
+    async with db_pool.acquire() as conn:
+        day = await user_local_day(conn, message.from_user.id)
+    active = holiday_today(day)
+    nxt = next_holiday(day)
+    kb = [[InlineKeyboardButton(text=f"{h['emoji']} {h['title']}", callback_data=f"season:learn:{hid}")]
+          for hid, h in HOLIDAYS.items()]
+    head = ""
+    if active:
+        h = HOLIDAYS[active]
+        head = f"{h['emoji']} <b>Сегодня {h['title']}!</b>\n{h['greeting']['kr']} — {h['greeting']['ru']}\n\n"
+    elif nxt:
+        head = f"Ближайший праздник: {nxt['emoji']} {nxt['title']} через {nxt['days_left']} дн.\n\n"
+    await message.answer(
+        head + "🎑 <b>Сезонные темы</b>\nСлова и традиции к праздникам. Выбери — добавлю слова в словарь.",
+        parse_mode="HTML", reply_markup=InlineKeyboardMarkup(inline_keyboard=kb))
+
+
+@dp.callback_query(F.data.startswith("season:learn:"))
+async def season_learn_cb(cb: types.CallbackQuery):
+    hid = cb.data.split(":")[2]
+    h = HOLIDAYS.get(hid)
+    if not h:
+        await cb.answer("Праздник не найден")
+        return
+    added = 0
+    async with db_pool.acquire() as conn:
+        for kr, ru, lv in h["words"]:
+            if await conn.fetchval("SELECT 1 FROM vocabulary WHERE user_id=$1 AND word=$2", cb.from_user.id, kr):
+                continue
+            await conn.execute(
+                "INSERT INTO vocabulary (user_id, word, translation, topic, level, next_review) "
+                "VALUES ($1,$2,$3,$4,$5, now())",
+                cb.from_user.id, kr, ru, guess_topic(kr, ru), lv)
+            added += 1
+    await bump_activity(cb.from_user.id, added)
+    await cb.message.answer(
+        f"{h['emoji']} «{h['title']}»: добавлено {added} слов.\n"
+        f"{h['greeting']['kr']} — {h['greeting']['ru']}\n" + "\n".join("• " + t for t in h["traditions"][:3]))
+    await cb.answer()
+
 @dp.message(F.text)
 async def chat_handler(message: types.Message, state: FSMContext) -> None:
     """Обработчик обычных сообщений."""
@@ -5632,6 +5838,37 @@ async def send_audio_repeats():
         except Exception as e:
             logging.error(f"audio repeats for {uid}: {e}")
 
+async def send_seasonal_push():
+    async with db_pool.acquire() as conn:
+        users = await conn.fetch("SELECT user_id, tz_offset FROM user_settings WHERE wordday_enabled=TRUE")
+    for u in users:
+        uid = u["user_id"]
+        tz = u["tz_offset"] or 3
+        day = (datetime.now(UTC) + timedelta(hours=tz)).date()
+        hid = holiday_today(day)
+        if not hid:
+            continue
+        h = HOLIDAYS[hid]
+        async with db_pool.acquire() as conn:
+            if await conn.fetchval(
+                "SELECT 1 FROM season_push WHERE user_id=$1 AND holiday_id=$2 AND year=$3", uid, hid, day.year
+            ):
+                continue
+            await conn.execute(
+                "INSERT INTO season_push (user_id, holiday_id, year) VALUES ($1,$2,$3)", uid, hid, day.year)
+        kr, ru, lv = h["words"][0]
+        try:
+            await bot.send_message(
+                uid,
+                f"{h['emoji']} <b>{h['title']}</b>\n{h['greeting']['kr']} — {h['greeting']['ru']}\n\n"
+                f"Слово праздника: <b>{kr}</b> — {ru}\n{h['traditions'][0]}",
+                parse_mode="HTML")
+            path = await generate_voice(kr)
+            await bot.send_voice(uid, voice=FSInputFile(path))
+            os.remove(path)
+        except Exception as e:
+            logging.error(f"season push {uid}: {e}")
+
 # ============================================
 # 13. ЗАПУСК
 # ============================================
@@ -5649,6 +5886,7 @@ async def main() -> None:
     scheduler.add_job(send_audio_repeats, trigger='cron', minute=0)
     scheduler.add_job(send_word_of_day, trigger='cron', minute=0)
     scheduler.add_job(send_weekly_reports, trigger='cron', minute=0)
+    scheduler.add_job(send_seasonal_push, trigger='cron', minute=0)
     scheduler.start()
 
     if USE_WEBHOOK:
