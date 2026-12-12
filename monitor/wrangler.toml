@@ -1,0 +1,13 @@
+name = "sunday-monitor"
+main = "worker.js"
+compatibility_date = "2026-01-01"
+
+[triggers]
+crons = ["*/1 * * * *"]
+
+[[kv_namespaces]]
+binding = "MON_KV"
+id = "<id-после wrangler kv namespace create MON_KV>"
+
+[vars]
+HEALTH_URL = "https://sunday-bot-yg41.onrender.com/health"

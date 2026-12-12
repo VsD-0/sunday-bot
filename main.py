@@ -72,6 +72,46 @@ def is_admin(user_id: int) -> bool:
 logging.basicConfig(level=logging.INFO)
 
 # ============================================
+# МОНИТОРИНГ (UptimeRobot + внутренний watchdog)
+# ============================================
+START_TIME = time.time()
+MON = {"cons": 0, "incident": False, "db_ok": True, "last_check": None}
+MONITOR_FAIL_THRESHOLD = 2  # ~2 минуты при интервале 60 с
+
+
+def monitor_should_alert(consecutive: int) -> bool:
+    return consecutive >= MONITOR_FAIL_THRESHOLD
+
+
+async def notify_admins(text: str):
+    for uid in ADMIN_IDS:
+        try:
+            await bot.send_message(uid, text)
+        except Exception as e:
+            logging.error(f"notify admin {uid}: {e}")
+
+
+async def monitor_watchdog():
+    ok = True
+    try:
+        async with db_pool.acquire() as conn:
+            await asyncio.wait_for(conn.fetchval("SELECT 1"), timeout=3)
+    except Exception:
+        ok = False
+    MON["db_ok"] = ok
+    MON["last_check"] = datetime.now(UTC).isoformat()
+    if ok:
+        MON["cons"] = 0
+        if MON["incident"]:
+            MON["incident"] = False
+            await notify_admins("✅ Sunday восстановлен: API/DB снова отвечает.")
+    else:
+        MON["cons"] += 1
+        if monitor_should_alert(MON["cons"]) and not MON["incident"]:
+            MON["incident"] = True
+            await notify_admins("🚨 Sunday: API/DB не отвечает более 2 минут. Проверь Render и Supabase.")
+
+# ============================================
 # 1. КОНФИГУРАЦИЯ
 # ============================================
 BOT_TOKEN = os.getenv("BOT_TOKEN")
@@ -1863,6 +1903,35 @@ async def learn_pack(data: dict, user_id: int = Depends(require_user)):
             added += 1
     await bump_activity(user_id, added)
     return {"added": added, "skipped": len(words) - added, "total": len(p["words"])}
+
+@api.get("/health")
+async def health():
+    db_ok = True
+    try:
+        async with db_pool.acquire() as conn:
+            await asyncio.wait_for(conn.fetchval("SELECT 1"), timeout=3)
+    except Exception:
+        db_ok = False
+    payload = {
+        "status": "ok" if db_ok else "degraded",
+        "db": db_ok,
+        "uptime_s": int(time.time() - START_TIME),
+        "ts": datetime.now(UTC).isoformat(),
+    }
+    return JSONResponse(payload, status_code=200 if db_ok else 503)
+
+
+@api.get("/api/monitor/status")
+async def monitor_status(user_id: int = Depends(require_user)):
+    if not is_admin(user_id):
+        raise HTTPException(status_code=403, detail="admin only")
+    return {
+        **MON,
+        "uptime_s": int(time.time() - START_TIME),
+        "webhook": USE_WEBHOOK,
+        "threshold": MONITOR_FAIL_THRESHOLD,
+        "scheduler_running": scheduler.running,
+    }
 
 @api.get("/api/wordday")
 async def api_wordday(user_id: int = Depends(require_user)):
@@ -5188,6 +5257,20 @@ async def admin_reset_srs(message: types.Message):
     await message.answer(f"✅ SRS сброшен для пользователя {uid}.")
     logging.info(f"admin {message.from_user.id} reset SRS for {uid}")
 
+@dp.message(Command("monitor"))
+async def monitor_command(message: types.Message):
+    if not is_admin(message.from_user.id):
+        await message.answer("⛔ Доступ запрещён.")
+        return
+    db = "✅" if MON["db_ok"] else "❌"
+    inc = "🚨 инцидент" if MON["incident"] else "спокойно"
+    await message.answer(
+        f"📡 <b>Мониторинг Sunday</b>\n"
+        f"DB: {db} · подряд ошибок: {MON['cons']} · {inc}\n"
+        f"uptime: {int(time.time() - START_TIME)} с · webhook: {USE_WEBHOOK}\n"
+        f"последняя проверка: {MON['last_check'] or '—'}\n"
+        f"Порог алерта: {MONITOR_FAIL_THRESHOLD} мин.",
+        parse_mode="HTML")
 
 @dp.message(Command("broadcast"))
 async def admin_broadcast(message: types.Message):
@@ -5887,6 +5970,7 @@ async def main() -> None:
     scheduler.add_job(send_word_of_day, trigger='cron', minute=0)
     scheduler.add_job(send_weekly_reports, trigger='cron', minute=0)
     scheduler.add_job(send_seasonal_push, trigger='cron', minute=0)
+    scheduler.add_job(monitor_watchdog, trigger="interval", seconds=60)
     scheduler.start()
 
     if USE_WEBHOOK:
