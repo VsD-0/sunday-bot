@@ -355,6 +355,18 @@ async def init_db():
             )
         """)
         await conn.execute("""
+            CREATE TABLE IF NOT EXISTS drama_scenes (
+                user_id BIGINT NOT NULL,
+                word TEXT NOT NULL,
+                drama_id TEXT NOT NULL,
+                episode TEXT NOT NULL DEFAULT '',
+                line_kr TEXT NOT NULL DEFAULT '',
+                line_ru TEXT NOT NULL DEFAULT '',
+                scene TEXT NOT NULL DEFAULT '',
+                PRIMARY KEY (user_id, word)
+            )
+        """)
+        await conn.execute("""
             CREATE TABLE IF NOT EXISTS friend_circles (
                 id SERIAL PRIMARY KEY,
                 code TEXT UNIQUE NOT NULL,
@@ -1446,6 +1458,79 @@ async def api_video_pin(data: dict, user_id: int = Depends(require_user)):
             lid, url, title, user_id)
     return {"ok": True}
 
+@api.get("/api/dramas")
+async def list_dramas(user_id: int = Depends(require_user)):
+    async with db_pool.acquire() as conn:
+        rows = await conn.fetch("SELECT word, interval FROM vocabulary WHERE user_id=$1", user_id)
+    have = {r["word"]: r["interval"] for r in rows}
+    out = []
+    for did, d in DRAMA_PACKS.items():
+        words = [w[0] for w in d["words"]]
+        out.append({"id": did, "title": d["title"], "emoji": d["emoji"], "desc": d["desc"],
+                    "total": len(words),
+                    "added": sum(1 for w in words if w in have),
+                    "learned": sum(1 for w in words if have.get(w, 0) >= 4)})
+    return out
+
+
+@api.get("/api/drama")
+async def drama_detail(drama_id: str = Query(...), user_id: int = Depends(require_user)):
+    d = DRAMA_PACKS.get(drama_id)
+    if not d:
+        raise HTTPException(status_code=404, detail="drama not found")
+    async with db_pool.acquire() as conn:
+        rows = await conn.fetch("SELECT word FROM vocabulary WHERE user_id=$1", user_id)
+    have = {r["word"] for r in rows}
+    return {
+        "id": drama_id, "title": d["title"], "emoji": d["emoji"], "desc": d["desc"],
+        "words": [
+            {"word": kr, "translation": ru, "level": lv, "episode": ep,
+             "line_kr": lkr, "line_ru": lru, "scene": sc, "added": kr in have}
+            for kr, ru, lv, ep, lkr, lru, sc in d["words"]
+        ],
+    }
+
+
+@api.post("/api/dramas/learn")
+async def learn_drama(data: dict, user_id: int = Depends(require_user)):
+    did = data.get("drama_id")
+    limit = int(data.get("limit") or 0)
+    d = DRAMA_PACKS.get(did)
+    if not d:
+        raise HTTPException(status_code=404, detail="drama not found")
+    words = d["words"][:limit] if limit else d["words"]
+    added = 0
+    async with db_pool.acquire() as conn:
+        for kr, ru, lv, ep, lkr, lru, sc in words:
+            if not await conn.fetchval("SELECT 1 FROM vocabulary WHERE user_id=$1 AND word=$2", user_id, kr):
+                await conn.execute(
+                    "INSERT INTO vocabulary (user_id, word, translation, topic, level, next_review) "
+                    "VALUES ($1,$2,$3,$4,$5, now())",
+                    user_id, kr, ru, guess_topic(kr, ru), lv)
+                added += 1
+            await conn.execute(
+                """INSERT INTO drama_scenes (user_id, word, drama_id, episode, line_kr, line_ru, scene)
+                   VALUES ($1,$2,$3,$4,$5,$6,$7)
+                   ON CONFLICT (user_id, word) DO UPDATE SET
+                     drama_id=EXCLUDED.drama_id, episode=EXCLUDED.episode,
+                     line_kr=EXCLUDED.line_kr, line_ru=EXCLUDED.line_ru, scene=EXCLUDED.scene""",
+                user_id, kr, did, ep, lkr, lru, sc)
+    await bump_activity(user_id, added)
+    return {"added": added, "skipped": len(words) - added, "total": len(d["words"])}
+
+
+@api.get("/api/drama/scene")
+async def drama_scene(word: str = Query(...), user_id: int = Depends(require_user)):
+    async with db_pool.acquire() as conn:
+        row = await conn.fetchrow(
+            "SELECT * FROM drama_scenes WHERE user_id=$1 AND word=$2", user_id, word.strip())
+    if row:
+        d = DRAMA_PACKS.get(row["drama_id"], {})
+        return {"drama_id": row["drama_id"], "drama_title": d.get("title", row["drama_id"]),
+                "word": row["word"], "episode": row["episode"], "line_kr": row["line_kr"],
+                "line_ru": row["line_ru"], "scene": row["scene"]}
+    return drama_scene_lookup(word) or {}
+
 @api.get("/api/culture")
 async def api_culture(word: str = Query(...), user_id: int = Depends(require_user)):
     d = await get_culture(word)
@@ -1511,6 +1596,71 @@ def is_youtube_url(url: str) -> bool:
 
 def lesson_url(lesson: dict, pin: str | None) -> str:
     return pin or youtube_search_url(lesson["query"])
+
+# ============================================
+# ПОДБОРКИ ПО ДОРАМАМ (словарь + контекст сцен)
+# ============================================
+# Реплики — учебные реконструкции по мотивам сцен (не дословные субтитры).
+DRAMA_PACKS = {
+    "crash": {
+        "title": "사랑의 불시착 · Crash Landing on You", "emoji": "🪂",
+        "desc": "Военный быт, граница, чеболи и швейцарские флешбэки.",
+        "words": [
+            ("불시착", "аварийная посадка", 3, "1 сер.", "비행기가 불시착했어요.", "Самолёт совершил аварийную посадку.", "Параплан Юн Се Ри садится в КНДР"),
+            ("장교", "офицер", 3, "1 сер.", "장교님, 도와주세요.", "Офицер, помогите.", "Ли Джон Хёк встречает Се Ри на границе"),
+            ("국경", "граница", 3, "2 сер.", "국경을 넘으면 안 돼요.", "Нельзя пересекать границу.", "Патруль у демилитаризованной зоны"),
+            ("소대", "взвод", 4, "3 сер.", "소대원들이 기다려요.", "Солдаты взвода ждут.", "Казарма, подчинённые Джон Хёка"),
+            ("밀수", "контрабанда", 4, "4 сер.", "밀수 물건을 숨겼어요.", "Спрятали контрабанду.", "Деревенский рынок и обыск"),
+            ("약혼", "помолвка", 3, "5 сер.", "약혼자가 있어요.", "У меня есть жених/невеста.", "Сеул, семья Се Ри говорит о свадьбе"),
+            ("재벌", "чеболь (богатый наследник)", 3, "6 сер.", "재벌 집안 이야기예요.", "Это история семьи чеболей.", "Совет директоров компании Се Ри"),
+            ("퇴원", "выписка из больницы", 3, "7 сер.", "내일 퇴원해요.", "Завтра выписываюсь.", "Больница, Джон Хёк после ранения"),
+            ("낙하산", "парашют", 3, "1 сер.", "낙하산이 안 펴져요.", "Парашют не раскрывается.", "Открывающая сцена полёта"),
+            ("스위스", "Швейцария", 2, "8 сер.", "스위스에서 처음 만났어요.", "Мы впервые встретились в Швейцарии.", "Флешбэк у озера"),
+        ],
+    },
+    "goblin": {
+        "title": "도깨비 · Guardian (Goblin)", "emoji": "🗡",
+        "desc": "Бессмертие, жнец смерти, судьба и первый снег.",
+        "words": [
+            ("도깨비", "доккэби (гоблин)", 3, "1 сер.", "도깨비가 돌아왔어요.", "Гоблин вернулся.", "Ким Син встречает Ын Тхак на мосту"),
+            ("저승사자", "жнец смерти", 3, "2 сер.", "저승사자가 왔어요.", "Пришёл жнец смерти.", "Чайная, где собираются умершие"),
+            ("불멸", "бессмертие", 4, "3 сер.", "불멸은 저주예요.", "Бессмертие — это проклятие.", "Син о своей награде-наказании"),
+            ("검", "меч", 3, "4 сер.", "검을 뽑을 사람이 필요해요.", "Нужен тот, кто вытащит меч.", "Легенда о мече в груди гоблина"),
+            ("신부", "невеста", 3, "5 сер.", "도깨비 신부예요.", "Я невеста гоблина.", "Ын Тхак видит меч"),
+            ("환생", "перерождение", 4, "6 сер.", "환생해서 다시 만나요.", "Переродимся и встретимся снова.", "Прошлая жизнь Сан и Ын Тхак"),
+            ("운명", "судьба", 2, "7 сер.", "운명을 바꿀 수 없어요.", "Судьбу не изменить.", "Жнец смерти о списках умерших"),
+            ("기억", "память", 2, "8 сер.", "기억을 지웠어요.", "Память стёрли.", "Прощание на крыше"),
+            ("소원", "желание", 3, "9 сер.", "소원을 말해 봐요.", "Скажи своё желание.", "Свечи и день рождения"),
+            ("첫눈", "первый снег", 2, "10 сер.", "첫눈이 와요.", "Идёт первый снег.", "Финальная встреча под снегом"),
+        ],
+    },
+    "secretary": {
+        "title": "김비서가 왜 그럴까 · Secretary Kim", "emoji": "💼",
+        "desc": "Офис, командировки, признание и корпоративные ужины.",
+        "words": [
+            ("비서", "секретарь", 2, "1 сер.", "비서가 왜 그럴까?", "Почему секретарь так поступает?", "Вице-президент о Ким Ми Со"),
+            ("부회장", "вице-президент", 4, "1 сер.", "부회장님, 회의예요.", "Вице-президент, совещание.", "Утренний брифинг в офисе"),
+            ("사표", "заявление об уходе", 4, "2 сер.", "사표를 낼게요.", "Я подам заявление об уходе.", "Ми Со решает уволиться"),
+            ("일정", "расписание", 3, "3 сер.", "오늘 일정이에요.", "Это расписание на сегодня.", "Планёрка с ассистентами"),
+            ("출장", "командировка", 3, "4 сер.", "출장 같이 가요.", "Поедем в командировку вместе.", "Поездка на курорт"),
+            ("보고", "доклад", 3, "5 сер.", "보고서 올렸어요.", "Доклад отправил.", "Отчёт о проекте"),
+            ("연애", "любовные отношения", 3, "6 сер.", "연애 하고 싶어요.", "Хочу отношений.", "Разговор о личном"),
+            ("고백", "признание", 2, "7 сер.", "고백할게요.", "Я признаюсь.", "Признание на крыше"),
+            ("오해", "недоразумение", 3, "8 сер.", "오해하지 마세요.", "Не поймите неправильно.", "Ссора из-за слухов"),
+            ("회식", "корпоративный ужин", 3, "9 сер.", "회식 가요.", "Идём на корпоратив.", "Ужин отдела после проекта"),
+        ],
+    },
+}
+
+
+def drama_scene_lookup(word: str):
+    w = (word or "").strip()
+    for did, d in DRAMA_PACKS.items():
+        for kr, ru, lv, ep, lkr, lru, sc in d["words"]:
+            if kr == w:
+                return {"drama_id": did, "drama_title": d["title"], "word": kr, "translation": ru,
+                        "level": lv, "episode": ep, "line_kr": lkr, "line_ru": lru, "scene": sc}
+    return None
 
 @api.get("/api/packs")
 async def list_packs(user_id: int = Depends(require_user)):
@@ -5001,6 +5151,55 @@ async def addvideo_command(message: types.Message):
                ON CONFLICT (lesson_id) DO UPDATE SET url=EXCLUDED.url, title=EXCLUDED.title, added_by=EXCLUDED.added_by""",
             lid, url, lesson["title"], message.from_user.id)
     await message.answer(f"✅ Закреплено видео для «{lesson['title']}».")
+
+@dp.message(Command("drama"))
+async def drama_command(message: types.Message):
+    kb = []
+    for did, d in DRAMA_PACKS.items():
+        kb.append([
+            InlineKeyboardButton(text=f"{d['emoji']} {d['title']}", callback_data=f"drama:show:{did}"),
+            InlineKeyboardButton(text="➕ Выучить", callback_data=f"drama:learn:{did}"),
+        ])
+    await message.answer(
+        "🎬 <b>Подборки по дорамам</b>\nСловарь конкретных сериалов с контекстом сцен. "
+        "Реплики — учебные реконструкции по мотивам сцен.",
+        parse_mode="HTML", reply_markup=InlineKeyboardMarkup(inline_keyboard=kb))
+
+
+@dp.callback_query(F.data.startswith("drama:"))
+async def drama_callback(cb: types.CallbackQuery):
+    parts = cb.data.split(":")
+    action, did = parts[1], parts[2]
+    d = DRAMA_PACKS.get(did)
+    if not d:
+        await cb.answer("Дорама не найдена")
+        return
+    if action == "learn":
+        added = 0
+        async with db_pool.acquire() as conn:
+            for kr, ru, lv, ep, lkr, lru, sc in d["words"]:
+                if not await conn.fetchval("SELECT 1 FROM vocabulary WHERE user_id=$1 AND word=$2", cb.from_user.id, kr):
+                    await conn.execute(
+                        "INSERT INTO vocabulary (user_id, word, translation, topic, level, next_review) "
+                        "VALUES ($1,$2,$3,$4,$5, now())",
+                        cb.from_user.id, kr, ru, guess_topic(kr, ru), lv)
+                    added += 1
+                await conn.execute(
+                    """INSERT INTO drama_scenes (user_id, word, drama_id, episode, line_kr, line_ru, scene)
+                       VALUES ($1,$2,$3,$4,$5,$6,$7)
+                       ON CONFLICT (user_id, word) DO UPDATE SET
+                         drama_id=EXCLUDED.drama_id, episode=EXCLUDED.episode,
+                         line_kr=EXCLUDED.line_kr, line_ru=EXCLUDED.line_ru, scene=EXCLUDED.scene""",
+                    cb.from_user.id, kr, did, ep, lkr, lru, sc)
+        await bump_activity(cb.from_user.id, added)
+        await cb.message.answer(f"{d['emoji']} «{d['title']}»: добавлено {added} слов, пропущено {len(d['words']) - added}.")
+        await cb.answer()
+        return
+    lines = [f"{d['emoji']} <b>{d['title']}</b>\n"]
+    for kr, ru, lv, ep, lkr, lru, sc in d["words"][:5]:
+        lines.append(f"• <b>{kr}</b> — {ru} (TOPIK {lv})\n  🎬 {ep}: {sc}\n  💬 {lkr}\n  🇷🇺 {lru}")
+    await cb.message.answer("\n".join(lines), parse_mode="HTML")
+    await cb.answer()
 
 @dp.message(F.text)
 async def chat_handler(message: types.Message, state: FSMContext) -> None:

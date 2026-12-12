@@ -340,6 +340,9 @@
         .video-card { margin-bottom: 10px; }
         .video-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
         .video-meta { display: flex; gap: 6px; flex-wrap: wrap; margin: 8px 0; }
+        .drama-line { background: var(--tg-theme-secondary-bg-color); border-radius: 10px; padding: 8px 10px; margin-top: 6px; font-size: 13px; }
+        .drama-line .kr { color: var(--tg-theme-link-color); font-weight: 700; }
+        .drama-scene { color: var(--tg-theme-hint-color); font-size: 12px; }
         .cards-empty { text-align: center; padding: 40px 20px; color: var(--tg-theme-hint-color); }
         .cards-empty .emoji { font-size: 48px; margin-bottom: 16px; }
         .cards-audio-bar { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin: 0 0 12px; }
@@ -1002,6 +1005,7 @@
             <button class="tool-btn" onclick="openTopicsModal()">🗂 Темы</button>
             <button class="tool-btn" onclick="backfillLevels()">🎚 Уровни</button>
             <button class="tool-btn" onclick="openPacksModal()">📦 Пакеты</button>
+            <button class="tool-btn" onclick="openDramasModal()">🎬 Дорамы</button>
             <input type="file" id="import-file" accept=".csv,.json,application/json,text/csv"
                    style="display:none" onchange="importVocabFile(this)">
         </div>
@@ -1331,6 +1335,18 @@
         <div id="rank-content" class="loading">Загрузка...</div>
     </div>
     <!-- /rank -->
+
+    <div id="dramas-modal" class="import-modal">
+        <div class="import-card" style="max-width:560px">
+            <h3 id="dramas-title">🎬 Подборки по дорамам</h3>
+            <div id="dramas-content" class="loading">Загрузка…</div>
+            <div class="import-actions" style="margin-top:12px">
+                <button class="pron-btn ghost" id="dramas-back" style="display:none" onclick="loadDramas()">← Назад</button>
+                <button class="pron-btn ghost" onclick="closeDramasModal()">Закрыть</button>
+            </div>
+        </div>
+    </div>
+
     <div id="culture-modal" class="import-modal">
         <div class="import-card" style="max-width:480px">
             <h3>🎎 Этикет и вежливость</h3>
@@ -2778,6 +2794,7 @@
                         </div>
                     </div>
                     <div id="card-culture" class="wordday-block" style="margin-top:8px"></div>
+                    <div id="card-scene" class="wordday-block" style="margin-top:8px"></div>
                     <div class="card-controls">
                         <button class="card-btn wrong" onclick="markCard('wrong')">❌ Не знаю</button>
                         <button class="card-btn almost" onclick="markCard('almost')">🤔 Почти</button>
@@ -2798,6 +2815,7 @@
             bindCardGestures();
             renderCardStar();
             loadCardCulture(extractKorean(card.word) || card.word);
+            loadCardScene(extractKorean(card.word) || card.word);
             stopCardAudio();
             autoPlayCard(korean);
             const next = currentCards[currentCardIndex + 1];
@@ -4469,6 +4487,81 @@
                 if (dd) dd.style.display = 'none';
             }
         });
+
+        // ===== ПОДБОРКИ ПО ДОРАМАМ =====
+        async function openDramasModal() {
+            document.getElementById('dramas-modal').classList.add('show');
+            await loadDramas();
+        }
+        function closeDramasModal() { document.getElementById('dramas-modal').classList.remove('show'); }
+        async function loadDramas() {
+            document.getElementById('dramas-title').textContent = '🎬 Подборки по дорамам';
+            document.getElementById('dramas-back').style.display = 'none';
+            const box = document.getElementById('dramas-content');
+            box.innerHTML = '<p class="loading">Загрузка…</p>';
+            try {
+                const list = await fetchJSON(`${API_URL}/api/dramas?user_id=${userId}`);
+                box.innerHTML = list.map(d => {
+                    const pct = Math.round(d.added / d.total * 100);
+                    return `<div class="wordday-card" style="margin-bottom:10px">
+                        <b>${d.emoji} ${d.title}</b>
+                        <p class="spell-sub">${d.desc}</p>
+                        <div class="ach-bar"><i style="width:${pct}%"></i></div>
+                        <p class="spell-sub">в словаре ${d.added}/${d.total} · выучено ${d.learned}</p>
+                        <div class="spell-actions">
+                            <button class="pron-btn" onclick="openDrama('${d.id}')">📖 Сцены</button>
+                            <button class="pron-btn ghost" onclick="learnDrama('${d.id}',0)">Добавить все</button>
+                        </div>
+                    </div>`;
+                }).join('');
+            } catch (e) { box.innerHTML = `<p class="error">${e.message}</p>`; }
+        }
+        async function openDrama(id) {
+            document.getElementById('dramas-back').style.display = 'inline-block';
+            const box = document.getElementById('dramas-content');
+            box.innerHTML = '<p class="loading">Загрузка…</p>';
+            try {
+                const d = await fetchJSON(`${API_URL}/api/drama?user_id=${userId}&drama_id=${id}`);
+                document.getElementById('dramas-title').textContent = `${d.emoji} ${d.title}`;
+                box.innerHTML = d.words.map(w => `
+                    <div class="wordday-card" style="margin-bottom:8px">
+                        <b>${w.word}</b> — ${w.translation}
+                        <span class="level-badge l${w.level}">ур. ${w.level}</span>
+                        ${w.added ? '<span class="topic-badge">✅ в словаре</span>' : ''}
+                        <div class="drama-scene">🎬 ${w.episode}: ${w.scene}</div>
+                        <div class="drama-line"><span class="kr">${w.line_kr}</span><br>🇷🇺 ${w.line_ru}</div>
+                    </div>`).join('') +
+                    `<div class="spell-actions"><button class="pron-btn" onclick="learnDrama('${id}',0)">Добавить все</button>
+                     <button class="pron-btn ghost" onclick="learnDrama('${id}',5)">+5</button></div>`;
+            } catch (e) { box.innerHTML = `<p class="error">${e.message}</p>`; }
+        }
+        async function learnDrama(id, limit) {
+            try {
+                const r = await fetch(`${API_URL}/api/dramas/learn?user_id=${userId}`, {
+                    method: 'POST', headers: { 'Content-Type': 'application/json', ...authHeaders() },
+                    body: JSON.stringify({ drama_id: id, limit })
+                });
+                if (!r.ok) throw new Error('HTTP ' + r.status);
+                const res = await r.json();
+                showToast(`Добавлено: ${res.added}`);
+                haptic('success');
+                await openDrama(id);
+                await loadVocabulary();
+            } catch (e) { showToast(e.message); }
+        }
+        async function loadCardScene(word) {
+            const box = document.getElementById('card-scene');
+            if (!box || !word) return;
+            box.innerHTML = '';
+            try {
+                const s = await fetchJSON(`${API_URL}/api/drama/scene?user_id=${userId}&word=${encodeURIComponent(word)}`);
+                if (s && s.line_kr) {
+                    box.innerHTML = `<b>🎬 Сцена · ${s.drama_title || ''}</b>
+                        <div class="drama-scene">${s.episode || ''}: ${s.scene || ''}</div>
+                        <div class="drama-line"><span class="kr">${s.line_kr}</span><br>🇷🇺 ${s.line_ru}</div>`;
+                }
+            } catch (e) { /* тихо */ }
+        }
 
         // ===== ВИДЕО-РАЗБОРЫ =====
         let videoLevel = 0;
