@@ -3023,6 +3023,26 @@
             } catch (e) { /* тихо */ }
             updateSentryDiag();
         }
+
+        // ===== A/B ФЛАГИ =====
+        let FLAGS = {};
+        function flagOn(key) { return !!FLAGS[key]; }
+        async function loadFlags() {
+            if (!userId) { FLAGS = {}; return; }
+            try { FLAGS = await fetchJSON(`${API_URL}/api/flags/me?user_id=${userId}`); } catch (e) { FLAGS = {}; }
+            renderFlagsDiag();
+        }
+        function renderFlagsDiag() {
+            const pre = document.getElementById('net-ping');
+            if (!pre || document.getElementById('net-flags-row')) return;
+            const row = document.createElement('div');
+            row.id = 'net-flags-row';
+            row.style.cssText = 'display:flex;justify-content:space-between;gap:10px;font-size:13px;margin:6px 0;';
+            const on = Object.entries(FLAGS).filter(([, v]) => v).map(([k]) => k);
+            row.innerHTML = `<span>A/B флаги</span><b>${on.length ? on.join(', ') : 'нет активных'}</b>`;
+            pre.parentNode.insertBefore(row, pre);
+        }
+
         function reportClientError(payload) {
             if (!errConfig.error_reporting || !navigator.onLine) return;
             if (!payload.force && Math.random() > (errConfig.client_sample_rate ?? 1)) return;
@@ -5400,6 +5420,7 @@
             loadVocabulary();
             loadStats();
             loadChallenge();
+            loadFlags();
         });
         window.addEventListener('offline', () => setNetState('offline'));
 
@@ -5761,6 +5782,7 @@
             flushOfflineQueue();
             applyTheme();
             loadErrorConfig();
+            loadFlags();
             loadVocabulary();
             loadCards();
             loadStats();

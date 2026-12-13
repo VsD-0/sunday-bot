@@ -469,6 +469,7 @@ LEARNED_TOTAL = Gauge("sunday_words_learned_total", "Words with interval>=4")
 DUE_TOTAL = Gauge("sunday_words_due_total", "Words due now")
 STREAK_DIST = Gauge("sunday_streak_users", "Users per streak bucket", ["bucket"])
 UPTIME = Gauge("sunday_uptime_seconds", "Process uptime")
+FLAG_EVALS = Counter("sunday_flag_evaluations_total", "Feature flag evaluations", ["flag", "variant"])
 
 STREAK_BUCKETS = (("00", 0, 0), ("01-03", 1, 3), ("04-07", 4, 7), ("08-14", 8, 14), ("15-30", 15, 30), ("31+", 31, 10**9))
 
@@ -518,6 +519,51 @@ MINI_APP_URL = os.getenv("MINI_APP_URL", "")
 bot = Bot(token=BOT_TOKEN)
 dp = Dispatcher()
 scheduler = AsyncIOScheduler()
+
+# ============================================
+# A/B ФЛАГИ: постепенная раскатка фич
+# ============================================
+FLAGS_TTL = 60
+_flags_cache = {"ts": 0.0, "data": {}}
+
+
+def flag_bucket(user_id: int, key: str) -> int:
+    """Стабильный бакет 0..99: один пользователь всегда в одной группе."""
+    return int(hashlib.sha256(f"{user_id}:{key}".encode()).hexdigest(), 16) % 100
+
+
+def flag_decision(enabled: bool, rollout: int, bucket: int) -> bool:
+    if not enabled:
+        return False
+    rollout = max(0, min(100, int(rollout)))
+    return bucket < rollout
+
+
+async def load_flags(force: bool = False) -> dict:
+    now = time.time()
+    if not force and now - _flags_cache["ts"] < FLAGS_TTL and _flags_cache["data"]:
+        return _flags_cache["data"]
+    try:
+        async with db_pool.acquire() as conn:
+            rows = await conn.fetch("SELECT key, description, enabled, rollout FROM feature_flags")
+        data = {r["key"]: {"description": r["description"], "enabled": r["enabled"], "rollout": r["rollout"]} for r in rows}
+    except Exception as e:
+        logging.error(f"load_flags: {e}")
+        return _flags_cache["data"] or {}
+    _flags_cache["ts"] = now
+    _flags_cache["data"] = data
+    return data
+
+
+async def flag_enabled(user_id: int, key: str, default: bool = False) -> bool:
+    flags = await load_flags()
+    f = flags.get(key)
+    variant = default if f is None else flag_decision(f["enabled"], f["rollout"], flag_bucket(user_id, key))
+    try:
+        FLAG_EVALS.labels(flag=key, variant="on" if variant else "off").inc()
+    except Exception:
+        pass
+    return variant
 
 # ============================================
 # 2. FASTAPI (Mini App)
@@ -842,6 +888,19 @@ async def init_db():
                 created_at TIMESTAMPTZ NOT NULL DEFAULT now()
             )
         """)
+        await conn.execute("""
+            CREATE TABLE IF NOT EXISTS feature_flags (
+                key TEXT PRIMARY KEY,
+                description TEXT NOT NULL DEFAULT '',
+                enabled BOOLEAN NOT NULL DEFAULT TRUE,
+                rollout INTEGER NOT NULL DEFAULT 100,
+                updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+            )
+        """)
+        await conn.execute(
+            """INSERT INTO feature_flags (key, description, enabled, rollout)
+               VALUES ('experiment_hello', 'Демо A/B: текст приветствия', TRUE, 50)
+               ON CONFLICT (key) DO NOTHING""")
         await conn.execute("""
             CREATE TABLE IF NOT EXISTS drama_scenes (
                 user_id BIGINT NOT NULL,
@@ -2384,6 +2443,63 @@ async def monitor_status(user_id: int = Depends(require_user)):
         "scheduler_running": scheduler.running,
     }
 
+@dp.message(Command("flags"))
+async def flags_list_cmd(message: types.Message):
+    if not is_admin(message.from_user.id):
+        await message.answer("⛔ Доступ запрещён.")
+        return
+    flags = await load_flags(force=True)
+    if not flags:
+        await message.answer("🚩 Флагов пока нет. Создай: /flag <key> <on|off|0-100> [описание]")
+        return
+    lines = [
+        f"🚩 <b>{k}</b>: {'вкл' if v['enabled'] else 'выкл'} · раскатка {v['rollout']}% · {v['description'] or '—'}"
+        for k, v in flags.items()
+    ]
+    await message.answer("\n".join(lines), parse_mode="HTML")
+
+
+@dp.message(Command("flag"))
+async def flag_set_cmd(message: types.Message):
+    if not is_admin(message.from_user.id):
+        await message.answer("⛔ Доступ запрещён.")
+        return
+    parts = (message.text or "").split()
+    if len(parts) < 3:
+        await message.answer("Использование: /flag <key> <on|off|0-100> [описание]")
+        return
+    key, val = parts[1].lower(), parts[2].lower()
+    desc = " ".join(parts[3:])[:200]
+    if not re.fullmatch(r"[a-z0-9_]{1,40}", key):
+        await message.answer("⚠️ key: латиница/цифры/_, до 40 символов.")
+        return
+    if val in ("on", "off"):
+        enabled, rollout = val == "on", 100
+    elif val.isdigit():
+        enabled, rollout = True, max(0, min(100, int(val)))
+    else:
+        await message.answer("⚠️ value: on | off | число 0-100.")
+        return
+    async with db_pool.acquire() as conn:
+        await conn.execute(
+            """INSERT INTO feature_flags (key, description, enabled, rollout) VALUES ($1,$2,$3,$4)
+               ON CONFLICT (key) DO UPDATE SET
+                 enabled = EXCLUDED.enabled, rollout = EXCLUDED.rollout,
+                 description = COALESCE(NULLIF(EXCLUDED.description, ''), feature_flags.description),
+                 updated_at = now()""",
+            key, desc, enabled, rollout)
+    await load_flags(force=True)
+    await message.answer(f"✅ Флаг <b>{key}</b>: {'вкл' if enabled else 'выкл'}, раскатка {rollout}%.", parse_mode="HTML")
+
+
+@dp.message(Command("hello"))
+async def hello_ab_cmd(message: types.Message):
+    uid = message.from_user.id
+    if await flag_enabled(uid, "experiment_hello"):
+        await message.answer("안녕하세요! 🌞 Рад тебя видеть — вариант B.")
+    else:
+        await message.answer("Привет! 👋 Рад тебя видеть — вариант A.")
+
 @dp.message(Command("sentry_test"))
 async def sentry_test_command(message: types.Message):
     if not is_admin(message.from_user.id):
@@ -2414,6 +2530,40 @@ async def metrics_endpoint(request: Request):
     await refresh_db_metrics()
     UPTIME.set(time.time() - START_TIME)
     return Response(content=generate_latest(), media_type=CONTENT_TYPE_LATEST)
+
+@api.get("/api/flags/me")
+async def api_flags_me(user_id: int = Depends(require_user)):
+    flags = await load_flags()
+    return {k: flag_decision(f["enabled"], f["rollout"], flag_bucket(user_id, k)) for k, f in flags.items()}
+
+
+@api.get("/api/flags")
+async def api_flags_list(user_id: int = Depends(require_user)):
+    if not is_admin(user_id):
+        raise HTTPException(status_code=403, detail="admin only")
+    flags = await load_flags(force=True)
+    return [{"key": k, **v} for k, v in flags.items()]
+
+
+@api.post("/api/flags")
+async def api_flags_set(data: dict, user_id: int = Depends(require_user)):
+    if not is_admin(user_id):
+        raise HTTPException(status_code=403, detail="admin only")
+    key = (data.get("key") or "").strip().lower()
+    if not re.fullmatch(r"[a-z0-9_]{1,40}", key):
+        raise HTTPException(status_code=400, detail="bad key")
+    enabled = bool(data.get("enabled", True))
+    rollout = max(0, min(100, int(data.get("rollout", 100))))
+    desc = (data.get("description") or "").strip()[:200]
+    async with db_pool.acquire() as conn:
+        await conn.execute(
+            """INSERT INTO feature_flags (key, description, enabled, rollout) VALUES ($1,$2,$3,$4)
+               ON CONFLICT (key) DO UPDATE SET
+                 description = COALESCE(NULLIF(EXCLUDED.description, ''), feature_flags.description),
+                 enabled = EXCLUDED.enabled, rollout = EXCLUDED.rollout, updated_at = now()""",
+            key, desc, enabled, rollout)
+    await load_flags(force=True)
+    return {"ok": True, "key": key, "enabled": enabled, "rollout": rollout}
 
 @api.get("/api/monitor/ratelimit")
 async def monitor_ratelimit(user_id: int = Depends(require_user)):
