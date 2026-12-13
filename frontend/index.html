@@ -2275,6 +2275,7 @@
                     lastError = `${error.name}: ${error.message}`;
                     lastNetError = lastError;
                     console.error(error);
+                    reportClientError({ name: error.name, message: error.message, stack: error.stack });
                     showToast(error.message);
                     setNetState('online');
                     return;
@@ -3004,6 +3005,78 @@
             if (e.name === 'AbortError' || e.name === 'TimeoutError') return true;
             if (e instanceof TypeError) return true;
             return /failed to fetch|networkerror|load failed|HTTP 5\d\d/i.test(e.message || '');
+        }
+
+        // ===== SENTRY: сбор ошибок фронтенда через бэкенд-relay =====
+        const ERR_RING = [];
+        let errConfig = { error_reporting: false, release: 'dev', client_sample_rate: 1 };
+        let errSent = 0, errWindowStart = Date.now();
+
+        function errBreadcrumb(category, message) {
+            ERR_RING.push({ timestamp: Date.now() / 1000, category, message: String(message).slice(0, 200) });
+            if (ERR_RING.length > 30) ERR_RING.shift();
+        }
+        async function loadErrorConfig() {
+            try {
+                const r = await __origFetch(`${API_URL}/api/config`, { cache: 'no-store' });
+                if (r.ok) errConfig = await r.json();
+            } catch (e) { /* тихо */ }
+            updateSentryDiag();
+        }
+        function reportClientError(payload) {
+            if (!errConfig.error_reporting || !navigator.onLine) return;
+            if (!payload.force && Math.random() > (errConfig.client_sample_rate ?? 1)) return;
+            const now = Date.now();
+            if (now - errWindowStart > 300000) { errWindowStart = now; errSent = 0; }
+            if (errSent >= 20) return;
+            errSent++;
+            const body = JSON.stringify({
+                name: payload.name || 'Error',
+                message: String(payload.message || '').slice(0, 1000),
+                stack: String(payload.stack || '').slice(0, 4000),
+                level: payload.level || 'error',
+                user_id: userId || null,
+                release: errConfig.release,
+                page: location.href.split('?')[0],
+                breadcrumbs: ERR_RING.slice(-20),
+                extra: payload.extra || null,
+                ts: new Date().toISOString()
+            });
+            try {
+                __origFetch(`${API_URL}/api/client-error`, {
+                    method: 'POST', headers: { 'Content-Type': 'application/json' }, body, keepalive: true
+                }).catch(() => {});
+            } catch (e) { /* тихо */ }
+        }
+        function ensureSentryDiag() {
+            const pre = document.getElementById('net-ping');
+            if (!pre || document.getElementById('net-sentry-row')) return;
+            const row = document.createElement('div');
+            row.id = 'net-sentry-row';
+            row.style.cssText = 'display:flex;justify-content:space-between;gap:10px;font-size:13px;margin:6px 0;';
+            row.innerHTML = '<span>Sentry</span><b id="net-sentry">—</b>';
+            pre.parentNode.insertBefore(row, pre);
+            const btn = document.createElement('button');
+            btn.className = 'quiz-start-btn';
+            btn.style.marginBottom = '8px';
+            btn.textContent = '🛰 Тест отправки ошибки';
+            btn.onclick = testSentry;
+            pre.parentNode.insertBefore(btn, pre);
+        }
+        function updateSentryDiag() {
+            ensureSentryDiag();
+            const el = document.getElementById('net-sentry');
+            if (el) el.textContent = errConfig.error_reporting
+                ? `включён · ${errConfig.release}` : 'выключен (SENTRY_DSN пуст)';
+        }
+        async function testSentry() {
+            await loadErrorConfig();
+            if (!errConfig.error_reporting) { showToast('Sentry выключен на сервере'); return; }
+            reportClientError({
+                name: 'SentryTest', message: 'Тестовая ошибка из Mini App', level: 'info', force: true,
+                stack: new Error('SentryTest').stack, extra: { hint: 'кнопка диагностики' }
+            });
+            showToast('Отправлено в Sentry (info)');
         }
 
         // ===== ИЗБРАННОЕ В КАРТОЧКАХ =====
@@ -5103,6 +5176,7 @@
                 tab.classList.add('active');
                 const sec = document.getElementById(tab.dataset.section);
                 sec.classList.add('active', 'fade-in');
+                errBreadcrumb('ui', 'tab:' + tab.dataset.section);
                 stopDictation();
                 if (tab.dataset.section === 'cards') {
                     userInteracted = true;
@@ -5252,6 +5326,7 @@
                     }
                 }
             }
+            reportClientError({ name: 'NetworkError', message: lastErr.message, level: 'warning', extra: { url } });
             throw lastErr;
         }
 
@@ -5649,11 +5724,25 @@
         window.addEventListener('error', (ev) => {
             const where = ev.filename ? ` @${ev.filename.split('/').pop()}:${ev.lineno}` : '';
             lastError = `${ev.message}${where}`;
+            reportClientError({
+                name: (ev.error && ev.error.name) || 'UncaughtError',
+                message: ev.message,
+                stack: (ev.error && ev.error.stack) || `${ev.filename}:${ev.lineno}:${ev.colno}`,
+                extra: { lineno: ev.lineno, colno: ev.colno }
+            });
         });
         window.addEventListener('unhandledrejection', (ev) => {
             const r = ev.reason;
             lastError = `${(r && (r.name + ': ' + r.message)) || String(r)}`;
+            reportClientError({
+                name: (r && r.name) || 'UnhandledRejection',
+                message: (r && r.message) || String(r),
+                stack: r && r.stack
+            });
         });
+
+        window.addEventListener('offline', () => errBreadcrumb('net', 'offline'));
+        window.addEventListener('online', () => errBreadcrumb('net', 'online'));
 
         // ===== СТАРТ =====
         (async () => {
@@ -5668,6 +5757,7 @@
             updateOfflineUI();
             flushOfflineQueue();
             applyTheme();
+            loadErrorConfig();
             loadVocabulary();
             loadCards();
             loadStats();

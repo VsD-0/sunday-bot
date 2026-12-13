@@ -73,6 +73,179 @@ def is_admin(user_id: int) -> bool:
 logging.basicConfig(level=logging.INFO)
 
 # ============================================
+# SENTRY: централизованный сбор ошибок
+# ============================================
+SENTRY_DSN = os.getenv("SENTRY_DSN", "").strip()
+SENTRY_ENV = os.getenv("SENTRY_ENVIRONMENT", "production").strip() or "production"
+SENTRY_RELEASE = (os.getenv("SENTRY_RELEASE") or os.getenv("RENDER_GIT_COMMIT", "")[:7] or "dev").strip()
+SENTRY_TRACES = float(os.getenv("SENTRY_TRACES_SAMPLE_RATE", "0.05") or 0.05)
+SENTRY_CLIENT_SAMPLE = float(os.getenv("SENTRY_CLIENT_SAMPLE_RATE", "1.0") or 1.0)
+SENTRY_ENABLED = False
+
+SENTRY_SCRUB_HEADERS = {"authorization", "cookie", "x-telegram-bot-api-secret-token", "x-api-key"}
+SENTRY_IGNORE = (
+    "message is not modified", "message to edit not found", "query is too old",
+    "ClientDisconnect", "CancelledError", "ConnectionResetError",
+)
+
+CLIENT_ERR_LIMIT = 20
+CLIENT_ERR_WINDOW = 300
+_client_err_hits: dict = {}
+
+
+def _sentry_before_send(event, hint):
+    try:
+        req = event.get("request") or {}
+        headers = req.get("headers") or {}
+        for key in list(headers):
+            if key.lower() in SENTRY_SCRUB_HEADERS:
+                headers[key] = "[Filtered]"
+        if req.get("cookies"):
+            req["cookies"] = "[Filtered]"
+        qs = req.get("query_string")
+        if isinstance(qs, str) and ("initData" in qs or "session" in qs):
+            req["query_string"] = "[Filtered]"
+        for exc in (event.get("exception") or {}).get("values") or []:
+            value = str(exc.get("value") or "")
+            if any(token in value for token in SENTRY_IGNORE):
+                return None
+    except Exception:
+        pass
+    return event
+
+
+def init_sentry():
+    global SENTRY_ENABLED
+    if not SENTRY_DSN:
+        logging.info("Sentry отключён: SENTRY_DSN не задан")
+        return
+    try:
+        import sentry_sdk
+        from sentry_sdk.integrations.asyncpg import AsyncPGIntegration
+        from sentry_sdk.integrations.fastapi import FastApiIntegration
+        from sentry_sdk.integrations.logging import LoggingIntegration
+        from sentry_sdk.integrations.starlette import StarletteIntegration
+        sentry_sdk.init(
+            dsn=SENTRY_DSN,
+            environment=SENTRY_ENV,
+            release=SENTRY_RELEASE,
+            traces_sample_rate=SENTRY_TRACES,
+            send_default_pii=False,
+            max_breadcrumbs=50,
+            before_send=_sentry_before_send,
+            integrations=[
+                StarletteIntegration(transaction_style="endpoint"),
+                FastApiIntegration(transaction_style="endpoint"),
+                AsyncPGIntegration(),
+                LoggingIntegration(level=logging.INFO, event_level=logging.ERROR),
+            ],
+        )
+        SENTRY_ENABLED = True
+        logging.info(f"Sentry включён: env={SENTRY_ENV} release={SENTRY_RELEASE}")
+    except Exception as e:
+        logging.error(f"Sentry init failed: {e}")
+
+
+def capture_exception(exc, **tags):
+    if not SENTRY_ENABLED:
+        return
+    try:
+        import sentry_sdk
+        with sentry_sdk.push_scope() as scope:
+            for key, value in tags.items():
+                if value is not None:
+                    scope.set_tag(key, str(value)[:120])
+            sentry_sdk.capture_exception(exc)
+    except Exception:
+        pass
+
+
+def capture_message(message, level="error", **tags):
+    if not SENTRY_ENABLED:
+        return
+    try:
+        import sentry_sdk
+        with sentry_sdk.push_scope() as scope:
+            for key, value in tags.items():
+                if value is not None:
+                    scope.set_tag(key, str(value)[:120])
+            sentry_sdk.capture_message(str(message)[:1000], level=level)
+    except Exception:
+        pass
+
+
+def parse_js_stack(stack: str) -> list:
+    frames = []
+    for raw in (stack or "").splitlines():
+        line = raw.strip()
+        m = re.match(r"^at\s+(?:(.*?)\s+\()?(.+?):(\d+):(\d+)\)?$", line)
+        if not m:
+            continue
+        fn, filename, lineno, colno = m.groups()
+        frames.append({
+            "filename": filename, "function": fn or "<anonymous>",
+            "lineno": int(lineno), "colno": int(colno), "in_app": True,
+        })
+    frames.reverse()
+    return frames
+
+
+def client_error_allowed(key: str, now: float = None) -> bool:
+    now = time.time() if now is None else now
+    hits = [t for t in _client_err_hits.get(key, []) if now - t < CLIENT_ERR_WINDOW]
+    if len(hits) >= CLIENT_ERR_LIMIT:
+        _client_err_hits[key] = hits
+        return False
+    hits.append(now)
+    _client_err_hits[key] = hits
+    return True
+
+
+def build_client_event(payload: dict, user_agent: str = "") -> dict:
+    name = str(payload.get("name") or "Error")[:120]
+    message = str(payload.get("message") or "")[:1000]
+    level = payload.get("level")
+    if level not in ("fatal", "error", "warning", "info", "debug"):
+        level = "error"
+    event = {
+        "level": level,
+        "platform": "javascript",
+        "tags": {
+            "source": "frontend",
+            "app": "miniapp",
+            "release": str(payload.get("release") or SENTRY_RELEASE)[:60],
+        },
+        "contexts": {
+            "browser": {"name": user_agent[:200]},
+            "client": {"page": str(payload.get("page") or "")[:300], "ts": str(payload.get("ts") or "")[:40]},
+        },
+        "request": {"url": str(payload.get("page") or "")[:300], "headers": {"User-Agent": user_agent[:200]}},
+    }
+    uid = payload.get("user_id")
+    if uid:
+        event["user"] = {"id": str(uid)[:64]}
+        event["tags"]["user_id"] = str(uid)[:64]
+    frames = parse_js_stack(payload.get("stack") or "")
+    if frames:
+        event["exception"] = {"values": [{"type": name, "value": message, "stacktrace": {"frames": frames}}]}
+    else:
+        event["message"] = message
+    crumbs = payload.get("breadcrumbs")
+    if isinstance(crumbs, list) and crumbs:
+        event["breadcrumbs"] = {"values": [
+            {"timestamp": c.get("timestamp"), "category": str(c.get("category") or "ui")[:40],
+             "message": str(c.get("message") or "")[:200], "level": "info"}
+            for c in crumbs[-20:] if isinstance(c, dict)
+        ]}
+    extra = payload.get("extra")
+    if isinstance(extra, dict) and extra:
+        event["extra"] = {str(k)[:40]: str(v)[:300] for k, v in list(extra.items())[:10]}
+    return event
+
+
+init_sentry()
+
+# ============================================
 # RATE LIMITING (защита от злоупотреблений)
 # ============================================
 RATE_LIMITS = {
@@ -5144,6 +5317,7 @@ async def _safe_feed(update: types.Update):
         await dp.feed_update(bot, update)
     except Exception as e:
         logging.error(f"webhook update error: {e}")
+        capture_exception(e, source="webhook")
 INLINE_CACHE = {}
 INLINE_SEED = {
     "안녕하세요": "здравствуйте", "감사합니다": "спасибо", "사랑해요": "я тебя люблю",
@@ -6063,6 +6237,78 @@ async def send_seasonal_push():
             os.remove(path)
         except Exception as e:
             logging.error(f"season push {uid}: {e}")
+
+# ============================================
+# SENTRY: интеграции приложения
+# ============================================
+@api.middleware("http")
+async def sentry_request_context(request: Request, call_next):
+    if not SENTRY_ENABLED:
+        return await call_next(request)
+    import sentry_sdk
+    with sentry_sdk.isolation_scope() as scope:
+        uid = request.query_params.get("user_id")
+        if uid:
+            scope.set_tag("user_id", uid[:64])
+        scope.set_tag("endpoint", request.url.path[:120])
+        return await call_next(request)
+
+
+@dp.errors()
+async def sentry_tg_error(event: types.ErrorEvent):
+    uid = None
+    try:
+        upd = event.update
+        if getattr(upd, "message", None):
+            uid = upd.message.from_user.id
+        elif getattr(upd, "callback_query", None):
+            uid = upd.callback_query.from_user.id
+        elif getattr(upd, "inline_query", None):
+            uid = upd.inline_query.from_user.id
+    except Exception:
+        pass
+    logging.error(f"aiogram error: {event.exception}")
+    capture_exception(event.exception, source="aiogram", user_id=uid)
+    return True
+
+
+def _sentry_job_error(event):
+    if getattr(event, "exception", None):
+        capture_exception(event.exception, source="scheduler", job=getattr(event, "job_id", None))
+
+
+try:
+    from apscheduler.events import EVENT_JOB_ERROR
+    scheduler.add_listener(_sentry_job_error, EVENT_JOB_ERROR)
+except Exception as e:
+    logging.error(f"sentry scheduler listener: {e}")
+
+
+@api.get("/api/config")
+async def api_config():
+    return {
+        "error_reporting": SENTRY_ENABLED,
+        "release": SENTRY_RELEASE,
+        "environment": SENTRY_ENV,
+        "client_sample_rate": SENTRY_CLIENT_SAMPLE,
+    }
+
+
+@api.post("/api/client-error")
+async def api_client_error(data: dict, request: Request):
+    ua = request.headers.get("user-agent", "")
+    key = str(data.get("user_id") or (request.client.host if request.client else "anon"))
+    if not client_error_allowed(key):
+        return {"ok": True, "forwarded": False, "reason": "rate_limited"}
+    if not SENTRY_ENABLED:
+        return {"ok": True, "forwarded": False}
+    try:
+        import sentry_sdk
+        sentry_sdk.capture_event(build_client_event(data, ua))
+        return {"ok": True, "forwarded": True}
+    except Exception as e:
+        logging.error(f"client-error relay: {e}")
+        return {"ok": True, "forwarded": False}
 
 # ============================================
 # 13. ЗАПУСК
