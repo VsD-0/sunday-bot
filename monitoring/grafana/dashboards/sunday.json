@@ -31,7 +31,7 @@
         { "expr": "histogram_quantile(0.5, sum(rate(sunday_http_request_duration_seconds_bucket[5m])) by (le))", "refId": "B", "legendFormat": "p50" } ],
       "fieldConfig": { "defaults": { "unit": "s" }, "overrides": [] } },
     { "type": "timeseries", "title": "5xx rate", "gridPos": { "h": 6, "w": 12, "x": 0, "y": 12 },
-      "targets": [{ "expr": "sum(rate(sunday_http_requests_total{status=~\"5..\"}[5m]))", "refId": "A", "legendFormat": "5xx/s" }] },
+      "targets": [{ "expr": "sum(rate(sunday_http_requests_total{status=~\"5..\"}[5m])) or vector(0)", "refId": "A", "legendFormat": "5xx/s" }] },
     { "type": "bargauge", "title": "Streak distribution", "gridPos": { "h": 6, "w": 12, "x": 12, "y": 12 },
       "targets": [{ "expr": "sunday_streak_users", "refId": "A", "legendFormat": "{{bucket}}" }] },
     { "type": "timeseries", "title": "Vocabulary dynamics", "gridPos": { "h": 6, "w": 24, "x": 0, "y": 18 },

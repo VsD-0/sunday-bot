@@ -470,7 +470,7 @@ DUE_TOTAL = Gauge("sunday_words_due_total", "Words due now")
 STREAK_DIST = Gauge("sunday_streak_users", "Users per streak bucket", ["bucket"])
 UPTIME = Gauge("sunday_uptime_seconds", "Process uptime")
 
-STREAK_BUCKETS = (("0", 0, 0), ("1-3", 1, 3), ("4-7", 4, 7), ("8-14", 8, 14), ("15-30", 15, 30), ("31+", 31, 10**9))
+STREAK_BUCKETS = (("00", 0, 0), ("01-03", 1, 3), ("04-07", 4, 7), ("08-14", 8, 14), ("15-30", 15, 30), ("31+", 31, 10**9))
 
 
 def streak_bucket(n: int) -> str:

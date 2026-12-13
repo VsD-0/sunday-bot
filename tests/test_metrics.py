@@ -2,10 +2,10 @@ import main
 
 
 def test_streak_bucket():
-    assert main.streak_bucket(0) == "0"
-    assert main.streak_bucket(2) == "1-3"
-    assert main.streak_bucket(7) == "4-7"
-    assert main.streak_bucket(14) == "8-14"
+    assert main.streak_bucket(0) == "00"
+    assert main.streak_bucket(2) == "01-03"
+    assert main.streak_bucket(7) == "04-07"
+    assert main.streak_bucket(14) == "08-14"
     assert main.streak_bucket(30) == "15-30"
     assert main.streak_bucket(120) == "31+"
 
