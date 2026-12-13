@@ -2270,6 +2270,12 @@
                 syncFavView();
                 setNetState('online');
             } catch (error) {
+                if (!isNetworkError(/вход/i)) {
+                    lastError = `${/вход/i.name}: ${/вход/i.message}`;
+                    console.error(/вход/i);
+                    showToast(`Ошибка интерфейса: ${/вход/i.message}`);
+                    return;
+                }
                 if (/вход/i.test(error.message)) { renderLoginPrompt('vocab-content'); return; }
                 setNetState(navigator.onLine ? 'stale' : 'offline', null, error.message);
                 scheduleAutoRetry();
@@ -2990,6 +2996,10 @@
                 try { aoWake = await navigator.wakeLock.request('screen'); } catch (e) {}
             }
         });
+
+        function isNetworkError(e) {
+            return e instanceof TypeError && /fetch|network|load failed/i.test(e.message || '');
+        }
 
         // ===== ИЗБРАННОЕ В КАРТОЧКАХ =====
         function renderCardStar() {
@@ -5620,6 +5630,11 @@
         }
 
         if (!navigator.onLine) setNetState(false);
+
+        window.addEventListener('error', (ev) => {
+            const where = ev.filename ? ` @${ev.filename.split('/').pop()}:${ev.lineno}` : '';
+            lastError = `${ev.message}${where}`;
+        });
 
         // ===== СТАРТ =====
         (async () => {
