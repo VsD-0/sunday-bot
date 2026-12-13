@@ -21,6 +21,7 @@ import math
 import os
 import random
 import re
+import sys
 import tempfile
 import time
 import unicodedata
@@ -700,317 +701,53 @@ async def user_local_day(conn, user_id: int) -> date:
     offset = row["tz_offset"] if row else 3
     return (datetime.now(UTC) + timedelta(hours=offset)).date()
 
-async def init_db():
-    """Пул подключений к Supabase + миграция user_id в BIGINT + настройки.
-
-    statement_cache_size=0 обязателен: Supabase pooler в transaction-режиме
-    (порт 6543) не поддерживает prepared statements, иначе
-    DuplicatePreparedStatementError при старте.
+async def run_migrations() -> None:
+    """Запускает alembic upgrade head синхронно в отдельном процессе.
+    Если alembic_version отсутствует, но таблицы есть — stamp baseline 0001.
     """
+    proc = await asyncio.create_subprocess_exec(
+        sys.executable, "-m", "alembic", "upgrade", "head",
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.STDOUT,
+        cwd=os.getcwd(),
+    )
+    stdout, _ = await proc.communicate()
+    output = (stdout or b"").decode("utf-8", errors="replace")
+    for line in output.splitlines():
+        logging.info(f"[alembic] {line}")
+    if proc.returncode != 0:
+        raise RuntimeError(f"alembic upgrade failed (exit {proc.returncode})")
+
+
+async def init_db():
+    """Пул asyncpg + alembic-миграции + seed."""
     global db_pool
+    # 1) Миграции — синхронно, до создания пула
+    await run_migrations()
+
+    # 2) Async-пул для приложения (pooler 6543, без prepared statements)
     database_url = os.getenv("DATABASE_URL")
     sep = "&" if "?" in database_url else "?"
     db_pool = await asyncpg.create_pool(
         database_url + sep + "sslmode=require",
-        min_size=2,
-        max_size=10,
-        timeout=30,
-        command_timeout=60,
+        min_size=2, max_size=10, timeout=30, command_timeout=60,
         statement_cache_size=0,
-        server_settings={'jit': 'off'}
+        server_settings={'jit': 'off'},
     )
-    async with db_pool.acquire() as conn:
-        # Telegram ID больше int32: переводим все user_id в BIGINT (идемпотентно)
-        legacy = await conn.fetch("""
-            SELECT table_name FROM information_schema.columns
-            WHERE table_schema = 'public'
-              AND column_name = 'user_id'
-              AND table_name IN ('vocabulary', 'history', 'user_settings')
-              AND data_type <> 'bigint'
-        """)
-        for r in legacy:
-            await conn.execute(
-                f'ALTER TABLE {r["table_name"]} ALTER COLUMN user_id TYPE BIGINT'
-            )
-            logging.info(f'user_id → BIGINT в {r["table_name"]}')
 
-        await conn.execute("""
-            CREATE TABLE IF NOT EXISTS user_settings (
-                user_id BIGINT PRIMARY KEY,
-                reminders_enabled BOOLEAN NOT NULL DEFAULT TRUE,
-                reminder_hour INTEGER NOT NULL DEFAULT 19,
-                tz_offset INTEGER NOT NULL DEFAULT 3,
-                last_notified DATE
-            )
-        """)
-        await conn.execute("""
-                INSERT INTO user_settings (user_id)
-                SELECT DISTINCT user_id FROM vocabulary
-                ON CONFLICT (user_id) DO NOTHING
-            """)
-        await conn.execute("""
-                CREATE TABLE IF NOT EXISTS user_challenge (
-                    user_id BIGINT NOT NULL,
-                    day DATE NOT NULL,
-                    completed INTEGER NOT NULL DEFAULT 0,
-                    updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
-                    PRIMARY KEY (user_id, day)
-                )
-            """)
-        await conn.execute("ALTER TABLE vocabulary ADD COLUMN IF NOT EXISTS topic TEXT")
-        await conn.execute(
-            "CREATE INDEX IF NOT EXISTS idx_vocabulary_user_topic ON vocabulary (user_id, topic)"
-        )
-        await conn.execute("""
-            CREATE TABLE IF NOT EXISTS examples (
-                id BIGSERIAL PRIMARY KEY,
-                word_id INTEGER NOT NULL REFERENCES vocabulary(id) ON DELETE CASCADE,
-                kr TEXT NOT NULL,
-                ru TEXT NOT NULL,
-                created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
-                UNIQUE (word_id, kr)
-            )
-        """)
-        await conn.execute(
-            "CREATE INDEX IF NOT EXISTS idx_examples_word ON examples (word_id)"
-        )
-        await conn.execute("ALTER TABLE vocabulary ADD COLUMN IF NOT EXISTS synonyms TEXT")
-        await conn.execute("ALTER TABLE vocabulary ADD COLUMN IF NOT EXISTS antonyms TEXT")
-        await conn.execute("ALTER TABLE vocabulary ADD COLUMN IF NOT EXISTS level SMALLINT")
-        await conn.execute(
-            "CREATE INDEX IF NOT EXISTS idx_vocabulary_user_level ON vocabulary (user_id, level)"
-        )
-        # Дешёвый бэкфилл слов из встроенного TOPIK-словаря (без LLM)
+    # 3) Идемпотентный seed (feature_flags, бэкфиллы)
+    from db_seed import run_seed
+    await run_seed(db_pool)
+
+    # 4) Бэкфилл level из LEVEL_SEED для слов без уровня (без LLM)
+    async with db_pool.acquire() as conn:
         null_rows = await conn.fetch("SELECT id, word FROM vocabulary WHERE level IS NULL")
         seed_updates = [(LEVEL_SEED[r["word"]], r["id"]) for r in null_rows if r["word"] in LEVEL_SEED]
         if seed_updates:
             await conn.executemany("UPDATE vocabulary SET level=$1 WHERE id=$2", seed_updates)
             logging.info(f"level seed backfill: {len(seed_updates)} words")
-        await conn.execute("ALTER TABLE vocabulary ADD COLUMN IF NOT EXISTS fav BOOLEAN NOT NULL DEFAULT FALSE")
-        await conn.execute(
-            "CREATE INDEX IF NOT EXISTS idx_vocabulary_user_fav ON vocabulary (user_id, fav) WHERE fav"
-        )
-        await conn.execute("ALTER TABLE vocabulary ADD COLUMN IF NOT EXISTS senses TEXT")
-        await conn.execute("ALTER TABLE vocabulary ADD COLUMN IF NOT EXISTS mistakes INTEGER NOT NULL DEFAULT 0")
-        await conn.execute("ALTER TABLE user_settings ADD COLUMN IF NOT EXISTS wordday_enabled BOOLEAN NOT NULL DEFAULT TRUE")
-        await conn.execute("ALTER TABLE user_settings ADD COLUMN IF NOT EXISTS wordday_hour INTEGER NOT NULL DEFAULT 9")
-        await conn.execute("ALTER TABLE user_settings ADD COLUMN IF NOT EXISTS last_wordday DATE")
-        await conn.execute("""
-            CREATE TABLE IF NOT EXISTS word_of_day (
-                id BIGSERIAL PRIMARY KEY,
-                user_id BIGINT NOT NULL,
-                day DATE NOT NULL,
-                word TEXT NOT NULL,
-                translation TEXT NOT NULL,
-                etymology TEXT NOT NULL DEFAULT '',
-                culture TEXT NOT NULL DEFAULT '',
-                example_kr TEXT NOT NULL DEFAULT '',
-                example_ru TEXT NOT NULL DEFAULT '',
-                created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
-                UNIQUE (user_id, day)
-            )
-        """)
-        await conn.execute("""
-            CREATE TABLE IF NOT EXISTS activity (
-                user_id BIGINT NOT NULL,
-                day DATE NOT NULL,
-                actions INTEGER NOT NULL DEFAULT 0,
-                PRIMARY KEY (user_id, day)
-            )
-        """)
-        await conn.execute("""
-            CREATE TABLE IF NOT EXISTS achievements (
-                user_id BIGINT NOT NULL,
-                key TEXT NOT NULL,
-                unlocked_at TIMESTAMPTZ NOT NULL DEFAULT now(),
-                PRIMARY KEY (user_id, key)
-            )
-        """)
-        await conn.execute("""
-            CREATE TABLE IF NOT EXISTS dictation_stats (
-                user_id BIGINT PRIMARY KEY,
-                total_rounds INTEGER NOT NULL DEFAULT 0,
-                perfect_rounds INTEGER NOT NULL DEFAULT 0
-            )
-        """)
-        await conn.execute("""
-            CREATE TABLE IF NOT EXISTS context_words (
-                id BIGSERIAL PRIMARY KEY,
-                user_id BIGINT NOT NULL,
-                word TEXT NOT NULL,
-                translation TEXT NOT NULL,
-                created_at TIMESTAMPTZ NOT NULL DEFAULT now()
-            )
-        """)
-        await conn.execute(
-            "CREATE INDEX IF NOT EXISTS idx_context_user ON context_words (user_id, created_at DESC, id DESC)"
-        )
-        await conn.execute("""
-            CREATE TABLE IF NOT EXISTS exam_results (
-                id BIGSERIAL PRIMARY KEY,
-                user_id BIGINT NOT NULL,
-                day DATE NOT NULL DEFAULT (now() AT TIME ZONE 'UTC')::date,
-                score REAL NOT NULL,
-                total INTEGER NOT NULL,
-                percent INTEGER NOT NULL
-            )
-        """)
-        await conn.execute("""
-            CREATE TABLE IF NOT EXISTS group_quiz_stats (
-                user_id BIGINT PRIMARY KEY,
-                rounds INTEGER NOT NULL DEFAULT 0,
-                correct INTEGER NOT NULL DEFAULT 0,
-                wins INTEGER NOT NULL DEFAULT 0
-            )
-        """)
-        await conn.execute("""
-            CREATE TABLE IF NOT EXISTS llm_cache (
-                key TEXT PRIMARY KEY,
-                response TEXT NOT NULL,
-                hits INTEGER NOT NULL DEFAULT 0,
-                created_at TIMESTAMPTZ NOT NULL DEFAULT now()
-            )
-        """)
-        await conn.execute("""
-            CREATE TABLE IF NOT EXISTS culture_notes (
-                word TEXT PRIMARY KEY,
-                speech TEXT NOT NULL DEFAULT 'mixed',
-                note TEXT NOT NULL,
-                created_at TIMESTAMPTZ NOT NULL DEFAULT now()
-            )
-        """)
-        await conn.execute("""
-            CREATE TABLE IF NOT EXISTS video_pins (
-                lesson_id TEXT PRIMARY KEY,
-                url TEXT NOT NULL,
-                title TEXT NOT NULL DEFAULT '',
-                added_by BIGINT,
-                created_at TIMESTAMPTZ NOT NULL DEFAULT now()
-            )
-        """)
-        await conn.execute("""
-            CREATE TABLE IF NOT EXISTS feature_flags (
-                key TEXT PRIMARY KEY,
-                description TEXT NOT NULL DEFAULT '',
-                enabled BOOLEAN NOT NULL DEFAULT TRUE,
-                rollout INTEGER NOT NULL DEFAULT 100,
-                updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
-            )
-        """)
-        await conn.execute(
-            """INSERT INTO feature_flags (key, description, enabled, rollout)
-               VALUES ('experiment_hello', 'Демо A/B: текст приветствия', TRUE, 50)
-               ON CONFLICT (key) DO NOTHING""")
-        await conn.execute("""
-            CREATE TABLE IF NOT EXISTS drama_scenes (
-                user_id BIGINT NOT NULL,
-                word TEXT NOT NULL,
-                drama_id TEXT NOT NULL,
-                episode TEXT NOT NULL DEFAULT '',
-                line_kr TEXT NOT NULL DEFAULT '',
-                line_ru TEXT NOT NULL DEFAULT '',
-                scene TEXT NOT NULL DEFAULT '',
-                PRIMARY KEY (user_id, word)
-            )
-        """)
-        await conn.execute("""
-            CREATE TABLE IF NOT EXISTS season_push (
-                user_id BIGINT NOT NULL,
-                holiday_id TEXT NOT NULL,
-                year INTEGER NOT NULL,
-                PRIMARY KEY (user_id, holiday_id, year)
-            )
-        """)
-        await conn.execute("""
-            CREATE TABLE IF NOT EXISTS friend_circles (
-                id SERIAL PRIMARY KEY,
-                code TEXT UNIQUE NOT NULL,
-                title TEXT NOT NULL DEFAULT '',
-                owner_id BIGINT,
-                created_at TIMESTAMPTZ NOT NULL DEFAULT now()
-            )
-        """)
-        await conn.execute("""
-            CREATE TABLE IF NOT EXISTS circle_members (
-                circle_id INTEGER NOT NULL REFERENCES friend_circles(id) ON DELETE CASCADE,
-                user_id BIGINT NOT NULL,
-                joined_at TIMESTAMPTZ NOT NULL DEFAULT now(),
-                PRIMARY KEY (circle_id, user_id)
-            )
-        """)
-        await conn.execute("ALTER TABLE user_settings ADD COLUMN IF NOT EXISTS display_name TEXT")
-        await conn.execute("ALTER TABLE user_settings ADD COLUMN IF NOT EXISTS report_enabled BOOLEAN NOT NULL DEFAULT TRUE")
-        await conn.execute("ALTER TABLE user_settings ADD COLUMN IF NOT EXISTS report_hour INTEGER NOT NULL DEFAULT 18")
-        await conn.execute("ALTER TABLE user_settings ADD COLUMN IF NOT EXISTS last_report_week TEXT")
-        await conn.execute("ALTER TABLE user_settings ADD COLUMN IF NOT EXISTS last_report_month TEXT")
-        await conn.execute("ALTER TABLE user_settings ADD COLUMN IF NOT EXISTS goal_words INTEGER NOT NULL DEFAULT 500")
-        await conn.execute("""
-            CREATE TABLE IF NOT EXISTS goal_snapshot (
-                user_id BIGINT NOT NULL,
-                day DATE NOT NULL,
-                mastered INTEGER NOT NULL DEFAULT 0,
-                total INTEGER NOT NULL DEFAULT 0,
-                PRIMARY KEY (user_id, day)
-            )
-        """)
-        await conn.execute("""
-            CREATE TABLE IF NOT EXISTS sessions (
-                id BIGSERIAL PRIMARY KEY,
-                user_id BIGINT NOT NULL,
-                platform TEXT NOT NULL DEFAULT 'app',
-                started_at TIMESTAMPTZ NOT NULL DEFAULT now(),
-                ended_at TIMESTAMPTZ NOT NULL DEFAULT now(),
-                seconds INTEGER NOT NULL DEFAULT 0
-            )
-        """)
-        await conn.execute(
-            "CREATE INDEX IF NOT EXISTS idx_sessions_user_started ON sessions (user_id, started_at)"
-        )
-        await conn.execute("""
-            CREATE TABLE IF NOT EXISTS session_state (
-                user_id BIGINT NOT NULL,
-                platform TEXT NOT NULL,
-                session_id BIGINT NOT NULL,
-                last_beat TIMESTAMPTZ NOT NULL DEFAULT now(),
-                PRIMARY KEY (user_id, platform)
-            )
-        """)
-        await conn.execute("""
-            CREATE TABLE IF NOT EXISTS skill_points (
-                user_id BIGINT NOT NULL,
-                skill TEXT NOT NULL,
-                points INTEGER NOT NULL DEFAULT 0,
-                attempts INTEGER NOT NULL DEFAULT 0,
-                correct INTEGER NOT NULL DEFAULT 0,
-                best INTEGER NOT NULL DEFAULT 0,
-                updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
-                PRIMARY KEY (user_id, skill)
-            )
-        """)
-        # Чистим возможный артефакт прошлых попыток миграции
-        await conn.execute("ALTER TABLE history DROP COLUMN IF EXISTS created_at")
-        # Индекс для быстрого поиска по дате активности
-        await conn.execute(
-            'CREATE INDEX IF NOT EXISTS idx_history_user_timestamp ON history (user_id, "timestamp")'
-        )
-        # Одноразовый бэкфилл активности из истории (колонка времени — timestamp)
-        await conn.execute("""
-            INSERT INTO activity (user_id, day, actions)
-            SELECT user_id, ("timestamp" AT TIME ZONE 'UTC')::date, COUNT(*)
-            FROM history
-            WHERE role = 'user' AND "timestamp" >= now() - interval '365 days'
-            GROUP BY 1, 2
-            ON CONFLICT (user_id, day) DO NOTHING
-        """)
-        await conn.execute("ALTER TABLE vocabulary ADD COLUMN IF NOT EXISTS ef REAL NOT NULL DEFAULT 2.5")
-        await conn.execute("ALTER TABLE vocabulary ADD COLUMN IF NOT EXISTS reps INTEGER NOT NULL DEFAULT 0")
 
-        await conn.execute("ALTER TABLE user_settings ADD COLUMN IF NOT EXISTS audio_enabled BOOLEAN NOT NULL DEFAULT TRUE")
-        await conn.execute("ALTER TABLE user_settings ADD COLUMN IF NOT EXISTS audio_morning INTEGER NOT NULL DEFAULT 8")
-        await conn.execute("ALTER TABLE user_settings ADD COLUMN IF NOT EXISTS audio_evening INTEGER NOT NULL DEFAULT 20")
-        await conn.execute("ALTER TABLE user_settings ADD COLUMN IF NOT EXISTS last_audio_morning DATE")
-        await conn.execute("ALTER TABLE user_settings ADD COLUMN IF NOT EXISTS last_audio_evening DATE")
-    logging.info("Подключение к Supabase установлено.")
+    logging.info("Подключение к Supabase установлено (migrations applied).")
 
 # --- Авторизация Mini App (initData HMAC + сессионные токены) ---
 INIT_DATA_TTL = 86400          # initData живёт сутки
