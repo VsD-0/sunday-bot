@@ -3,10 +3,13 @@ import os
 import re
 from logging.config import fileConfig
 
-from sqlalchemy import engine_from_config, pool
+from dotenv import load_dotenv
+from sqlalchemy import engine_from_config, pool  # noqa: E402
 
-from alembic import context
-from db_models import Base  # noqa: I001
+from alembic import context  # noqa: E402
+from db_models import Base  # noqa: E402, I001
+
+load_dotenv()
 
 config = context.config
 if config.config_file_name is not None:
@@ -39,8 +42,18 @@ def _build_url() -> str:
         sep = "&"
     else:
         sep = "?"
-    return url + sep + "sslmode=require"
+    return _assert_ascii_url(url + sep + "sslmode=require")
 
+def _assert_ascii_url(url: str) -> str:
+    bad = [(i, ch) for i, ch in enumerate(url) if ord(ch) > 127]
+    if bad:
+        preview = ", ".join(f"позиция {i}: U+{ord(ch):04X}" for i, ch in bad[:5])
+        raise RuntimeError(
+            f"Строка подключения содержит не-ASCII символы ({preview}). "
+            "Обычно это кракозябры после вставки пароля в .env через консоль cp1251: "
+            "открой .env в редакторе, удали странные символы или задай новый ASCII-пароль в Supabase."
+        )
+    return url
 
 def _direct_host_from_pooler(pooler_at: str) -> str:
     """Из pooler-хоста нельзя восстановить прямой — используем env DIRECT_DB_HOST если задан."""
@@ -63,9 +76,13 @@ def run_migrations_offline() -> None:
 
 
 def run_migrations_online() -> None:
+    """Run migrations in 'online' mode."""
     url = _build_url()
-    configuration = config.get_section(config.config_ini_file, {})
+
+    # Получаем конфигурацию из alembic.ini
+    configuration = config.get_section(config.config_ini_section, {})
     configuration["sqlalchemy.url"] = url
+
     connectable = engine_from_config(
         configuration,
         prefix="sqlalchemy.",
@@ -74,17 +91,26 @@ def run_migrations_online() -> None:
             "options": "-c statement_timeout=60000",
         },
     )
-    with connectable.connect() as connection:
-        # Supabase pooler не любит prepared statements — отключаем
-        connection = connection.execution_options(prepared_statement_cache_size=0)
-        context.configure(
-            connection=connection,
-            target_metadata=target_metadata,
-            compare_type=True,
-            transaction_per_migration=True,
-        )
-        with context.begin_transaction():
-            context.run_migrations()
+
+    try:
+        with connectable.connect() as connection:
+            connection = connection.execution_options(prepared_statement_cache_size=0)
+            context.configure(
+                connection=connection,
+                target_metadata=target_metadata,
+                compare_type=True,
+                transaction_per_migration=True,
+            )
+            with context.begin_transaction():
+                context.run_migrations()
+    except UnicodeDecodeError as e:
+        raise RuntimeError(
+            "psycopg2 не смог декодировать сообщение об ошибке подключения "
+            "(локализованный текст Windows в cp1251). Почти всегда это значит, что хост "
+            "недоступен из текущей сети: direct-хост db.*.supabase.co часто IPv6-only. "
+            "Локально оставь MIGRATION_DATABASE_URL и DIRECT_DB_HOST пустыми — "
+            "тогда берётся pooler из DATABASE_URL (IPv4, session-режим)."
+        ) from e
 
 
 if context.is_offline_mode():
