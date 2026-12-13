@@ -2270,13 +2270,15 @@
                 syncFavView();
                 setNetState('online');
             } catch (error) {
-                if (!isNetworkError(/вход/i)) {
-                    lastError = `${/вход/i.name}: ${/вход/i.message}`;
-                    console.error(/вход/i);
-                    showToast(`Ошибка интерфейса: ${/вход/i.message}`);
+                if (/вход/i.test(error.message)) { renderLoginPrompt('vocab-content'); return; }
+                if (!isNetworkError(error)) {
+                    lastError = `${error.name}: ${error.message}`;
+                    lastNetError = lastError;
+                    console.error(error);
+                    showToast(error.message);
+                    setNetState('online');
                     return;
                 }
-                if (/вход/i.test(error.message)) { renderLoginPrompt('vocab-content'); return; }
                 setNetState(navigator.onLine ? 'stale' : 'offline', null, error.message);
                 scheduleAutoRetry();
                 if (!cached || !cached.words) {
@@ -2998,7 +3000,10 @@
         });
 
         function isNetworkError(e) {
-            return e instanceof TypeError && /fetch|network|load failed/i.test(e.message || '');
+            if (!e) return false;
+            if (e.name === 'AbortError' || e.name === 'TimeoutError') return true;
+            if (e instanceof TypeError) return true;
+            return /failed to fetch|networkerror|load failed|HTTP 5\d\d/i.test(e.message || '');
         }
 
         // ===== ИЗБРАННОЕ В КАРТОЧКАХ =====
@@ -5197,7 +5202,7 @@
             if (!navigator.onLine) throw new Error('Офлайн');
             let lastErr;
             for (let i = 0; i <= retries; i++) {
-                if (i === 0) fetch(API_URL + '/health', { cache: 'no-store' }).catch(() => {});
+                if (i === 0) __origFetch(API_URL + '/health', { cache: 'no-store' }).catch(() => {});
                 const ctrl = new AbortController();
                 const timer = setTimeout(() => ctrl.abort(), timeout);
                 try {
@@ -5209,28 +5214,38 @@
                     if (res.status === 401) {
                         sessionToken = null; store.set('sunday_session', null);
                         userId = null; updateAuthUI();
-                        throw new Error('Требуется вход через Telegram');
+                        const e = new Error('Требуется вход через Telegram');
+                        e.noRetry = true;
+                        throw e;
                     }
-                    if (r.status === 429) {
-                        const ra = r.headers.get('Retry-After') || '60';
-                        throw new Error('Слишком много запросов. Подожди ' + ra + ' с.');
+                    if (res.status === 429) {
+                        const ra = res.headers.get('Retry-After') || '60';
+                        const e = new Error('Слишком много запросов. Подожди ' + ra + ' с.');
+                        e.noRetry = true;
+                        throw e;
                     }
                     if (res.status === 503) {
                         let body = null;
-                        try { body = await res.clone().json(); } catch (e) {}
-                        if (body && body.offline) throw new Error('Офлайн');
+                        try { body = await res.clone().json(); } catch (err) {}
+                        if (body && body.offline) {
+                            const e = new Error('Офлайн');
+                            e.noRetry = true;
+                            throw e;
+                        }
                     }
                     if (!res.ok) {
                         let detail = '';
-                        try { const j = await res.clone().json(); detail = j.detail || j.error || ''; } catch (e) {}
-                        throw new Error('HTTP ' + res.status + (detail ? ' · ' + String(detail).slice(0, 90) : ''));
+                        try { const j = await res.clone().json(); detail = j.detail || j.error || ''; } catch (err) {}
+                        const e = new Error('HTTP ' + res.status + (detail ? ' · ' + String(detail).slice(0, 90) : ''));
+                        e.noRetry = res.status >= 400 && res.status < 500;
+                        throw e;
                     }
                     return await res.json();
                 } catch (e) {
                     clearTimeout(timer);
                     lastErr = e;
                     lastNetError = e.message;
-                    if (e.message === 'Офлайн' || /вход/i.test(e.message) || !navigator.onLine) break;
+                    if (e.noRetry || e.message === 'Офлайн' || /вход/i.test(e.message) || !navigator.onLine) break;
                     if (i < retries) {
                         setNetState('waking', i + 1);
                         await new Promise(r => setTimeout(r, 4000 + i * 3000));
@@ -5629,7 +5644,7 @@
             if (target) target.click();
         }
 
-        if (!navigator.onLine) setNetState(false);
+        if (!navigator.onLine) setNetState('offline');
 
         window.addEventListener('error', (ev) => {
             const where = ev.filename ? ` @${ev.filename.split('/').pop()}:${ev.lineno}` : '';
