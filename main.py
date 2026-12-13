@@ -72,6 +72,31 @@ def is_admin(user_id: int) -> bool:
     return user_id in ADMIN_IDS
 logging.basicConfig(level=logging.INFO)
 
+def _fix_ssl_env():
+    """Anaconda и перенесённые venv оставляют SSL_CERT_FILE на несуществующий файл —
+    из-за этого падают и httpx (Groq), и транспорт Sentry. Подставляем рабочий бандл."""
+    candidates = []
+    try:
+        import certifi
+        candidates.append(certifi.where())
+    except ImportError:
+        pass
+    prefix = os.environ.get("CONDA_PREFIX") or os.environ.get("VIRTUAL_ENV") or ""
+    if prefix:
+        candidates.append(os.path.join(prefix, "Library", "ssl", "cacert.pem"))
+        candidates.append(os.path.join(prefix, "ssl", "cacert.pem"))
+    bundle = next((p for p in candidates if p and os.path.isfile(p)), None)
+    if not bundle:
+        return
+    for var in ("SSL_CERT_FILE", "REQUESTS_CA_BUNDLE", "CURL_CA_BUNDLE"):
+        path = os.environ.get(var)
+        if path and not os.path.isfile(path):
+            os.environ[var] = bundle
+            logging.warning(f"{var} указывал на отсутствующий файл — заменён на {bundle}")
+
+
+_fix_ssl_env()
+
 # ============================================
 # SENTRY: централизованный сбор ошибок
 # ============================================
