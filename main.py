@@ -63,6 +63,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import FileResponse, JSONResponse
 from openai import AsyncOpenAI
+from prometheus_client import CONTENT_TYPE_LATEST, Counter, Gauge, Histogram, generate_latest
 from starlette.background import BackgroundTask
 
 load_dotenv()
@@ -444,6 +445,69 @@ async def monitor_watchdog():
     prune_rate()
 
 # ============================================
+# PROMETHEUS: метрики приложения
+# ============================================
+
+
+METRICS_TOKEN = os.getenv("METRICS_TOKEN", "").strip()
+METRICS_TTL = 300
+_metrics_cache = {"ts": 0.0}
+
+HTTP_REQUESTS = Counter("sunday_http_requests_total", "HTTP requests", ["method", "endpoint", "status"])
+HTTP_LATENCY = Histogram(
+    "sunday_http_request_duration_seconds", "HTTP latency", ["method", "endpoint"],
+    buckets=(0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10, 30),
+)
+LLM_CACHE_HITS = Counter("sunday_llm_cache_hits_total", "LLM cache hits")
+LLM_CACHE_MISSES = Counter("sunday_llm_cache_misses_total", "LLM cache misses")
+TTS_GENERATED = Counter("sunday_tts_generated_total", "TTS files generated")
+WEBHOOK_UPDATES = Counter("sunday_webhook_updates_total", "Telegram updates via webhook")
+DB_SIZE_BYTES = Gauge("sunday_db_size_bytes", "Supabase database size")
+USERS_TOTAL = Gauge("sunday_users_total", "Distinct users")
+WORDS_TOTAL = Gauge("sunday_words_total", "Vocabulary rows")
+LEARNED_TOTAL = Gauge("sunday_words_learned_total", "Words with interval>=4")
+DUE_TOTAL = Gauge("sunday_words_due_total", "Words due now")
+STREAK_DIST = Gauge("sunday_streak_users", "Users per streak bucket", ["bucket"])
+UPTIME = Gauge("sunday_uptime_seconds", "Process uptime")
+
+STREAK_BUCKETS = (("0", 0, 0), ("1-3", 1, 3), ("4-7", 4, 7), ("8-14", 8, 14), ("15-30", 15, 30), ("31+", 31, 10**9))
+
+
+def streak_bucket(n: int) -> str:
+    for label, lo, hi in STREAK_BUCKETS:
+        if lo <= n <= hi:
+            return label
+    return "0"
+
+
+async def refresh_db_metrics(force: bool = False):
+    now = time.time()
+    if not force and now - _metrics_cache["ts"] < METRICS_TTL:
+        return
+    _metrics_cache["ts"] = now
+    try:
+        async with db_pool.acquire() as conn:
+            db_size = await conn.fetchval("SELECT pg_database_size(current_database())") or 0
+            users = await conn.fetchval("SELECT COUNT(DISTINCT user_id) FROM user_settings") or 0
+            words = await conn.fetchval("SELECT COUNT(*) FROM vocabulary") or 0
+            learned = await conn.fetchval("SELECT COUNT(*) FROM vocabulary WHERE interval>=4") or 0
+            due = await conn.fetchval("SELECT COUNT(*) FROM vocabulary WHERE next_review <= now()") or 0
+            uids = [r["user_id"] for r in await conn.fetch("SELECT user_id FROM user_settings")]
+        counts = {label: 0 for label, _, _ in STREAK_BUCKETS}
+        async with db_pool.acquire() as conn:
+            for uid in uids:
+                counts[streak_bucket(await _active_streak(conn, uid))] += 1
+        DB_SIZE_BYTES.set(db_size)
+        USERS_TOTAL.set(users)
+        WORDS_TOTAL.set(words)
+        LEARNED_TOTAL.set(learned)
+        DUE_TOTAL.set(due)
+        for label, _, _ in STREAK_BUCKETS:
+            STREAK_DIST.labels(bucket=label).set(counts[label])
+    except Exception as e:
+        logging.error(f"metrics refresh: {e}")
+
+# ============================================
 # 1. КОНФИГУРАЦИЯ
 # ============================================
 BOT_TOKEN = os.getenv("BOT_TOKEN")
@@ -517,6 +581,21 @@ async def rate_limit_middleware(request: Request, call_next):
     response.headers["X-RateLimit-Limit"] = str(limit)
     response.headers["X-RateLimit-Remaining"] = str(remaining)
     return response
+
+@api.middleware("http")
+async def metrics_middleware(request: Request, call_next):
+    path = request.url.path
+    if path == "/metrics":
+        return await call_next(request)
+    start = time.perf_counter()
+    status = 500
+    try:
+        response = await call_next(request)
+        status = response.status_code
+        return response
+    finally:
+        HTTP_REQUESTS.labels(method=request.method, endpoint=path, status=str(status)).inc()
+        HTTP_LATENCY.labels(method=request.method, endpoint=path).observe(time.perf_counter() - start)
 
 PUBLIC_URL = os.getenv("PUBLIC_URL", "https://sunday-bot-yg41.onrender.com")
 WEBHOOK_SECRET = os.getenv("WEBHOOK_SECRET", "")
@@ -1766,6 +1845,7 @@ async def telegram_webhook(request: Request):
         raise HTTPException(status_code=403, detail="bad secret")
     try:
         data = await request.json()
+        WEBHOOK_UPDATES.inc()
         update = types.Update.model_validate(data)
     except Exception:
         raise HTTPException(status_code=400, detail="bad update")
@@ -2324,6 +2404,16 @@ async def sentry_test_command(message: types.Message):
     import sentry_sdk
     sentry_sdk.flush(10)
     await message.answer("✅ Отправлено в Sentry: message + exception (source=probe).")
+
+@api.get("/metrics")
+async def metrics_endpoint(request: Request):
+    auth = request.headers.get("Authorization", "")
+    token = request.query_params.get("token", "")
+    if METRICS_TOKEN and auth != f"Bearer {METRICS_TOKEN}" and token != METRICS_TOKEN:
+        raise HTTPException(status_code=403, detail="metrics forbidden")
+    await refresh_db_metrics()
+    UPTIME.set(time.time() - START_TIME)
+    return Response(content=generate_latest(), media_type=CONTENT_TYPE_LATEST)
 
 @api.get("/api/monitor/ratelimit")
 async def monitor_ratelimit(user_id: int = Depends(require_user)):
@@ -3627,6 +3717,7 @@ async def generate_voice(text: str) -> str:
     filename = f"voice_{uuid.uuid4().hex}.mp3"
     communicate = edge_tts.Communicate(text, voice, rate="-20%")
     await communicate.save(filename)
+    TTS_GENERATED.inc()
     return filename
 
 # --- Примеры предложений ---
@@ -4059,7 +4150,10 @@ async def cached_chat(messages, cache_parts=None, **kwargs):
         hit = await llm_cache_get(key)
         if hit is not None:
             logging.info(f"llm cache hit: {key[:8]}")
+            LLM_CACHE_HITS.inc()
             return hit
+    if key:
+        LLM_CACHE_MISSES.inc()
     resp = await client.chat.completions.create(model=MODEL_NAME, messages=messages, **kwargs)
     text = (resp.choices[0].message.content or "").strip()
     if key and text:
@@ -6471,6 +6565,7 @@ async def main() -> None:
     scheduler.add_job(send_weekly_reports, trigger='cron', minute=0)
     scheduler.add_job(send_seasonal_push, trigger='cron', minute=0)
     scheduler.add_job(monitor_watchdog, trigger="interval", seconds=60)
+    scheduler.add_job(refresh_db_metrics, trigger="interval", minutes=5)
     scheduler.start()
 
     if USE_WEBHOOK:

@@ -1,0 +1,43 @@
+{
+  "uid": "sunday-main",
+  "title": "Sunday · Overview",
+  "schemaVersion": 39,
+  "version": 1,
+  "timezone": "browser",
+  "refresh": "30s",
+  "time": { "from": "now-6h", "to": "now" },
+  "panels": [
+    { "type": "stat", "title": "Uptime", "gridPos": { "h": 4, "w": 4, "x": 0, "y": 0 },
+      "targets": [{ "expr": "sunday_uptime_seconds", "refId": "A" }],
+      "fieldConfig": { "defaults": { "unit": "s" }, "overrides": [] } },
+    { "type": "stat", "title": "Users", "gridPos": { "h": 4, "w": 4, "x": 4, "y": 0 },
+      "targets": [{ "expr": "sunday_users_total", "refId": "A" }] },
+    { "type": "stat", "title": "DB size", "gridPos": { "h": 4, "w": 4, "x": 8, "y": 0 },
+      "targets": [{ "expr": "sunday_db_size_bytes", "refId": "A" }],
+      "fieldConfig": { "defaults": { "unit": "bytes" }, "overrides": [] } },
+    { "type": "stat", "title": "LLM cache hit ratio (1h)", "gridPos": { "h": 4, "w": 4, "x": 12, "y": 0 },
+      "targets": [{ "expr": "sum(rate(sunday_llm_cache_hits_total[1h])) / (sum(rate(sunday_llm_cache_hits_total[1h])) + sum(rate(sunday_llm_cache_misses_total[1h])))", "refId": "A" }],
+      "fieldConfig": { "defaults": { "unit": "percentunit", "max": 1 }, "overrides": [] } },
+    { "type": "stat", "title": "Words / learned / due", "gridPos": { "h": 4, "w": 8, "x": 16, "y": 0 },
+      "targets": [
+        { "expr": "sunday_words_total", "refId": "A", "legendFormat": "words" },
+        { "expr": "sunday_words_learned_total", "refId": "B", "legendFormat": "learned" },
+        { "expr": "sunday_words_due_total", "refId": "C", "legendFormat": "due" } ] },
+    { "type": "timeseries", "title": "Request rate by endpoint", "gridPos": { "h": 8, "w": 12, "x": 0, "y": 4 },
+      "targets": [{ "expr": "sum(rate(sunday_http_requests_total[5m])) by (endpoint)", "refId": "A", "legendFormat": "{{endpoint}}" }] },
+    { "type": "timeseries", "title": "Latency p50 / p95", "gridPos": { "h": 8, "w": 12, "x": 12, "y": 4 },
+      "targets": [
+        { "expr": "histogram_quantile(0.95, sum(rate(sunday_http_request_duration_seconds_bucket[5m])) by (le))", "refId": "A", "legendFormat": "p95" },
+        { "expr": "histogram_quantile(0.5, sum(rate(sunday_http_request_duration_seconds_bucket[5m])) by (le))", "refId": "B", "legendFormat": "p50" } ],
+      "fieldConfig": { "defaults": { "unit": "s" }, "overrides": [] } },
+    { "type": "timeseries", "title": "5xx rate", "gridPos": { "h": 6, "w": 12, "x": 0, "y": 12 },
+      "targets": [{ "expr": "sum(rate(sunday_http_requests_total{status=~\"5..\"}[5m]))", "refId": "A", "legendFormat": "5xx/s" }] },
+    { "type": "bargauge", "title": "Streak distribution", "gridPos": { "h": 6, "w": 12, "x": 12, "y": 12 },
+      "targets": [{ "expr": "sunday_streak_users", "refId": "A", "legendFormat": "{{bucket}}" }] },
+    { "type": "timeseries", "title": "Vocabulary dynamics", "gridPos": { "h": 6, "w": 24, "x": 0, "y": 18 },
+      "targets": [
+        { "expr": "sunday_words_total", "refId": "A", "legendFormat": "words" },
+        { "expr": "sunday_words_learned_total", "refId": "B", "legendFormat": "learned" },
+        { "expr": "sunday_words_due_total", "refId": "C", "legendFormat": "due" } ] }
+  ]
+}
