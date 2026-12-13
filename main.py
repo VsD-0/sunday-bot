@@ -26,6 +26,7 @@ import time
 import unicodedata
 import uuid
 from collections import defaultdict, deque
+from contextlib import contextmanager
 from datetime import UTC, date, datetime, timedelta
 from urllib.parse import parse_qsl, quote, urlparse
 
@@ -230,13 +231,20 @@ def init_sentry():
         SENTRY_STATUS = f"init failed: {str(e)[:160]}"
         logging.error(f"Sentry init failed: {e}")
 
+@contextmanager
+def _sentry_scope():
+    """SDK 2.x: new_scope вместо устаревшего push_scope; фолбэк для старых версий."""
+    import sentry_sdk
+    maker = getattr(sentry_sdk, "new_scope", None) or sentry_sdk.push_scope
+    with maker() as scope:
+        yield scope
 
 def capture_exception(exc, **tags):
     if not SENTRY_ENABLED or not sentry_quota_take():
         return
     try:
         import sentry_sdk
-        with sentry_sdk.push_scope() as scope:
+        with _sentry_scope() as scope:
             for key, value in tags.items():
                 if value is not None:
                     scope.set_tag(key, str(value)[:120])
@@ -250,7 +258,7 @@ def capture_message(message, level="error", **tags):
         return
     try:
         import sentry_sdk
-        with sentry_sdk.push_scope() as scope:
+        with _sentry_scope() as scope:
             for key, value in tags.items():
                 if value is not None:
                     scope.set_tag(key, str(value)[:120])
