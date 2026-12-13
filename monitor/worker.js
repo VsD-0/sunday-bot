@@ -6,20 +6,19 @@ export default {
       ok = res.ok;
     } catch (e) { ok = false; }
     const kv = env.MON_KV;
-    let cons = parseInt((await kv.get("cons")) || "0", 10);
-    const incident = (await kv.get("incident")) === "1";
-    if (ok) {
-      cons = 0;
-      if (incident) { await kv.put("incident", "0"); await tg(env, "✅ Sunday восстановлен: API снова отвечает."); }
-    } else {
-      cons += 1;
-      if (cons >= 2 && !incident) { await kv.put("incident", "1"); await tg(env, "🚨 Sunday не отвечает >2 мин (Render/API). Проверь хостинг."); }
-    }
-    await kv.put("cons", String(cons));
+    const prevCons = parseInt((await kv.get("cons")) || "0", 10);
+    const prevInc = (await kv.get("incident")) === "1";
+    const cons = ok ? 0 : prevCons + 1;
+    let inc = prevInc;
+    if (ok && prevInc) { inc = false; await tg(env, "✅ Sunday восстановлен: API снова отвечает."); }
+    if (!ok && cons >= 2 && !prevInc) { inc = true; await tg(env, "🚨 Sunday не отвечает >2 мин (Render/API). Проверь хостинг."); }
+    if (cons !== prevCons) await kv.put("cons", String(cons));
+    if (inc !== prevInc) await kv.put("incident", inc ? "1" : "0");
   },
   async fetch(req, env) {
     const u = new URL(req.url);
     if (u.searchParams.get("secret") !== env.RELAY_SECRET) return new Response("forbidden", { status: 403 });
+    if (u.searchParams.get("test")) { await tg(env, "🔔 Тест алерта Sunday monitor."); return new Response("test sent"); }
     const form = await req.formData().catch(() => null);
     const type = form ? String(form.get("alertType")) : "";
     const name = form ? String(form.get("monitorFriendlyName")) : "Sunday";
