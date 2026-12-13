@@ -3941,8 +3941,8 @@
                     body: JSON.stringify({ word_id: id, level: lv })
                 });
                 if (!res.ok) throw new Error('HTTP ' + res.status);
-                const r = await res.json();
-                await applyLevel(id, r.level);
+                const result = await res.json();
+                await applyLevel(id, result.level);
             } catch (e) { haptic('error'); showToast('Не удалось.set уровень: ' + e.message); }
         }
         async function setWordLevelAuto(id) {
@@ -3953,8 +3953,8 @@
                     body: JSON.stringify({ word_id: id, auto: true })
                 });
                 if (!res.ok) throw new Error('HTTP ' + res.status);
-                const r = await res.json();
-                await applyLevel(id, r.level);
+                const result = await res.json();
+                await applyLevel(id, result.level);
             } catch (e) { haptic('error'); showToast('Не удалось определить: ' + e.message); }
         }
 
@@ -5634,6 +5634,10 @@
         window.addEventListener('error', (ev) => {
             const where = ev.filename ? ` @${ev.filename.split('/').pop()}:${ev.lineno}` : '';
             lastError = `${ev.message}${where}`;
+        });
+        window.addEventListener('unhandledrejection', (ev) => {
+            const r = ev.reason;
+            lastError = `${(r && (r.name + ': ' + r.message)) || String(r)}`;
         });
 
         // ===== СТАРТ =====
