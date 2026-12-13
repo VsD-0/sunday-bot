@@ -25,6 +25,7 @@ import tempfile
 import time
 import unicodedata
 import uuid
+from collections import defaultdict, deque
 from datetime import UTC, date, datetime, timedelta
 from urllib.parse import parse_qsl, quote, urlparse
 
@@ -72,6 +73,70 @@ def is_admin(user_id: int) -> bool:
 logging.basicConfig(level=logging.INFO)
 
 # ============================================
+# RATE LIMITING (защита от злоупотреблений)
+# ============================================
+RATE_LIMITS = {
+    "auth": (10, 60),      # /api/auth: на IP, против брутфорса
+    "heavy": (20, 60),     # дорогие LLM/TTS: на пользователя
+    "default": (120, 60),  # остальной API: на пользователя
+    "public": (60, 60),    # неаутентифицированные: на IP
+}
+HEAVY_PREFIXES = (
+    "/api/tts", "/api/pronunciation", "/api/wordday", "/api/examples",
+    "/api/relations", "/api/senses", "/api/dialog",
+)
+_RATE = defaultdict(deque)
+_SESSION_CACHE = {}
+
+
+def cache_session(token: str, uid: int):
+    _SESSION_CACHE[token] = (uid, time.monotonic() + 600)
+
+
+def session_uid(token: str):
+    e = _SESSION_CACHE.get(token)
+    if not e:
+        return None
+    uid, exp = e
+    if time.monotonic() > exp:
+        _SESSION_CACHE.pop(token, None)
+        return None
+    return uid
+
+
+def bucket_for(path: str) -> str:
+    if path.startswith("/api/auth"):
+        return "auth"
+    if any(path.startswith(p) for p in HEAVY_PREFIXES):
+        return "heavy"
+    return "default"
+
+
+def rate_check(key: str, bucket: str, limit: int, window: int, now=None):
+    now = time.monotonic() if now is None else now
+    dq = _RATE[(key, bucket)]
+    while dq and dq[0] <= now - window:
+        dq.popleft()
+    if len(dq) >= limit:
+        retry = int(dq[0] + window - now) + 1
+        return False, retry, 0
+    dq.append(now)
+    return True, 0, limit - len(dq)
+
+
+def prune_rate():
+    now = time.monotonic()
+    for k in list(_RATE):
+        dq = _RATE[k]
+        while dq and dq[0] <= now - 120:
+            dq.popleft()
+        if not dq:
+            del _RATE[k]
+    for t in list(_SESSION_CACHE):
+        if _SESSION_CACHE[t][1] < now:
+            _SESSION_CACHE.pop(t, None)
+
+# ============================================
 # МОНИТОРИНГ (UptimeRobot + внутренний watchdog)
 # ============================================
 START_TIME = time.time()
@@ -110,6 +175,7 @@ async def monitor_watchdog():
         if monitor_should_alert(MON["cons"]) and not MON["incident"]:
             MON["incident"] = True
             await notify_admins("🚨 Sunday: API/DB не отвечает более 2 минут. Проверь Render и Supabase.")
+    prune_rate()
 
 # ============================================
 # 1. КОНФИГУРАЦИЯ
@@ -148,6 +214,43 @@ api.add_middleware(
 )
 
 api.add_middleware(GZipMiddleware, minimum_size=500)
+
+@api.middleware("http")
+async def rate_limit_middleware(request: Request, call_next):
+    path = request.url.path
+    if request.method == "OPTIONS" or not path.startswith("/api/") or path in ("/api/health",):
+        return await call_next(request)
+    if path == "/health" or path == "/webhook":
+        return await call_next(request)
+    ip = (request.headers.get("x-forwarded-for", "").split(",")[0].strip()
+          or (request.client.host if request.client else "unknown"))
+    token = request.headers.get("Authorization", "")
+    if token.startswith("Bearer "):
+        token = token[7:]
+    uid = session_uid(token) if token else None
+    bucket = bucket_for(path)
+    if bucket == "auth":
+        key = f"ip:{ip}"
+    elif uid:
+        key = f"u:{uid}"
+        if is_admin(uid):
+            return await call_next(request)
+    else:
+        key = f"ip:{ip}"
+        bucket = "public"
+    limit, window = RATE_LIMITS[bucket]
+    ok, retry, remaining = rate_check(key, bucket, limit, window)
+    if not ok:
+        return JSONResponse(
+            {"error": "rate_limited", "retry_after": retry},
+            status_code=429,
+            headers={"Retry-After": str(retry), "X-RateLimit-Limit": str(limit),
+                     "X-RateLimit-Remaining": "0"},
+        )
+    response = await call_next(request)
+    response.headers["X-RateLimit-Limit"] = str(limit)
+    response.headers["X-RateLimit-Remaining"] = str(remaining)
+    return response
 
 PUBLIC_URL = os.getenv("PUBLIC_URL", "https://sunday-bot-yg41.onrender.com")
 WEBHOOK_SECRET = os.getenv("WEBHOOK_SECRET", "")
@@ -575,6 +678,7 @@ async def require_user(request: Request, user_id: int | None = Query(None)) -> i
         token = auth[7:] if auth.startswith("Bearer ") else request.headers.get("X-Session-Token")
         if token:
             uid = verify_session_token(token)
+            cache_session(token, uid)
             if uid is None:
                 raise HTTPException(status_code=401, detail="invalid or expired session")
     if uid is None:
@@ -592,6 +696,7 @@ async def auth_telegram(data: dict):
     except ValueError as e:
         raise HTTPException(status_code=401, detail=f"invalid initData: {e}")
     token, exp = make_session_token(info["user_id"])
+    cache_session(token, info["user_id"])
     return {"token": token, "user_id": info["user_id"], "expires_at": exp}
 
 # --- Health Check ---
@@ -1932,6 +2037,13 @@ async def monitor_status(user_id: int = Depends(require_user)):
         "threshold": MONITOR_FAIL_THRESHOLD,
         "scheduler_running": scheduler.running,
     }
+
+@api.get("/api/monitor/ratelimit")
+async def monitor_ratelimit(user_id: int = Depends(require_user)):
+    if not is_admin(user_id):
+        raise HTTPException(status_code=403, detail="admin only")
+    top = sorted(((k, len(v)) for k, v in _RATE.items()), key=lambda x: -x[1])[:20]
+    return {"limits": RATE_LIMITS, "active_keys": len(_RATE), "top": [{"key": k, "count": c} for k, c in top]}
 
 @api.get("/api/wordday")
 async def api_wordday(user_id: int = Depends(require_user)):

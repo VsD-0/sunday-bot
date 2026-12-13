@@ -4788,7 +4788,13 @@
                         enqueueOffline(url, payload);
                         return Promise.resolve(new Response(JSON.stringify({ queued: true, offline: true }), { status: 202, headers: { 'Content-Type': 'application/json' } }));
                     }
-                    return __origFetch(input, init).catch(() => {
+                    return __origFetch(input, init).then(res => {
+                        if (res.status === 429) {
+                            const ra = res.headers.get('Retry-After') || '60';
+                            showToast('⏳ Лимит запросов. Подожди ' + ra + ' с.');
+                        }
+                        return res;
+                    }).catch(() => {
                         enqueueOffline(url, payload);
                         return new Response(JSON.stringify({ queued: true, offline: true }), { status: 202, headers: { 'Content-Type': 'application/json' } });
                     });
@@ -5194,6 +5200,10 @@
                         sessionToken = null; store.set('sunday_session', null);
                         userId = null; updateAuthUI();
                         throw new Error('Требуется вход через Telegram');
+                    }
+                    if (r.status === 429) {
+                        const ra = r.headers.get('Retry-After') || '60';
+                        throw new Error('Слишком много запросов. Подожди ' + ra + ' с.');
                     }
                     if (res.status === 503) {
                         let body = null;
