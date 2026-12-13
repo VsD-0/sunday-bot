@@ -727,9 +727,10 @@ async def init_db():
 
     # 2) Async-пул для приложения (pooler 6543, без prepared statements)
     database_url = os.getenv("DATABASE_URL")
+    sslmode = os.getenv("DB_SSLMODE", "require").strip() or "require"
     sep = "&" if "?" in database_url else "?"
     db_pool = await asyncpg.create_pool(
-        database_url + sep + "sslmode=require",
+        database_url + sep + f"sslmode={sslmode}",
         min_size=2, max_size=10, timeout=30, command_timeout=60,
         statement_cache_size=0,
         server_settings={'jit': 'off'},

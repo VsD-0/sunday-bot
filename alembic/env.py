@@ -42,7 +42,8 @@ def _build_url() -> str:
         sep = "&"
     else:
         sep = "?"
-    return _assert_ascii_url(url + sep + "sslmode=require")
+    sslmode = os.getenv("DB_SSLMODE", "require").strip() or "require"
+    return _assert_ascii_url(url + sep + f"sslmode={sslmode}")
 
 def _assert_ascii_url(url: str) -> str:
     bad = [(i, ch) for i, ch in enumerate(url) if ord(ch) > 127]

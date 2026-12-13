@@ -28,3 +28,7 @@ __pycache__/
 # OS
 .DS_Store
 Thumbs.db
+
+.env.docker
+monitoring/prom-data/
+monitoring/grafana/data/
