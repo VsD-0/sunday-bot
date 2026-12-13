@@ -81,6 +81,7 @@ SENTRY_RELEASE = (os.getenv("SENTRY_RELEASE") or os.getenv("RENDER_GIT_COMMIT", 
 SENTRY_TRACES = float(os.getenv("SENTRY_TRACES_SAMPLE_RATE", "0.05") or 0.05)
 SENTRY_CLIENT_SAMPLE = float(os.getenv("SENTRY_CLIENT_SAMPLE_RATE", "1.0") or 1.0)
 SENTRY_ENABLED = False
+SENTRY_STATUS = ""
 
 SENTRY_SCRUB_HEADERS = {"authorization", "cookie", "x-telegram-bot-api-secret-token", "x-api-key"}
 SENTRY_IGNORE = (
@@ -113,11 +114,67 @@ def _sentry_before_send(event, hint):
         pass
     return event
 
+SENTRY_DAILY_CAP = int(os.getenv("SENTRY_DAILY_CAP", "200") or 200)
+_sentry_quota = {"day": "", "count": 0}
+
+
+def sentry_backend_name(dsn: str) -> str:
+    try:
+        host = (urlparse(dsn or "").hostname or "").lower()
+    except Exception:
+        host = ""
+    if "glitchtip" in host:
+        return "glitchtip"
+    if "sentry" in host:
+        return "sentry"
+    return host or "—"
+
+
+def sentry_quota_take(day: str = None) -> bool:
+    today = day or datetime.now(UTC).date().isoformat()
+    if _sentry_quota["day"] != today:
+        _sentry_quota["day"] = today
+        _sentry_quota["count"] = 0
+    if _sentry_quota["count"] >= SENTRY_DAILY_CAP:
+        return False
+    _sentry_quota["count"] += 1
+    return True
+
+
+def sentry_quota_left() -> int:
+    today = datetime.now(UTC).date().isoformat()
+    if _sentry_quota["day"] != today:
+        return SENTRY_DAILY_CAP
+    return max(0, SENTRY_DAILY_CAP - _sentry_quota["count"])
+
+def sentry_dsn_problem(dsn: str) -> str:
+    dsn = (dsn or "").strip()
+    if not dsn:
+        return "SENTRY_DSN не задан"
+    if "…" in dsn or "..." in dsn:
+        return "SENTRY_DSN содержит заглушку «…» — вставь настоящий DSN"
+    try:
+        parsed = urlparse(dsn)
+    except Exception:
+        return "SENTRY_DSN не разбирается как URL"
+    if parsed.scheme not in ("http", "https"):
+        return "SENTRY_DSN должен начинаться с https://"
+    netloc = parsed.netloc or ""
+    if "@" not in netloc:
+        return "В SENTRY_DSN нет публичного ключа (часть до @)"
+    key = netloc.rsplit("@", 1)[0].strip()
+    if not re.fullmatch(r"[0-9a-fA-F-]{16,64}", key) or len(re.sub(r"[^0-9a-fA-F]", "", key)) < 8:
+        return "Публичный ключ в SENTRY_DSN выглядит неверно"
+    project = (parsed.path or "").strip("/").split("/")[-1]
+    if not project.isdigit():
+        return "В SENTRY_DSN нет числового project id в конце (…/1234)"
+    return ""
 
 def init_sentry():
-    global SENTRY_ENABLED
-    if not SENTRY_DSN:
-        logging.info("Sentry отключён: SENTRY_DSN не задан")
+    global SENTRY_ENABLED, SENTRY_STATUS
+    SENTRY_STATUS = sentry_dsn_problem(SENTRY_DSN)
+    if SENTRY_STATUS:
+        logging.warning(f"Sentry отключён: {SENTRY_STATUS}")
         return
     try:
         import sentry_sdk
@@ -132,6 +189,7 @@ def init_sentry():
             traces_sample_rate=SENTRY_TRACES,
             send_default_pii=False,
             max_breadcrumbs=50,
+            debug=os.getenv("SENTRY_DEBUG", "").lower() in ("1", "true", "yes"),
             before_send=_sentry_before_send,
             integrations=[
                 StarletteIntegration(transaction_style="endpoint"),
@@ -141,13 +199,15 @@ def init_sentry():
             ],
         )
         SENTRY_ENABLED = True
-        logging.info(f"Sentry включён: env={SENTRY_ENV} release={SENTRY_RELEASE}")
+        SENTRY_STATUS = "ok"
+        logging.info(f"Sentry включён: {sentry_backend_name(SENTRY_DSN)} env={SENTRY_ENV} release={SENTRY_RELEASE}")
     except Exception as e:
+        SENTRY_STATUS = f"init failed: {str(e)[:160]}"
         logging.error(f"Sentry init failed: {e}")
 
 
 def capture_exception(exc, **tags):
-    if not SENTRY_ENABLED:
+    if not SENTRY_ENABLED or not sentry_quota_take():
         return
     try:
         import sentry_sdk
@@ -161,7 +221,7 @@ def capture_exception(exc, **tags):
 
 
 def capture_message(message, level="error", **tags):
-    if not SENTRY_ENABLED:
+    if not SENTRY_ENABLED or not sentry_quota_take():
         return
     try:
         import sentry_sdk
@@ -2210,6 +2270,27 @@ async def monitor_status(user_id: int = Depends(require_user)):
         "threshold": MONITOR_FAIL_THRESHOLD,
         "scheduler_running": scheduler.running,
     }
+
+@dp.message(Command("sentry_test"))
+async def sentry_test_command(message: types.Message):
+    if not is_admin(message.from_user.id):
+        await message.answer("⛔ Доступ запрещён.")
+        return
+    if not SENTRY_ENABLED:
+        await message.answer("Sentry выключен: SENTRY_DSN не задан в Render → Environment.")
+        return
+    parts = (message.text or "").split(maxsplit=1)
+    mode = parts[1].strip().lower() if len(parts) > 1 else "message"
+    if mode == "raise":
+        raise RuntimeError("Sentry probe: unhandled aiogram handler exception")
+    try:
+        raise ValueError("Sentry probe: captured bot exception")
+    except ValueError as e:
+        capture_exception(e, source="probe", user_id=message.from_user.id)
+    capture_message("Sentry probe: bot message", level="info", source="probe", user_id=message.from_user.id)
+    import sentry_sdk
+    sentry_sdk.flush(10)
+    await message.answer("✅ Отправлено в Sentry: message + exception (source=probe).")
 
 @api.get("/api/monitor/ratelimit")
 async def monitor_ratelimit(user_id: int = Depends(require_user)):
@@ -5396,6 +5477,8 @@ async def inline_handler(inline_query: types.InlineQuery):
         switch_pm_text="Открыть Sunday", switch_pm_parameter="inline",
     )
 
+
+
 # ============================================
 # /random С ФИЛЬТРОМ (тема=еда уровень=1)
 # ============================================
@@ -5775,6 +5858,7 @@ async def season_learn_cb(cb: types.CallbackQuery):
         f"{h['emoji']} «{h['title']}»: добавлено {added} слов.\n"
         f"{h['greeting']['kr']} — {h['greeting']['ru']}\n" + "\n".join("• " + t for t in h["traditions"][:3]))
     await cb.answer()
+
 
 @dp.message(F.text)
 async def chat_handler(message: types.Message, state: FSMContext) -> None:
@@ -6291,7 +6375,11 @@ async def api_config():
         "release": SENTRY_RELEASE,
         "environment": SENTRY_ENV,
         "client_sample_rate": SENTRY_CLIENT_SAMPLE,
+        "sentry_status": SENTRY_STATUS or ("ok" if SENTRY_ENABLED else "unknown"),
+        "sentry_backend": sentry_backend_name(SENTRY_DSN),
+        "sentry_quota_left": sentry_quota_left(),
     }
+
 
 
 @api.post("/api/client-error")
@@ -6301,7 +6389,9 @@ async def api_client_error(data: dict, request: Request):
     if not client_error_allowed(key):
         return {"ok": True, "forwarded": False, "reason": "rate_limited"}
     if not SENTRY_ENABLED:
-        return {"ok": True, "forwarded": False}
+        return {"ok": True, "forwarded": False, "logged": True}
+    if not sentry_quota_take():
+        return {"ok": True, "forwarded": False, "logged": True, "reason": "daily_cap"}
     try:
         import sentry_sdk
         sentry_sdk.capture_event(build_client_event(data, ua))
@@ -6309,6 +6399,25 @@ async def api_client_error(data: dict, request: Request):
     except Exception as e:
         logging.error(f"client-error relay: {e}")
         return {"ok": True, "forwarded": False}
+
+@api.get("/api/sentry-probe")
+async def api_sentry_probe(user_id: int = Depends(require_user), mode: str = Query("message")):
+    if not is_admin(user_id):
+        raise HTTPException(status_code=403, detail="admin only")
+    if not SENTRY_ENABLED:
+        return {"sentry": False, "hint": "SENTRY_DSN пуст или init упал"}
+    import sentry_sdk
+    if mode == "raise":
+        raise RuntimeError("Sentry probe: unhandled backend exception")
+    if mode == "exception":
+        try:
+            1 / 0
+        except ZeroDivisionError as e:
+            capture_exception(e, source="probe", user_id=user_id)
+    else:
+        capture_message("Sentry probe: backend message", level="info", source="probe", user_id=user_id)
+    sentry_sdk.flush(10)
+    return {"sentry": True, "mode": mode, "release": SENTRY_RELEASE}
 
 # ============================================
 # 13. ЗАПУСК

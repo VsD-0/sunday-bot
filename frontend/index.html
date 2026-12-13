@@ -3009,7 +3009,7 @@
 
         // ===== SENTRY: сбор ошибок фронтенда через бэкенд-relay =====
         const ERR_RING = [];
-        let errConfig = { error_reporting: false, release: 'dev', client_sample_rate: 1 };
+        let errConfig = { error_reporting: false, sentry_status: 'конфиг не загружен', sentry_backend: '', sentry_quota_left: null, release: 'dev', client_sample_rate: 1 };
         let errSent = 0, errWindowStart = Date.now();
 
         function errBreadcrumb(category, message) {
@@ -3066,8 +3066,11 @@
         function updateSentryDiag() {
             ensureSentryDiag();
             const el = document.getElementById('net-sentry');
-            if (el) el.textContent = errConfig.error_reporting
-                ? `включён · ${errConfig.release}` : 'выключен (SENTRY_DSN пуст)';
+            if (!el) return;
+            el.textContent = errConfig.error_reporting
+                ? `${errConfig.sentry_backend || 'sentry'} · ${errConfig.release} · осталось ${errConfig.sentry_quota_left ?? '—'}`
+                : 'внешний выключен · журнал в БД включён';
+            el.style.color = errConfig.error_reporting ? '' : 'var(--tg-theme-hint-color)';
         }
         async function testSentry() {
             await loadErrorConfig();
