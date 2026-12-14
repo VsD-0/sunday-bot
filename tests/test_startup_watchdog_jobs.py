@@ -46,6 +46,7 @@ def test_main_webhook_and_polling_branches(monkeypatch):
 
 
 def test_watchdog_incident_and_recovery(conn, tg, monkeypatch):
+    monkeypatch.setattr(main, "ADMIN_IDS", {952190739})
     monkeypatch.setattr(main, "MON", {"cons": 0, "incident": False, "db_ok": True, "last_check": None})
 
     async def boom(*a, **kw):
@@ -71,7 +72,7 @@ def test_reminder_texts_all_branches(conn, tg, monkeypatch):
     hour = local_hour()
     conn.fetch_result = [{"user_id": i, "tz_offset": 3, "reminder_hour": hour,
                           "reminders_enabled": True, "last_notified": None} for i in (1, 2, 3, 4)]
-    conn.fetchval_queue = [5, 0, 0]
+    conn.fetchval_queue = [5, 5, 0, 0]
     conn.fetchrow_queue = [None, {"completed": 3}, None, {"completed": 3}]
     run(main.send_daily_reminders())
     texts = [t for _, t in tg.sent]

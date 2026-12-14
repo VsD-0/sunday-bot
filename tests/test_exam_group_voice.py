@@ -26,7 +26,8 @@ def test_finish_group_quiz_writes_stats(conn, tg):
     assert cid not in main.GROUP_QUIZ
 
 
-def test_voice_helpers(tg):
+def test_voice_helpers(tg, conn):
+    conn.fetch_result = []
     m = FakeMessage()
     run(main.send_voice_of(m, "물"))
     assert main.LAST_VOICE[m.from_user.id] == "물" and m.voices
@@ -42,4 +43,4 @@ def test_voice_helpers(tg):
 
     nxt = FakeMessage()
     run(main.voice_next(nxt, FakeState()))
-    assert nxt.answers  # «На сегодня всё» при пустом conn не окажется — здесь due из прошлого теста не нужен
+    assert "На сегодня всё" in nxt.answers[0]
