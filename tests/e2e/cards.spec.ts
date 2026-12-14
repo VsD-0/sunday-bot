@@ -6,16 +6,24 @@ test('карточки: показ слова, переворот, свайп', 
   const section = page.locator('#cards');
   await expect(section).toContainText('감사합니다');
 
-  // переворот кликом по центру карточки
-  const box = await section.boundingBox();
-  if (!box) throw new Error('cards section not visible');
-  await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
+  // переворот тапом по слову
+  await section.getByText('감사합니다').first().click();
   await expect(section).toContainText('спасибо');
 
-  // свайп вправо = «знаю»: текущее слово уходит
-  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
-  await page.mouse.down();
-  await page.mouse.move(box.x + box.width + 60, box.y + box.height / 2, { steps: 12 });
-  await page.mouse.up();
-  await expect(section).not.toContainText('감사합니다');
+  // свайп ВЛЕВО (= «знаю») настоящими touch-событиями по видимой грани
+  const face = section.getByText('спасибо').first();
+  const box = await face.boundingBox();
+  if (!box) throw new Error('card face not visible');
+  const y = box.y + box.height / 2;
+  const x0 = box.x + box.width / 2;
+
+  const cdp = await page.context().newCDPSession(page);
+  await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: x0, y }] });
+  for (let i = 1; i <= 8; i++) {
+    await cdp.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x: x0 - i * 20, y }] });
+  }
+  await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+
+  // колода из двух карт: после ответа показывается следующая
+  await expect(section).toContainText('사랑해');
 });

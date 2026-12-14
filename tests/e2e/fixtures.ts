@@ -15,7 +15,7 @@ export const test = base.extend<{ mockApi: void; mockTelegram: void }>({
       if (path.endsWith('/api/version')) return json(route, { version: 'e2e', commit: 'e2e', started_at: new Date().toISOString() });
       if (path.endsWith('/api/flags/me')) return json(route, {});
       if (path.endsWith('/api/vocabulary')) return json(route, MOCK_VOCAB);
-      if (path.endsWith('/api/due-words')) return json(route, [MOCK_VOCAB[1]]);
+      if (path.endsWith('/api/due-words')) return json(route, [MOCK_VOCAB[1], MOCK_VOCAB[2]]);
       if (path.endsWith('/api/mistakes')) return json(route, []);
       if (path.endsWith('/api/challenge')) return json(route, { day: '2026-12-14', completed: 0, points: 0, goal: 3, done: false });
       if (path.endsWith('/api/stats')) return json(route, { total: 3, due_today: 1, streak: 0, weekly: [], levels: [] });
