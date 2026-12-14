@@ -1160,8 +1160,8 @@ async def mastered_pace(user_id: int) -> tuple[float, int, str]:
     async with db_pool.acquire() as conn:
         added = await conn.fetchval(
             "SELECT COUNT(*) FROM vocabulary WHERE user_id=$1 AND created_at >= now() - interval '28 days'",
-            user_id)
-    return added / 28.0, 28, "estimate"
+            user_id) or 0
+        return added / 28.0, 28, "estimate"
 
 
 def forecast_days(mastered: int, goal: int, pace: float):
@@ -1329,7 +1329,7 @@ async def pronunciation_score_api(data: dict, user_id: int = Depends(require_use
 async def get_skills(user_id: int = Depends(require_user)):
     async with db_pool.acquire() as conn:
         mastered = await conn.fetchval(
-            "SELECT COUNT(*) FROM vocabulary WHERE user_id=$1 AND interval>=4", user_id)
+            "SELECT COUNT(*) FROM vocabulary WHERE user_id=$1 AND interval>=4", user_id) or 0
         rows = {r["skill"]: r for r in await conn.fetch(
             "SELECT * FROM skill_points WHERE user_id=$1", user_id)}
     g, lst, p = rows.get("grammar"), rows.get("listening"), rows.get("pronunciation")

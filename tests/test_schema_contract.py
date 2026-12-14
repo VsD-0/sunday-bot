@@ -5,7 +5,6 @@ from db_models import Base
 
 USED = {
     ("vocabulary", "created_at"),   # get_stats, compute_report, mastered_pace, export
-    ("vocabulary", "updated_at"),   # admin_reset_srs
 }
 
 
