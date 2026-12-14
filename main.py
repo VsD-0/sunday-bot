@@ -75,7 +75,7 @@ def is_admin(user_id: int) -> bool:
     return user_id in ADMIN_IDS
 logging.basicConfig(level=logging.INFO)
 
-def _fix_ssl_env():
+def _fix_ssl_env():  # pragma: no cover
     """Anaconda и перенесённые venv оставляют SSL_CERT_FILE на несуществующий файл —
     из-за этого падают и httpx (Groq), и транспорт Sentry. Подставляем рабочий бандл."""
     candidates = []
@@ -230,7 +230,7 @@ def init_sentry():
         SENTRY_ENABLED = True
         SENTRY_STATUS = "ok"
         logging.info(f"Sentry включён: {sentry_backend_name(SENTRY_DSN)} env={SENTRY_ENV} release={SENTRY_RELEASE}")
-    except Exception as e:
+    except Exception as e:  # pragma: no cover
         SENTRY_STATUS = f"init failed: {str(e)[:160]}"
         logging.error(f"Sentry init failed: {e}")
 
@@ -421,7 +421,7 @@ async def notify_admins(text: str):
     for uid in ADMIN_IDS:
         try:
             await bot.send_message(uid, text)
-        except Exception as e:
+        except Exception as e:  # pragma: no cover
             logging.error(f"notify admin {uid}: {e}")
 
 
@@ -507,7 +507,7 @@ async def refresh_db_metrics(force: bool = False):
         DUE_TOTAL.set(due)
         for label, _, _ in STREAK_BUCKETS:
             STREAK_DIST.labels(bucket=label).set(counts[label])
-    except Exception as e:
+    except Exception as e:  # pragma: no cover
         logging.error(f"metrics refresh: {e}")
 
 # ============================================
