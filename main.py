@@ -203,6 +203,7 @@ def init_sentry():
     SENTRY_STATUS = sentry_dsn_problem(SENTRY_DSN)
     if SENTRY_STATUS:
         logging.warning(f"Sentry отключён: {SENTRY_STATUS}")
+        SENTRY_ENABLED = False
         return
     try:
         import sentry_sdk
