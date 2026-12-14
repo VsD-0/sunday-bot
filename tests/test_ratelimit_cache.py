@@ -1,3 +1,5 @@
+import time
+
 import pytest
 
 import main
@@ -30,7 +32,8 @@ def test_rate_check_blocks_and_recovers():
 
 
 def test_prune_rate_drops_old():
-    main.rate_check("old", "default", 10, 60, now=1)
+    old = time.monotonic() - 1000  # гарантированно старше окна prune (120 c) на любом аптайме
+    main.rate_check("old", "default", 10, 60, now=old)
     main.prune_rate()
     assert not any(k[0] == "old" for k in main._RATE)
 
