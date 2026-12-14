@@ -224,13 +224,13 @@ def test_session_endpoints(client, conn):
 
 
 def test_examples_endpoint(client, conn):
-    # Первый fetchrow в get_relations (возвращает id, word, translation)
+    # Мокаем первый запрос (в get_relations)
     conn.route(
         "select id, word, translation",
         {"id": 1, "word": "물", "translation": "вода"},
         kind="fetchrow"
     )
-    # Второй fetchrow внутри ensure_relations (возвращает user_id, synonyms, antonyms)
+    # Мокаем второй запрос (внутри ensure_relations)
     conn.route(
         "select user_id, synonyms, antonyms",
         {"user_id": UID, "synonyms": None, "antonyms": None},

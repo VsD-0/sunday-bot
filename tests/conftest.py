@@ -141,15 +141,22 @@ def conn(monkeypatch):
 
 
 @pytest.fixture
-def client(conn, monkeypatch, _clean_global_state):  # <-- добавили зависимость
+def client(conn, monkeypatch):
     from fastapi.testclient import TestClient
+
+    # Сбрасываем rate-limit и кэш сессий перед каждым тестом
+    main._RATE.clear()
+    main._SESSION_CACHE.clear()
 
     monkeypatch.setattr(main, "ADMIN_IDS", {UID})
     main.api.dependency_overrides[main.require_user] = lambda: UID
     main.cache_session("test-token", UID)
+
     with TestClient(main.api, headers={"Authorization": "Bearer test-token"}) as c:
         yield c
+
     main.api.dependency_overrides.clear()
+    main._RATE.clear()
 
 
 SETTINGS_ROW = {
