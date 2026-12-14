@@ -33,6 +33,7 @@ services:
       MINI_APP_URL: http://localhost:8000
       USE_WEBHOOK: "false"
       RENDER_GIT_COMMIT: local-docker
+      METRICS_TOKEN: ""
     ports:
       - "8000:8000"
     volumes:
