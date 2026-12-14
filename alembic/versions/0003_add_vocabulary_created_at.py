@@ -1,4 +1,4 @@
-"""add vocabulary created_at
+"""add vocabulary created_at (idempotent)
 
 Revision ID: 0003
 Revises: 0002
@@ -8,13 +8,26 @@ import sqlalchemy as sa
 
 from alembic import op
 
-revision = '0003'
-down_revision = '0002'
+revision = "0003"
+down_revision = "0002"
 branch_labels = None
 depends_on = None
 
+
+def _has_column(table: str, column: str) -> bool:
+    insp = sa.inspect(op.get_bind())
+    return any(c["name"] == column for c in insp.get_columns(table))
+
+
 def upgrade() -> None:
-    op.add_column('vocabulary', sa.Column('created_at', sa.DateTime(timezone=True), server_default=sa.func.now(), nullable=False))
+    if not _has_column("vocabulary", "created_at"):
+        op.add_column(
+            "vocabulary",
+            sa.Column("created_at", sa.DateTime(timezone=True),
+                      server_default=sa.func.now(), nullable=False),
+        )
+
 
 def downgrade() -> None:
-    op.drop_column('vocabulary', 'created_at')
+    if _has_column("vocabulary", "created_at"):
+        op.drop_column("vocabulary", "created_at")
