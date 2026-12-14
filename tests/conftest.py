@@ -141,21 +141,14 @@ def conn(monkeypatch):
 
 
 @pytest.fixture
-def client(conn, monkeypatch):
+def client(conn, monkeypatch, _clean_global_state):  # <-- добавили зависимость
     from fastapi.testclient import TestClient
 
-    # Делаем тестового пользователя админом, чтобы обойти rate_limit_middleware
     monkeypatch.setattr(main, "ADMIN_IDS", {UID})
-
-    # Подменяем зависимость require_user
     main.api.dependency_overrides[main.require_user] = lambda: UID
-
-    # Кэшируем сессию
     main.cache_session("test-token", UID)
-
     with TestClient(main.api, headers={"Authorization": "Bearer test-token"}) as c:
         yield c
-
     main.api.dependency_overrides.clear()
 
 
