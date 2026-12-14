@@ -7,9 +7,14 @@ from uuid import uuid4
 
 import certifi
 import pytest
+from dotenv import load_dotenv
 
 # Корень репозитория в sys.path, чтобы тесты могли `import main`
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+load_dotenv()  # локально подхватит настоящий .env, в CI — no-op
+os.environ.setdefault("BOT_TOKEN", "123456789:CIdummytoken0123456789")
+os.environ.setdefault("GROQ_API_KEY", "gsk_CIdummy0123456789abcdefghijklmnop")
 
 import main  # noqa: E402
 
