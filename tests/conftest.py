@@ -144,12 +144,14 @@ def conn(monkeypatch):
 def client(conn, monkeypatch, _clean_global_state):
     from fastapi.testclient import TestClient
 
-    # Делаем тестового пользователя админом и настраиваем сессию
+    # Генерируем настоящий валидный токен сессии, который пройдет проверку в require_user
+    token, _ = main.make_session_token(UID)
+
     monkeypatch.setattr(main, "ADMIN_IDS", {UID})
     main.api.dependency_overrides[main.require_user] = lambda: UID
-    main.cache_session("test-token", UID)
+    main.cache_session(token, UID)
 
-    with TestClient(main.api, headers={"Authorization": "Bearer test-token"}) as c:
+    with TestClient(main.api, headers={"Authorization": f"Bearer {token}"}) as c:
         yield c
 
     main.api.dependency_overrides.clear()
