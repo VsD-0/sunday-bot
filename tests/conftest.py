@@ -200,13 +200,17 @@ class FakeBot:
 
 
 class FakeMessage:
+    _seq = 0
+
     def __init__(self, text="", uid=UID, chat_id=None, chat_type="private", bot=None):
+        FakeMessage._seq += 1
+        self.message_id = FakeMessage._seq
         self.text = text
         self.from_user = SimpleNamespace(id=uid, first_name="Dima", full_name="Dima")
         self.chat = SimpleNamespace(id=chat_id if chat_id is not None else uid, type=chat_type)
-        self.bot = bot
+        self.bot = bot if bot is not None else main.bot
         self.voice = SimpleNamespace(file_id="v1")
-        self.answers, self.voices, self.photos, self.markups = [], [], [], []
+        self.answers, self.voices, self.photos, self.markups, self.edits = [], [], [], [], []
 
     async def answer(self, text, **kw):
         self.answers.append(text)
@@ -215,11 +219,20 @@ class FakeMessage:
 
     async def answer_voice(self, voice, **kw):
         self.voices.append(kw.get("caption"))
+        return self
 
     async def answer_photo(self, photo, **kw):
         self.photos.append(kw.get("caption"))
+        return self
+
+    async def edit_text(self, text, **kw):
+        self.edits.append(text)
+        return self
 
     async def edit_reply_markup(self, **kw):
+        return None
+
+    async def delete(self):
         return None
 
 

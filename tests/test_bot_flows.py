@@ -1,3 +1,4 @@
+from unittest.mock import AsyncMock
 
 import main
 from conftest import FakeCallback, FakeInlineQuery, FakeMessage, FakeState, run
@@ -146,12 +147,14 @@ def test_translate_homonym_asks(settings, tg):
     assert st._state == main.BotStates.waiting_for_sense
 
 
-def test_translate_plain(settings, tg, llm):
-    settings.fetchrow_result = {"id": 1}
+def test_translate_plain(settings, tg, llm, monkeypatch):
+    settings.route("insert into vocabulary", {"id": 1})
+    for name in ("ensure_examples", "ensure_relations", "ensure_level"):
+        monkeypatch.setattr(main, name, AsyncMock())
     llm.response = "물 — вода"
     m = FakeMessage("вода")
     run(main.translate_word_handler(m, FakeState()))
-    assert m.answers
+    assert m.answers and "물" in m.answers[0]
 
 
 def test_inline_handler_seed(tg):
@@ -167,8 +170,6 @@ def test_inline_handler_empty(tg):
 
 
 def test_voice_command_translate(settings, tg, monkeypatch):
-    from unittest.mock import AsyncMock
-
     monkeypatch.setattr(main, "transcribe_bytes", AsyncMock(return_value="переведи вода"))
     monkeypatch.setattr(main, "process_and_reply", AsyncMock())
     m = FakeMessage()
@@ -178,8 +179,6 @@ def test_voice_command_translate(settings, tg, monkeypatch):
 
 
 def test_voice_command_stop(settings, tg, monkeypatch):
-    from unittest.mock import AsyncMock
-
     monkeypatch.setattr(main, "transcribe_bytes", AsyncMock(return_value="стоп"))
     m = FakeMessage()
     m.bot = tg
@@ -189,8 +188,6 @@ def test_voice_command_stop(settings, tg, monkeypatch):
 
 
 def test_voice_command_empty_transcript(settings, tg, monkeypatch):
-    from unittest.mock import AsyncMock
-
     monkeypatch.setattr(main, "transcribe_bytes", AsyncMock(return_value=""))
     m = FakeMessage()
     m.bot = tg

@@ -114,12 +114,12 @@ def test_audio_callback_toggle(settings, tg):
 
 
 def test_wordday_callback_hour(settings, tg):
-    run(main.wordday_callback(FakeCallback("wordday:hour:8")))
+    run(main.wordday_callback(FakeCallback("wordday:hour:8"), FakeState()))
     assert any("wordday_hour" in q for _, q, _ in settings.queries)
 
 
 def test_report_callback_toggle(settings, tg):
-    run(main.report_callback(FakeCallback("report:toggle")))
+    run(main.report_callback(FakeCallback("report:toggle"), FakeState()))
     assert any("report_enabled" in q for _, q, _ in settings.queries)
 
 

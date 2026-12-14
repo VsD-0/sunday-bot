@@ -8,20 +8,24 @@ import main
 from conftest import UID, FakeConn, FakeMessage, FakePool, run
 
 
-def test_init_db_executes_schema(monkeypatch):
+def test_init_db_applies_migrations_and_seed(monkeypatch):
     conn = FakeConn()
     conn.fetch_result = []
+    had_migrations = hasattr(main, "run_migrations")
+    migrated = AsyncMock()
+    if had_migrations:
+        monkeypatch.setattr(main, "run_migrations", migrated)
 
     async def fake_pool(*a, **kw):
         return FakePool(conn)
 
     monkeypatch.setattr(main.asyncpg, "create_pool", fake_pool)
     monkeypatch.setenv("DATABASE_URL", "postgresql://u:p@h:5432/d")
-    if hasattr(main, "run_migrations"):
-        monkeypatch.setattr(main, "run_migrations", AsyncMock(), raising=False)
     run(main.init_db())
     assert main.db_pool is not None
-    assert any("CREATE TABLE" in q for _, q, _ in conn.queries)
+    assert any("feature_flags" in q for _, q, _ in conn.queries)
+    if had_migrations:
+        migrated.assert_awaited()
 
 
 def test_get_or_create_wordday_cached(settings):
