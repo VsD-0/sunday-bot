@@ -13,9 +13,13 @@ export default defineConfig({
     trace: 'on-first-retry',
     screenshot: 'only-on-failure',
     locale: 'ru-RU',
+    timezoneId: 'Europe/Moscow',
   },
   projects: [
-    { name: 'chromium-mobile', use: { ...devices['iPhone 13'] } },
+    {
+      name: 'chromium-android',
+      use: { ...devices['Pixel 7'] },
+    },
   ],
   webServer: {
     command: 'npx serve frontend -l 3001',

@@ -31,16 +31,32 @@ export const test = base.extend<{ mockApi: void; mockTelegram: void }>({
   }, { auto: true }],
 
   mockTelegram: [async ({ page }, use) => {
+    // Вне Telegram настоящий SDK перезаписывает window.Telegram пустым initData — глушим его.
+    await page.route('**/telegram-web-app.js*', r =>
+      r.fulfill({ status: 200, contentType: 'application/javascript', body: '/* e2e: SDK stubbed */' }));
     await page.addInitScript((uid: number) => {
+      const user = encodeURIComponent(JSON.stringify({ id: uid, first_name: 'E2E', language_code: 'ru' }));
       (window as any).Telegram = {
         WebApp: {
-          initData: `user=%7B%22id%22%3A${uid}%7D&auth_date=1700000000&hash=e2e`,
-          initDataUnsafe: { user: { id: uid, first_name: 'E2E' } },
-          ready() {}, expand() {}, close() {}, openLink() {}, openTelegramLink() {},
-          showAlert() {},
+          initData: `user=${user}&auth_date=1700000000&hash=e2e`,
+          initDataUnsafe: { user: { id: uid, first_name: 'E2E', language_code: 'ru' }, auth_date: 1700000000, hash: 'e2e' },
+          platform: 'android',
+          version: '7.0',
+          colorScheme: 'dark',
+          isExpanded: true,
+          viewportHeight: 915,
+          viewportStableHeight: 915,
+          ready() {}, expand() {}, close() {}, disableVerticalSwipes() {},
+          openLink() {}, openTelegramLink() {}, showAlert() {}, showConfirm() {}, sendData() {},
+          onEvent() {}, offEvent() {},
           HapticFeedback: { impactOccurred() {}, notificationOccurred() {}, selectionChanged() {} },
-          isExpanded: true, colorScheme: 'dark', platform: 'android', version: '7.0',
-          themeParams: {},
+          BackButton: { show() {}, hide() {}, onClick() {}, offClick() {} },
+          MainButton: { show() {}, hide() {}, setText() {}, onClick() {}, offClick() {} },
+          themeParams: {
+            bg_color: '#17212b', text_color: '#f5f5f5', hint_color: '#708499',
+            link_color: '#6ab3f3', button_color: '#6ab3f3', button_text_color: '#ffffff',
+            secondary_bg_color: '#232e3c',
+          },
         },
       };
     }, MOCK_USER_ID);
