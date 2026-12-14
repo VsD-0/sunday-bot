@@ -224,22 +224,24 @@ def test_session_endpoints(client, conn):
 
 
 def test_examples_endpoint(client, conn):
-    # Первый fetchrow: get_relations (id, word, translation)
-    # Второй fetchrow: ensure_relations (user_id, synonyms, antonyms)
-    conn.fetchrow_queue = [
-        {"id": 1, "word": "물", "translation": "вода"},
-        {"user_id": UID, "synonyms": None, "antonyms": None},
-    ]
+    # Настраиваем маршруты для разных SQL-запросов (они не "съедаются")
+    conn.route("select id, word, translation", {"id": 1, "word": "물", "translation": "вода"}, kind="fetchrow")
+    conn.route("select user_id, synonyms, antonyms", {"user_id": UID, "synonyms": None, "antonyms": None},
+               kind="fetchrow")
+
     conn.fetch_result = [{"kr": "물 주세요", "ru": "дайте воды"}]
 
+    # Первый запрос
     data = client.get(f"/api/relations?word_id=1&user_id={UID}")
     assert data.status_code == 200
 
+    # Второй запрос (теперь не упадёт, так как route никуда не делся)
     ex = client.get(f"/api/examples?word_id=1&user_id={UID}").json()
     assert ex[0]["kr"] == "물 주세요"
 
     # Проверяем 404, если слова нет
-    conn.fetchrow_queue = [None]
+    conn.routes.clear()
+    conn.fetchrow_result = None
     assert client.get(f"/api/examples?word_id=99&user_id={UID}").status_code == 404
 
 

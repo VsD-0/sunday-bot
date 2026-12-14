@@ -134,20 +134,17 @@ def _clean_global_state():
 @pytest.fixture
 def conn(monkeypatch):
     c = FakeConn()
-    # user_local_day() вызывается почти в каждом «дневном» эндпоинте
+    # user_local_day() вызывается почти в каждом «дневном» эндпоинте (challenge, reminder и т.д.)
     c.route("select tz_offset", {"tz_offset": 3})
     monkeypatch.setattr(main, "db_pool", FakePool(c))
     return c
 
 
 @pytest.fixture
-def client(conn, monkeypatch):
+def client(conn, monkeypatch, _clean_global_state):
     from fastapi.testclient import TestClient
 
-    # Сбрасываем rate-limit и кэш сессий перед каждым тестом
-    main._RATE.clear()
-    main._SESSION_CACHE.clear()
-
+    # Делаем тестового пользователя админом и настраиваем сессию
     monkeypatch.setattr(main, "ADMIN_IDS", {UID})
     main.api.dependency_overrides[main.require_user] = lambda: UID
     main.cache_session("test-token", UID)
@@ -156,7 +153,6 @@ def client(conn, monkeypatch):
         yield c
 
     main.api.dependency_overrides.clear()
-    main._RATE.clear()
 
 
 SETTINGS_ROW = {
