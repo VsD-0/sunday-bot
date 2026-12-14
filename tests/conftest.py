@@ -43,8 +43,10 @@ class FakeConn:
         self.queries = []
 
     def route(self, sql_part: str, result, kind: str = "fetchrow"):
-        """Отвечать result на запрос, содержащий sql_part (регистронезависимо)."""
-        self.routes.append((sql_part.lower(), kind, result))
+        """Upsert: повторный вызов с тем же SQL заменяет ответ, а не добавляет второй."""
+        part = sql_part.lower()
+        self.routes = [(p, k, r) for p, k, r in self.routes if not (p == part and k == kind)]
+        self.routes.append((part, kind, result))
         return self
 
     def _rec(self, kind, q, args):

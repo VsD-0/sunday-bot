@@ -36,3 +36,8 @@ monitoring/grafana/data/
 node_modules/
 test-results/
 playwright-report/
+
+.coverage
+.coverage.*
+coverage.xml
+htmlcov/
