@@ -119,20 +119,22 @@ UID = 952190739
 
 @pytest.fixture(autouse=True)
 def _clean_global_state():
-    """Rate-limit, сессии и квоты — модульные глобалы; изолируем каждый тест."""
-    def reset():
-        main._RATE.clear()
-        main._SESSION_CACHE.clear()
+    """Очищает глобальные словари rate-limit и сессий между тестами, чтобы не было 429."""
+    main._RATE.clear()
+    main._SESSION_CACHE.clear()
+    if hasattr(main, "_client_err_hits"):
         main._client_err_hits.clear()
+    if hasattr(main, "_sentry_quota"):
         main._sentry_quota.update({"day": "", "count": 0})
-    reset()
     yield
-    reset()
+    main._RATE.clear()
+    main._SESSION_CACHE.clear()
 
 
 @pytest.fixture
 def conn(monkeypatch):
     c = FakeConn()
+    # user_local_day() вызывается почти в каждом «дневном» эндпоинте
     c.route("select tz_offset", {"tz_offset": 3})
     monkeypatch.setattr(main, "db_pool", FakePool(c))
     return c
@@ -142,11 +144,18 @@ def conn(monkeypatch):
 def client(conn, monkeypatch):
     from fastapi.testclient import TestClient
 
+    # Делаем тестового пользователя админом, чтобы обойти rate_limit_middleware
     monkeypatch.setattr(main, "ADMIN_IDS", {UID})
+
+    # Подменяем зависимость require_user
     main.api.dependency_overrides[main.require_user] = lambda: UID
+
+    # Кэшируем сессию
     main.cache_session("test-token", UID)
+
     with TestClient(main.api, headers={"Authorization": "Bearer test-token"}) as c:
         yield c
+
     main.api.dependency_overrides.clear()
 
 

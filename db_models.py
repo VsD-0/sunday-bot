@@ -69,7 +69,7 @@ class Vocabulary(Base):
     mistakes = Column(Integer, nullable=False, default=0)
     ef = Column(Float, nullable=False, default=2.5)
     reps = Column(Integer, nullable=False, default=0)
-
+    created_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now())
 
 class History(Base):
     __tablename__ = "history"

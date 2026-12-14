@@ -224,13 +224,22 @@ def test_session_endpoints(client, conn):
 
 
 def test_examples_endpoint(client, conn):
-    conn.route("select id, word, translation from vocabulary",
-               {"id": 1, "word": "물", "translation": "вода"})
-    conn.route("select kr, ru from examples",
-               [{"kr": "물 주세요", "ru": "дайте воды"}], kind="fetch")
+    # Первый fetchrow для get_relations (id, word, translation)
+    # Второй fetchrow для ensure_relations (user_id, synonyms, antonyms)
+    conn.fetchrow_queue = [
+        {"id": 1, "word": "물", "translation": "вода"},
+        {"user_id": UID, "synonyms": None, "antonyms": None},
+    ]
+    conn.fetch_result = [{"kr": "물 주세요", "ru": "дайте воды"}]
+
+    data = client.get(f"/api/relations?word_id=1&user_id={UID}")
+    assert data.status_code == 200
+
     ex = client.get(f"/api/examples?word_id=1&user_id={UID}").json()
     assert ex[0]["kr"] == "물 주세요"
-    conn.route("select id, word, translation from vocabulary", None)
+
+    # Проверяем 404, если слова нет
+    conn.fetchrow_queue = [None]
     assert client.get(f"/api/examples?word_id=99&user_id={UID}").status_code == 404
 
 

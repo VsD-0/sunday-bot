@@ -2509,8 +2509,8 @@ async def export_vocabulary(user_id: int = Depends(require_user), format: str = 
         raise HTTPException(status_code=400, detail="format must be csv or json")
     async with db_pool.acquire() as conn:
         rows = await conn.fetch(
-            "SELECT word, translation, interval, next_review, created_at, topic, synonyms, antonyms, level "
-            "FROM vocabulary WHERE user_id = $1 ORDER BY id",
+            "SELECT word, translation, interval, next_review, created_at, topic, synonyms, antonyms, level, fav, ef, reps "
+            "FROM vocabulary WHERE user_id = $1 ORDER BY id ",
             user_id
         )
     stamp = date.today().isoformat()
@@ -2595,9 +2595,10 @@ async def import_vocabulary(data: dict, identity: int = Depends(require_user)):
                                  topic = EXCLUDED.topic,
                                  synonyms = COALESCE(EXCLUDED.synonyms, vocabulary.synonyms),
                                  antonyms = COALESCE(EXCLUDED.antonyms, vocabulary.antonyms),
-                                 level = COALESCE(EXCLUDED.level, vocabulary.level)
-                                 fav = COALESCE(EXCLUDED.fav, vocabulary.fav)
-                                 ef = COALESCE(EXCLUDED.ef, vocabulary.ef), reps = COALESCE(EXCLUDED.reps, vocabulary.reps""",
+                              level = COALESCE(EXCLUDED.level, vocabulary.level),
+                              fav = COALESCE(EXCLUDED.fav, vocabulary.fav),
+                              ef = COALESCE(EXCLUDED.ef, vocabulary.ef),
+                              reps = COALESCE(EXCLUDED.reps, vocabulary.reps)""",
                 [(user_id, p["word"], p["translation"], p["interval"], p["next_review"],
                   p["topic"], p["synonyms"], p["antonyms"], p["level"], p["fav"], p["ef"], p["reps"]) for p in parsed]
             )
@@ -5634,8 +5635,7 @@ async def admin_reset_srs(message: types.Message):
             return
         await conn.execute(
             """UPDATE vocabulary SET
-                 interval=0, ef=2.5, reps=0, next_review=now(),
-                 updated_at=now()
+                   interval=0, ef=2.5, reps=0, next_review=now()
                WHERE user_id=$1""",
             uid)
     await message.answer(f"✅ SRS сброшен для пользователя {uid}.")
