@@ -1,6 +1,9 @@
 import asyncio
+import io
 import os
 import sys
+from types import SimpleNamespace
+from uuid import uuid4
 
 import certifi
 import pytest
@@ -146,6 +149,151 @@ def client(conn, monkeypatch):
         yield c
     main.api.dependency_overrides.clear()
 
+
+SETTINGS_ROW = {
+    "user_id": UID, "tz_offset": 3, "reminders_enabled": True, "reminder_hour": 19,
+    "last_notified": None, "audio_enabled": True, "audio_morning": 8, "audio_evening": 20,
+    "last_audio_morning": None, "last_audio_evening": None,
+    "wordday_enabled": True, "wordday_hour": 9, "last_wordday": None,
+    "report_enabled": True, "report_hour": 18, "last_report_week": None,
+    "last_report_month": None, "display_name": "Dima", "goal_words": 500,
+}
+
+
+class FakeBot:
+    def __init__(self):
+        self.sent, self.voices, self.photos, self.actions = [], [], [], []
+        self.edited = []
+
+    async def send_message(self, chat_id, text, **kw):
+        self.sent.append((chat_id, text))
+        outer = self
+
+        class _M:
+            message_id = len(outer.sent)
+
+            async def edit_text(self, t, **k):
+                outer.edited.append(t)
+
+        return _M()
+
+    async def send_voice(self, chat_id, voice, **kw):
+        self.voices.append((chat_id, kw.get("caption")))
+
+    async def send_photo(self, chat_id, photo, **kw):
+        self.photos.append((chat_id, kw.get("caption")))
+
+    async def send_chat_action(self, chat_id, action):
+        self.actions.append(action)
+
+    async def get_file(self, file_id):
+        return SimpleNamespace(file_path="voice.ogg")
+
+    async def download_file(self, path, destination=None):
+        return io.BytesIO(b"ogg")
+
+    async def set_webhook(self, **kw):
+        return True
+
+    async def delete_webhook(self, **kw):
+        return True
+
+
+class FakeMessage:
+    def __init__(self, text="", uid=UID, chat_id=None, chat_type="private", bot=None):
+        self.text = text
+        self.from_user = SimpleNamespace(id=uid, first_name="Dima", full_name="Dima")
+        self.chat = SimpleNamespace(id=chat_id if chat_id is not None else uid, type=chat_type)
+        self.bot = bot
+        self.voice = SimpleNamespace(file_id="v1")
+        self.answers, self.voices, self.photos, self.markups = [], [], [], []
+
+    async def answer(self, text, **kw):
+        self.answers.append(text)
+        self.markups.append(kw.get("reply_markup"))
+        return self
+
+    async def answer_voice(self, voice, **kw):
+        self.voices.append(kw.get("caption"))
+
+    async def answer_photo(self, photo, **kw):
+        self.photos.append(kw.get("caption"))
+
+    async def edit_reply_markup(self, **kw):
+        return None
+
+
+class FakeState:
+    def __init__(self, data=None):
+        self._data = dict(data or {})
+        self._state = None
+
+    async def clear(self):
+        self._data, self._state = {}, None
+
+    async def set_state(self, s):
+        self._state = s
+
+    async def get_state(self):
+        return self._state
+
+    async def update_data(self, **kw):
+        self._data.update(kw)
+
+    async def get_data(self):
+        return dict(self._data)
+
+
+class FakeCallback:
+    def __init__(self, data, uid=UID, message=None):
+        self.data = data
+        self.from_user = SimpleNamespace(id=uid, first_name="Dima")
+        self.message = message or FakeMessage()
+        self.answers = []
+
+    async def answer(self, text=None, **kw):
+        self.answers.append(text)
+
+
+class FakeInlineQuery:
+    def __init__(self, query="", uid=UID):
+        self.query = query
+        self.from_user = SimpleNamespace(id=uid)
+        self.results, self.kwargs = None, None
+
+    async def answer(self, results, **kw):
+        self.results, self.kwargs = results, kw
+
+
+@pytest.fixture
+def tg(monkeypatch, tmp_path):
+    bot = FakeBot()
+    monkeypatch.setattr(main, "bot", bot)
+
+    async def fake_voice(text):
+        p = tmp_path / f"v_{uuid4().hex}.mp3"
+        p.write_bytes(b"0")
+        return str(p)
+
+    monkeypatch.setattr(main, "generate_voice", fake_voice)
+    return bot
+
+
+@pytest.fixture
+def llm(monkeypatch):
+    async def fake_chat(messages, **kw):
+        fake_chat.calls.append((messages, kw))
+        return fake_chat.response
+
+    fake_chat.calls, fake_chat.response = [], "물 — вода"
+    monkeypatch.setattr(main, "cached_chat", fake_chat)
+    return fake_chat
+
+
+@pytest.fixture
+def settings(conn):
+    conn.fetchrow_result = dict(SETTINGS_ROW)
+    return conn
 
 def run(coro):
     return asyncio.run(coro)
