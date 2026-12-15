@@ -4,7 +4,7 @@ import io
 import os
 import sys
 from types import SimpleNamespace
-from uuid import uuid4
+from unittest.mock import AsyncMock
 
 import certifi
 import pytest
@@ -202,8 +202,11 @@ SETTINGS_ROW = {
 
 class FakeBot:
     def __init__(self):
-        self.sent, self.voices, self.photos, self.actions = [], [], [], []
-        self.edited = []
+        self.sent = []
+        self.voices = []
+        self.photos = []
+        self.actions = []
+        self.get_file = AsyncMock(return_value=SimpleNamespace(file_path="x.ogg"))
 
     async def send_message(self, chat_id, text, **kw):
         self.sent.append((chat_id, text))
@@ -248,7 +251,10 @@ class FakeMessage:
         self.text = text
         self.from_user = SimpleNamespace(id=uid, first_name="Dima", full_name="Dima")
         self.chat = SimpleNamespace(id=chat_id if chat_id is not None else uid, type=chat_type)
-        self.bot = bot if bot is not None else bot_app.bot
+        if bot is None:
+            from core import bot_app
+            bot = bot_app.bot
+        self.bot = bot
         self.voice = SimpleNamespace(file_id="v1")
         self.answers, self.voices, self.photos, self.markups, self.edits = [], [], [], [], []
 
@@ -319,17 +325,11 @@ class FakeInlineQuery:
 
 
 @pytest.fixture
-def tg(monkeypatch, tmp_path):
-    bot = FakeBot()
-    monkeypatch.setattr(main, "bot", bot)
-
-    async def fake_voice(text):
-        p = tmp_path / f"v_{uuid4().hex}.mp3"
-        p.write_bytes(b"0")
-        return str(p)
-
-    monkeypatch.setattr(main, "generate_voice", fake_voice)
-    return bot
+def tg(monkeypatch):
+    fake = FakeBot()
+    # Патчим владельца — core.bot_app.bot, а не ре-экспорт в main
+    monkeypatch.setattr(bot_app, "bot", fake)
+    return fake
 
 
 @pytest.fixture
