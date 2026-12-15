@@ -67,6 +67,20 @@ from openai import AsyncOpenAI
 from prometheus_client import CONTENT_TYPE_LATEST, Counter, Gauge, Histogram, generate_latest
 from starlette.background import BackgroundTask
 
+from llm_prompts import (
+    CORR_PREFIX,
+    REGEN_NO_HANGUL_PROMPT,
+    RU_PREFIX,
+    SYSTEM_PROMPT,
+    culture_prompt,
+    dialog_system_prompt,
+    examples_prompt,
+    inline_prompt,
+    level_prompt,
+    relations_prompt,
+    wordday_prompt,
+)
+
 load_dotenv()
 ADMIN_IDS = {int(x.strip()) for x in os.getenv("ADMIN_IDS", "").split(",") if x.strip().isdigit()}
 
@@ -1692,12 +1706,7 @@ async def get_culture(word: str) -> dict:
         row = await conn.fetchrow("SELECT speech, note FROM culture_notes WHERE word=$1", w)
     if row:
         return {"word": w, "speech": row["speech"], "note": row["note"], "source": "cache"}
-    prompt = (
-        f"Корейское слово/фраза: {w}. Дай краткую культурную справку об этикете для русскоязычного новичка: "
-        f"1) уровень вежливости речи (formal=합쇼체, polite=해요체, casual=해체/반말, mixed); "
-        f"2) когда и с кем уместно (старшие, незнакомые, друзья, бизнес), нюансы и табу. "
-        f'Верни ТОЛЬКО JSON {{"speech": "formal|polite|casual|mixed", "note": "2-4 предложения"}} без markdown.'
-    )
+    prompt = culture_prompt(w)
     raw = await cached_chat(
         [{"role": "user", "content": prompt}],
         cache_parts=(w, "culture"), temperature=0.4, max_tokens=300)
@@ -2703,18 +2712,6 @@ client = AsyncOpenAI(
     api_key=GROQ_API_KEY
 )
 
-SYSTEM_PROMPT = (
-    "Ты — ИИ-репетитор корейского для русскоязычного новичка. Пиши объяснения ТОЛЬКО НА РУССКОМ. "
-    "Корейские слова пиши хангылем (слоги 가-힣 и буквы алфавита ㄱ, ㄴ, ㄷ...), "
-    "в скобках давай произношение кириллицей и перевод. "
-    "Если ученик ошибся — мягко исправь. Будь краток. "
-    "НИКОГДА не используй теги и разметку вроде [TTS] — пиши обычным текстом, оформление бот добавит сам. "
-    "Если просят алфавит хангыль — перечисли согласные: ㄱ ㄴ ㄷ ㄹ ㅁ ㅂ ㅅ ㅇ ㅈ ㅊ ㅋ ㅌ ㅍ ㅎ "
-    "и гласные: ㅏ ㅑ ㅓ ㅕ ㅗ ㅛ ㅜ ㅠ ㅡ ㅣ. "
-    "КРИТИЧЕСКОЕ ПРАВИЛО: если система сообщает, что распознанный текст СОВПАДАЕТ с целевым словом, "
-    "ты НЕ ИМЕЕШЬ ПРАВА писать 'почти' — хвали ученика и давай следующее слово."
-)
-
 # ============================================
 # 4. УТИЛИТЫ ДЛЯ ОБРАБОТКИ ТЕКСТА
 # ============================================
@@ -2933,11 +2930,7 @@ async def guess_level(word: str, translation: str) -> int | None:
     w = (word or "").strip()
     if w in LEVEL_SEED:
         return LEVEL_SEED[w]
-    prompt = (
-        f"Оцени сложность корейского слова '{w}' (перевод: {translation}) по шкале TOPIK 1-6: "
-        f"1-2 базовые бытовые слова, 3-4 средние, 5-6 продвинутые/редкие. "
-        f"Ответь ОДНИМ числом от 1 до 6, без слов и знаков."
-    )
+    prompt = level_prompt(w, translation)
     for extra in ({"reasoning_effort": "low"}, {}):
         try:
             text = await cached_chat(
@@ -3160,25 +3153,11 @@ DIALOG_SCENARIOS = {
     },
 }
 
-
-def dialog_system_prompt(sc: dict) -> str:
-    return (
-        "Ты — актёр в ролевой игре для изучающего корейский (уровень новичок). "
-        f"Ситуация: {sc['setting']} "
-        f"Твоя роль: {sc['bot_role']}. Роль ученика: {sc['user_role']}. "
-        "Правила: всегда оставайся в роли; отвечай КОРОТКО (1-2 предложения) на простом корейском; "
-        "первая строка ответа — ТОЛЬКО корейский текст; "
-        "вторая строка — перевод на русский, начинающийся с '🇷🇺 '; "
-        "если ученик ошибся, добавь третью строку с мягким исправлением, начинающуюся с '💡 '; "
-        "завершай ход вопросом или репликой, продолжающей сцену; никаких пояснений вне этих строк."
-    )
-
-
 def parse_dialog_reply(raw: str) -> tuple[str, str, str]:
     lines = [line.strip() for line in (raw or "").split("\n") if line.strip()]
     kr = lines[0] if lines else ""
-    ru = next((line for line in lines[1:] if line.startswith("🇷🇺")), "")
-    corr = next((line for line in lines[1:] if line.startswith("💡")), "")
+    ru = next((line for line in lines[1:] if line.startswith(RU_PREFIX)), "")
+    corr = next((line for line in lines[1:] if line.startswith(CORR_PREFIX)), "")
     return kr, ru, corr
 
 
@@ -3481,15 +3460,7 @@ def parse_wordday_payload(text: str) -> dict:
 
 
 async def generate_wordday(word: str, translation: str) -> dict:
-    prompt = (
-        f"Корейское слово: {word} (перевод: {translation}). "
-        f"Дай для русскоязычного новичка: "
-        f"1) этимологию/происхождение и буквальный смысл (2-3 предложения); "
-        f"2) культурный контекст: как и когда корейцы используют слово, нюансы (2-3 предложения); "
-        f"3) один короткий пример предложения на корейском с русским переводом. "
-        f'Верни ТОЛЬКО JSON {{"etymology": "...", "culture": "...", "example_kr": "...", "example_ru": "..."}} '
-        f"без пояснений и без markdown."
-    )
+    prompt = wordday_prompt(word, translation)
     try:
         raw = await cached_chat(
             [{"role": "user", "content": prompt}],
@@ -3642,12 +3613,7 @@ def parse_examples_payload(text: str) -> list[dict]:
 
 
 async def generate_examples(word: str, translation: str) -> list[dict]:
-    prompt = (
-        f"Корейское слово: {word} (перевод: {translation}). "
-        f"Придумай 2-3 простых примера предложения с этим словом для новичка. "
-        f'Верни ТОЛЬКО JSON-массив вида [{{"kr": "...", "ru": "..."}}] '
-        f"без пояснений и без markdown."
-    )
+    prompt = examples_prompt(word, translation)
     try:
         raw = await cached_chat(
             [{"role": "user", "content": prompt}],
@@ -3823,25 +3789,13 @@ async def resolve_relation_translations(user_id: int, items: list[dict]) -> list
 
 
 async def generate_relations(word: str, translation: str) -> dict | None:
-    prompt = (
-        f"Корейское слово: {word} (перевод: {translation}). "
-        f"Подбери для начинающего ученика:\n"
-        f"1) до 3 синонимов или близких по смыслу слов "
-        f"(для огонь/불 это 화염 — пламя, 불꽃 — огонёк);\n"
-        f"2) до 3 антонимов или противоположностей, включая смысловые пары "
-        f"(для огонь/불 противоположность 물 — вода; для 크다 — 작다).\n"
-        f"Каждое слово — хангылем с коротким русским переводом. "
-        f'Верни ТОЛЬКО JSON: {{"synonyms": [{{"kr": "...", "ru": "..."}}], '
-        f'"antonyms": [{{"kr": "...", "ru": "..."}}]}}. '
-        f"Не оставляй массив пустым, если есть хотя бы одно близкое слово или противоположность. "
-        f"Без пояснений и без markdown."
-    )
+    prompt = relations_prompt(word, translation)
     fallback = None
     for extra in ({"reasoning_effort": "low"}, {}):
         try:
             raw = await cached_chat(
-                [{"role": "user", "content": prompt}],
-                cache_parts=(word, "relations"),
+                [{"role": "user", "content": prompt}],  # <-- было batch_translate_prompt(still)
+                cache_parts=(word, "relations"),         # <-- было ("batch-rel", ...)
                 temperature=0.4,
                 max_tokens=1200,
                 extra_body=extra,
@@ -4077,8 +4031,7 @@ async def process_and_reply(message: types.Message, user_id: int, prompt_text: s
 
             if re.search(r'скажи слово|повтори', response_text, re.I) and not HANGUL_RE.search(response_text):
                 logging.warning(f"Попытка {attempt + 1}: нет хангыля. Перегенерация...")
-                prompt_text = ("ОШИБКА. Ты не написал корейское слово хангылем! "
-                               "Дай новое слово хангылем, произношение кириллицей и перевод.")
+                prompt_text = REGEN_NO_HANGUL_PROMPT
                 continue
             break
 
@@ -5427,11 +5380,7 @@ INLINE_SEED = {
 
 
 async def llm_inline(text: str, direction: str) -> str:
-    prompt = (
-        f"Переведи корейское слово/фразу на русский: {text}. Ответь строго одной строкой: русский перевод."
-        if direction == "ko" else
-        f"Переведи русское слово/фразу на корейский: {text}. Ответь строго одной строкой: корейское слово/фраза (хангыль)."
-    )
+    prompt = inline_prompt(text, direction)
     try:
         return await cached_chat(
             [{"role": "user", "content": prompt}],

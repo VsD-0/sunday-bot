@@ -1,9 +1,9 @@
 {
   "name": "sunday-bot",
   "compatibility_date": "2025-09-01",
-  "assets": {
-    "directory": "./frontend",
-    "not_found_handling": "single-page-application"
+  "workers_dev": true,
+  "preview_urls": false,
+  "assets": { "directory": "./frontend", "not_found_handling": "single-page-application"
   },
   "observability": {
     "enabled": true
