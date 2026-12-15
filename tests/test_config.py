@@ -53,3 +53,34 @@ def test_main_aliases_match_settings():
     assert main.BOT_TOKEN == main.settings.bot_token
     assert main.ADMIN_IDS == set(main.settings.admin_ids)
     assert main.PORT == main.settings.port
+
+def test_admin_ids_csv_from_env_string():
+    # NoDecode: сырая CSV-строка доходит до валидатора, а не падает на json.loads
+    assert make(admin_ids="952190739,123").admin_ids == {952190739, 123}
+
+
+def test_blank_rates_and_debug_fall_back():
+    s = make(sentry_traces_sample_rate="", sentry_client_sample_rate="", sentry_debug="")
+    assert s.sentry_traces_sample_rate == 0.05
+    assert s.sentry_client_sample_rate == 1.0
+    assert s.sentry_debug is False
+
+
+def test_debug_truthy_strings():
+    assert make(sentry_debug="yes").sentry_debug is True
+    assert make(sentry_debug="0").sentry_debug is False
+
+
+def test_rate_bounds():
+    with pytest.raises(ValidationError):
+        make(sentry_traces_sample_rate=1.5)
+
+
+def test_sslmode_blank_falls_back():
+    assert make(db_sslmode="  ").db_sslmode == "require"
+    assert make(db_sslmode="disable").db_sslmode == "disable"
+
+
+def test_release_fallback_chain():
+    s = make(render_git_commit="abcdef1234567890")
+    assert (s.sentry_release or s.render_git_commit[:7] or "dev") == "abcdef1"

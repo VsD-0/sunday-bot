@@ -5,8 +5,10 @@ main.py выставляет модульные алиасы (BOT_TOKEN, ADMIN_I
 существующие monkeypatch-тесты продолжали работать без изменений.
 Имена env совпадают с прежними (BOT_TOKEN, USE_WEBHOOK, ...), регистр не важен.
 """
+from typing import Annotated
+
 from pydantic import Field, field_validator
-from pydantic_settings import BaseSettings, SettingsConfigDict
+from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
 
 class Settings(BaseSettings):
@@ -27,7 +29,7 @@ class Settings(BaseSettings):
     db_sslmode: str = "require"
 
     # Доступ / URL / вебхук
-    admin_ids: set[int] = Field(default_factory=set)
+    admin_ids: Annotated[set[int], NoDecode] = Field(default_factory=set)
     public_url: str = ""
     mini_app_url: str = ""
     use_webhook: bool = False
@@ -43,6 +45,16 @@ class Settings(BaseSettings):
     port: int = Field(default=8000, ge=1, le=65535)
     render_git_commit: str = ""
 
+    # Sentry (дополнительно)
+    sentry_release: str = ""
+    sentry_traces_sample_rate: float = Field(default=0.05, ge=0.0, le=1.0)
+    sentry_client_sample_rate: float = Field(default=1.0, ge=0.0, le=1.0)
+    sentry_debug: bool = False
+
+    # Прочее
+    app_version: str = "1.0.0"
+    direct_db_host: str = ""
+
     @field_validator("admin_ids", mode="before")
     @classmethod
     def _split_ids(cls, v):
@@ -54,6 +66,21 @@ class Settings(BaseSettings):
     @classmethod
     def _strip(cls, v):
         return v.strip() if isinstance(v, str) else v
+
+    @field_validator("sentry_traces_sample_rate", "sentry_client_sample_rate", "sentry_debug", mode="before")
+    @classmethod
+    def _blank_defaults(cls, v, info):
+        if isinstance(v, str) and not v.strip():
+            return {"sentry_traces_sample_rate": 0.05,
+                    "sentry_client_sample_rate": 1.0,
+                    "sentry_debug": False}[info.field_name]
+        return v
+
+    @field_validator("db_sslmode", mode="before")
+    @classmethod
+    def _sslmode(cls, v):
+        v = v.strip() if isinstance(v, str) else v
+        return v or "require"
 
 
 settings = Settings()

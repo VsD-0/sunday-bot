@@ -156,9 +156,9 @@ _fix_ssl_env()
 # ============================================
 # SENTRY: централизованный сбор ошибок
 # ============================================
-SENTRY_RELEASE = (os.getenv("SENTRY_RELEASE") or os.getenv("RENDER_GIT_COMMIT", "")[:7] or "dev").strip()
-SENTRY_TRACES = float(os.getenv("SENTRY_TRACES_SAMPLE_RATE", "0.05") or 0.05)
-SENTRY_CLIENT_SAMPLE = float(os.getenv("SENTRY_CLIENT_SAMPLE_RATE", "1.0") or 1.0)
+SENTRY_RELEASE = (settings.sentry_release or settings.render_git_commit[:7] or "dev").strip()
+SENTRY_TRACES = settings.sentry_traces_sample_rate
+SENTRY_CLIENT_SAMPLE = settings.sentry_client_sample_rate
 SENTRY_ENABLED = False
 SENTRY_STATUS = ""
 
@@ -268,7 +268,7 @@ def init_sentry():
             traces_sample_rate=SENTRY_TRACES,
             send_default_pii=False,
             max_breadcrumbs=50,
-            debug=os.getenv("SENTRY_DEBUG", "").lower() in ("1", "true", "yes"),
+            debug=settings.sentry_debug,
             before_send=_sentry_before_send,
             integrations=[
                 StarletteIntegration(transaction_style="endpoint"),
@@ -705,7 +705,7 @@ async def unhandled_exception_handler(request: Request, exc: Exception):
         resp.headers["Vary"] = "Origin"
     return resp
 
-APP_VERSION = os.getenv("APP_VERSION", "1.0.0")
+APP_VERSION = settings.app_version
 STARTED_AT = datetime.now().isoformat()
 
 @api.get("/api/version")
@@ -770,7 +770,7 @@ async def init_db():
 
     # 2) Async-пул для приложения (pooler 6543, без prepared statements)
     database_url = DATABASE_URL
-    sslmode = os.getenv("DB_SSLMODE", "require").strip() or "require"
+    sslmode = settings.db_sslmode
     sep = "&" if "?" in database_url else "?"
     db_pool = await asyncpg.create_pool(
         database_url + sep + f"sslmode={sslmode}",

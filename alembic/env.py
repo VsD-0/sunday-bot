@@ -1,5 +1,4 @@
 """Alembic env: поддерживает Supabase pooler (transaction mode, без prepared statements)."""
-import os
 import re
 from logging.config import fileConfig
 
@@ -55,7 +54,7 @@ def _assert_ascii_url(url: str) -> str:
 
 def _direct_host_from_pooler(pooler_at: str) -> str:
     """Из pooler-хоста нельзя восстановить прямой — используем env DIRECT_DB_HOST если задан."""
-    direct = os.getenv("DIRECT_DB_HOST")
+    direct = settings.direct_db_host or None
     if direct:
         return direct
     # fallback: оставляем pooler, alembic подключится через него (prepared statements отключены ниже)
