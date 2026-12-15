@@ -1,3 +1,5 @@
+import re
+
 from hypothesis import given, settings
 from hypothesis import strategies as st
 
@@ -34,7 +36,12 @@ def test_flag_bucket_stable_and_in_range(uid, key):
 
 @given(st.lists(st.text(min_size=1, max_size=8), max_size=12))
 def test_relations_roundtrip(words):
-    # Убираем дубликаты, так как parse_relations дедуплицирует по kr
-    unique_words = list(dict.fromkeys(w for w in words if main.HANGUL_RE.search(w)))
+    # format_relations очищает не-хангыль символы, поэтому нормализуем вход
+    # тем же способом, что и продакшен-код, перед дедупликацией.
+    def normalize(w):
+        return re.sub(r'[^\uac00-\ud7af\u3131-\u318e]', '', w)
+
+    normalized = [normalize(w) for w in words]
+    unique_words = list(dict.fromkeys(w for w in normalized if main.HANGUL_RE.search(w)))
     items = [{"kr": w, "ru": ""} for w in unique_words]
     assert main.parse_relations(main.format_relations(items)) == items[:6]
