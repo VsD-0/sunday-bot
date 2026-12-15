@@ -67,6 +67,28 @@ from openai import AsyncOpenAI
 from prometheus_client import CONTENT_TYPE_LATEST, Counter, Gauge, Histogram, generate_latest
 from starlette.background import BackgroundTask
 
+from api_schemas import (
+    AuthRequest,
+    CircleCreateRequest,
+    CircleJoinRequest,
+    CircleNameRequest,
+    ClientErrorRequest,
+    DictationCheckRequest,
+    DramaLearnRequest,
+    FlagSetRequest,
+    ForecastGoalRequest,
+    ImportRequest,
+    PackLearnRequest,
+    ParticleAnswerRequest,
+    PronunciationScoreRequest,
+    SeasonLearnRequest,
+    SetFavRequest,
+    SetLevelRequest,
+    SetRelationsRequest,
+    SetTopicRequest,
+    UpdateSRSRequest,
+    VideoPinRequest,
+)
 from llm_prompts import (
     CORR_PREFIX,
     REGEN_NO_HANGUL_PROMPT,
@@ -847,10 +869,10 @@ async def require_user(request: Request, user_id: int | None = Query(None)) -> i
 
 
 @api.post("/api/auth")
-async def auth_telegram(data: dict):
+async def auth_telegram(req: AuthRequest):
     """Обмен проверенного initData на сессионный токен для браузера/PWA."""
     try:
-        info = validate_init_data(data.get("init_data") or "")
+        info = validate_init_data(req.init_data)
     except ValueError as e:
         raise HTTPException(status_code=401, detail=f"invalid initData: {e}")
     token, exp = make_session_token(info["user_id"])
@@ -1329,14 +1351,14 @@ async def bump_skill(user_id: int, skill: str, correct: bool | None = None, scor
 
 
 @api.post("/api/grammar/particles/answer")
-async def particles_answer_api(data: dict, user_id: int = Depends(require_user)):
-    await bump_skill(user_id, "grammar", correct=bool(data.get("correct")))
+async def particles_answer_api(req: ParticleAnswerRequest, user_id: int = Depends(require_user)):
+    await bump_skill(user_id, "grammar", correct=req.correct)
     return {"ok": True}
 
 
 @api.post("/api/pronunciation/score")
-async def pronunciation_score_api(data: dict, user_id: int = Depends(require_user)):
-    score = max(0, min(100, int(data.get("score") or 0)))
+async def pronunciation_score_api(req: PronunciationScoreRequest, user_id: int = Depends(require_user)):
+    score = max(0, min(100, req.score))  # кламп сохранён как в старой версии
     await bump_skill(user_id, "pronunciation", score=score)
     return {"ok": True}
 
@@ -1471,8 +1493,8 @@ def compute_xp(learned: int, total_actions: int, ach: int, perfect: int) -> int:
 
 
 @api.post("/api/circles/create")
-async def circles_create(data: dict, user_id: int = Depends(require_user)):
-    title = (data.get("title") or "").strip()[:40] or "Мой круг"
+async def circles_create(req: CircleCreateRequest, user_id: int = Depends(require_user)):
+    title = (req.title or "").strip()[:40] or "Мой круг"
     cid = None
     for _ in range(10):
         code = make_circle_code()
@@ -1480,7 +1502,7 @@ async def circles_create(data: dict, user_id: int = Depends(require_user)):
             async with db_pool.acquire() as conn:
                 cid = await conn.fetchval(
                     "INSERT INTO friend_circles (code, title, owner_id) VALUES ($1,$2,$3) RETURNING id",
-                    code, title, user_id
+                    code, title, user_id,
                 )
             break
         except Exception:
@@ -1490,35 +1512,35 @@ async def circles_create(data: dict, user_id: int = Depends(require_user)):
     async with db_pool.acquire() as conn:
         await conn.execute(
             "INSERT INTO circle_members (circle_id, user_id) VALUES ($1,$2) ON CONFLICT DO NOTHING",
-            cid, user_id
+            cid, user_id,
         )
     return {"circle_id": cid, "code": code, "title": title}
 
 
 @api.post("/api/circles/join")
-async def circles_join(data: dict, user_id: int = Depends(require_user)):
-    code = (data.get("code") or "").strip().upper()
+async def circles_join(req: CircleJoinRequest, user_id: int = Depends(require_user)):
+    code = (req.code or "").strip().upper()
     async with db_pool.acquire() as conn:
         row = await conn.fetchrow("SELECT id, title FROM friend_circles WHERE code=$1", code)
         if not row:
             raise HTTPException(status_code=404, detail="circle not found")
         await conn.execute(
             "INSERT INTO circle_members (circle_id, user_id) VALUES ($1,$2) ON CONFLICT DO NOTHING",
-            row["id"], user_id
+            row["id"], user_id,
         )
     return {"circle_id": row["id"], "title": row["title"], "code": code}
 
 
 @api.post("/api/circles/name")
-async def circles_name(data: dict, user_id: int = Depends(require_user)):
-    name = (data.get("name") or "").strip()[:30]
+async def circles_name(req: CircleNameRequest, user_id: int = Depends(require_user)):
+    name = (req.name or "").strip()[:30]
     if not name:
         raise HTTPException(status_code=400, detail="empty name")
     async with db_pool.acquire() as conn:
         await conn.execute(
             """INSERT INTO user_settings (user_id, display_name) VALUES ($1,$2)
                ON CONFLICT (user_id) DO UPDATE SET display_name=EXCLUDED.display_name""",
-            user_id, name
+            user_id, name,
         )
     return {"name": name}
 
@@ -1604,15 +1626,15 @@ async def api_forecast(user_id: int = Depends(require_user)):
 
 
 @api.post("/api/forecast/goal")
-async def api_forecast_goal(data: dict, user_id: int = Depends(require_user)):
-    goal = int(data.get("goal") or 0)
+async def api_forecast_goal(req: ForecastGoalRequest, user_id: int = Depends(require_user)):
+    goal = req.goal
     if goal < 1 or goal > 100000:
         raise HTTPException(status_code=400, detail="bad goal")
     async with db_pool.acquire() as conn:
         await conn.execute(
             """INSERT INTO user_settings (user_id, goal_words) VALUES ($1,$2)
                ON CONFLICT (user_id) DO UPDATE SET goal_words=EXCLUDED.goal_words""",
-            user_id, goal
+            user_id, goal,
         )
     return {"goal": goal}
 
@@ -1748,12 +1770,10 @@ async def api_videos(user_id: int = Depends(require_user), level: int = Query(0)
 
 
 @api.post("/api/videos/pin")
-async def api_video_pin(data: dict, user_id: int = Depends(require_user)):
+async def api_video_pin(req: VideoPinRequest, user_id: int = Depends(require_user)):
     if not is_admin(user_id):
         raise HTTPException(status_code=403, detail="admin only")
-    lid = (data.get("lesson_id") or "").strip()
-    url = (data.get("url") or "").strip()
-    title = (data.get("title") or "").strip()
+    lid, url, title = req.lesson_id.strip(), req.url.strip(), req.title.strip()
     if lid not in {lsn["id"] for lsn in VIDEO_LESSONS}:
         raise HTTPException(status_code=404, detail="lesson not found")
     if not (url.startswith("https://") and is_youtube_url(url)):
@@ -1799,13 +1819,11 @@ async def drama_detail(drama_id: str = Query(...), user_id: int = Depends(requir
 
 
 @api.post("/api/dramas/learn")
-async def learn_drama(data: dict, user_id: int = Depends(require_user)):
-    did = data.get("drama_id")
-    limit = int(data.get("limit") or 0)
-    d = DRAMA_PACKS.get(did)
+async def learn_drama(req: DramaLearnRequest, user_id: int = Depends(require_user)):
+    d = DRAMA_PACKS.get(req.drama_id)
     if not d:
         raise HTTPException(status_code=404, detail="drama not found")
-    words = d["words"][:limit] if limit else d["words"]
+    words = d["words"][:req.limit] if req.limit else d["words"]
     added = 0
     async with db_pool.acquire() as conn:
         for kr, ru, lv, ep, lkr, lru, sc in words:
@@ -1821,7 +1839,7 @@ async def learn_drama(data: dict, user_id: int = Depends(require_user)):
                    ON CONFLICT (user_id, word) DO UPDATE SET
                      drama_id=EXCLUDED.drama_id, episode=EXCLUDED.episode,
                      line_kr=EXCLUDED.line_kr, line_ru=EXCLUDED.line_ru, scene=EXCLUDED.scene""",
-                user_id, kr, did, ep, lkr, lru, sc)
+                user_id, kr, req.drama_id, ep, lkr, lru, sc)
     await bump_activity(user_id, added)
     return {"added": added, "skipped": len(words) - added, "total": len(d["words"])}
 
@@ -1871,13 +1889,11 @@ async def api_season_holiday(holiday_id: str = Query(...), user_id: int = Depend
 
 
 @api.post("/api/season/learn")
-async def learn_season(data: dict, user_id: int = Depends(require_user)):
-    hid = data.get("holiday_id")
-    limit = int(data.get("limit") or 0)
-    h = HOLIDAYS.get(hid)
+async def learn_season(req: SeasonLearnRequest, user_id: int = Depends(require_user)):
+    h = HOLIDAYS.get(req.holiday_id)
     if not h:
         raise HTTPException(status_code=404, detail="holiday not found")
-    words = h["words"][:limit] if limit else h["words"]
+    words = h["words"][:req.limit] if req.limit else h["words"]
     added = 0
     async with db_pool.acquire() as conn:
         for kr, ru, lv in words:
@@ -2143,13 +2159,11 @@ async def list_packs(user_id: int = Depends(require_user)):
 
 
 @api.post("/api/packs/learn")
-async def learn_pack(data: dict, user_id: int = Depends(require_user)):
-    pid = data.get("pack_id")
-    limit = int(data.get("limit") or 0)
-    p = WORD_PACKS.get(pid)
+async def learn_pack(req: PackLearnRequest, user_id: int = Depends(require_user)):
+    p = WORD_PACKS.get(req.pack_id)
     if not p:
         raise HTTPException(status_code=404, detail="pack not found")
-    words = p["words"][:limit] if limit else p["words"]
+    words = p["words"][:req.limit] if req.limit else p["words"]
     added = 0
     async with db_pool.acquire() as conn:
         for kr, ru, lvl in words:
@@ -2295,24 +2309,18 @@ async def api_flags_list(user_id: int = Depends(require_user)):
 
 
 @api.post("/api/flags")
-async def api_flags_set(data: dict, user_id: int = Depends(require_user)):
+async def api_flags_set(req: FlagSetRequest, user_id: int = Depends(require_user)):
     if not is_admin(user_id):
         raise HTTPException(status_code=403, detail="admin only")
-    key = (data.get("key") or "").strip().lower()
-    if not re.fullmatch(r"[a-z0-9_]{1,40}", key):
-        raise HTTPException(status_code=400, detail="bad key")
-    enabled = bool(data.get("enabled", True))
-    rollout = max(0, min(100, int(data.get("rollout", 100))))
-    desc = (data.get("description") or "").strip()[:200]
     async with db_pool.acquire() as conn:
         await conn.execute(
             """INSERT INTO feature_flags (key, description, enabled, rollout) VALUES ($1,$2,$3,$4)
                ON CONFLICT (key) DO UPDATE SET
                  description = COALESCE(NULLIF(EXCLUDED.description, ''), feature_flags.description),
                  enabled = EXCLUDED.enabled, rollout = EXCLUDED.rollout, updated_at = now()""",
-            key, desc, enabled, rollout)
+            req.key, req.description, req.enabled, req.rollout)
     await load_flags(force=True)
-    return {"ok": True, "key": key, "enabled": enabled, "rollout": rollout}
+    return {"ok": True, "key": req.key, "enabled": req.enabled, "rollout": req.rollout}
 
 @api.get("/api/monitor/ratelimit")
 async def monitor_ratelimit(user_id: int = Depends(require_user)):
@@ -2345,19 +2353,14 @@ async def api_wordday_learn(user_id: int = Depends(require_user)):
     return {"success": True, "word": wd["word"]}
 
 @api.post("/api/update-srs")
-async def update_srs_api(data: dict, identity: int = Depends(require_user)):
+async def update_srs_api(req: UpdateSRSRequest, identity: int = Depends(require_user)):
     user_id = identity
-    word_id = data.get("word_id")
-    is_correct = data.get("is_correct")
-    almost = bool(data.get("almost"))
-    response_ms = data.get("response_ms")
-    if not all([user_id, word_id, is_correct is not None]):
-        raise HTTPException(status_code=400, detail="Missing parameters")
-    kind = "almost" if almost else ("correct" if is_correct else "wrong")
-    quality = compute_quality(kind, response_ms if isinstance(response_ms, int | float) else None)
+    kind = "almost" if req.almost else ("correct" if req.is_correct else "wrong")
+    quality = compute_quality(kind, req.response_ms)
     async with db_pool.acquire() as conn:
         row = await conn.fetchrow(
-            "SELECT interval, ef, reps, mistakes FROM vocabulary WHERE id=$1 AND user_id=$2", word_id, user_id
+            "SELECT interval, ef, reps, mistakes FROM vocabulary WHERE id=$1 AND user_id=$2",
+            req.word_id, user_id,
         )
     if not row:
         raise HTTPException(status_code=404, detail="Word not found")
@@ -2367,9 +2370,10 @@ async def update_srs_api(data: dict, identity: int = Depends(require_user)):
     async with db_pool.acquire() as conn:
         await conn.execute(
             "UPDATE vocabulary SET interval=$1, next_review=$2, ef=$3, reps=$4, mistakes=$5 WHERE id=$6 AND user_id=$7",
-            interval, next_review, ef, reps, mistakes, word_id, user_id
+            interval, next_review, ef, reps, mistakes, req.word_id, user_id,
         )
-    return {"success": True, "quality": quality, "ef": ef, "reps": reps, "interval": interval, "mistakes": mistakes}
+    return {"success": True, "quality": quality, "ef": ef, "reps": reps,
+            "interval": interval, "mistakes": mistakes}
 
 
 # --- Статистика ---
@@ -2446,13 +2450,13 @@ async def get_challenge(user_id: int = Depends(require_user)):
 
 
 @api.post("/api/challenge/complete")
-async def complete_challenge(data: dict, identity: int = Depends(require_user)):
-    """+1 задание за сегодня; счётчик ограничен целью, повторные клики не ломают прогресс."""
+async def complete_challenge(identity: int = Depends(require_user)):
+    """+1 задание за сегодня; тело не нужно — прогресс считается на сервере."""
     user_id = identity
     async with db_pool.acquire() as conn:
         await conn.execute(
             "INSERT INTO user_settings (user_id) VALUES ($1) ON CONFLICT (user_id) DO NOTHING",
-            user_id
+            user_id,
         )
         day = await user_local_day(conn, user_id)
         row = await conn.fetchrow(
@@ -2462,7 +2466,7 @@ async def complete_challenge(data: dict, identity: int = Depends(require_user)):
                DO UPDATE SET completed = LEAST(user_challenge.completed + 1, $3),
                              updated_at = now()
                RETURNING completed""",
-            user_id, day, CHALLENGE_GOAL
+            user_id, day, CHALLENGE_GOAL,
         )
         return challenge_payload(row["completed"], day)
 
@@ -2568,24 +2572,15 @@ async def export_vocabulary(user_id: int = Depends(require_user), format: str = 
 
 
 @api.post("/api/import")
-async def import_vocabulary(data: dict, identity: int = Depends(require_user)):
+async def import_vocabulary(req: ImportRequest, identity: int = Depends(require_user)):
     """Пакетный импорт: merge = upsert по слову, replace = полная замена словаря пользователя."""
     user_id = identity
-    words = data.get("words")
-    mode = data.get("mode", "merge")
-    if not isinstance(words, list):
-        raise HTTPException(status_code=400, detail="Missing words")
-    if mode not in ("merge", "replace"):
-        raise HTTPException(status_code=400, detail="mode must be merge or replace")
-    if len(words) > IMPORT_MAX_WORDS:
+    if len(req.words) > IMPORT_MAX_WORDS:
         raise HTTPException(status_code=400, detail=f"Too many words (max {IMPORT_MAX_WORDS})")
 
     parsed, seen, skipped = [], set(), 0
-    for item in words:
-        if not isinstance(item, dict):
-            skipped += 1
-            continue
-        p = _parse_import_word(item)
+    for item in req.words:
+        p = _parse_import_word(item.model_dump())
         if not p or p["word"] in seen:
             skipped += 1
             continue
@@ -2594,7 +2589,7 @@ async def import_vocabulary(data: dict, identity: int = Depends(require_user)):
 
     async with db_pool.acquire() as conn:
         async with conn.transaction():
-            if mode == "replace":
+            if req.mode == "replace":
                 await conn.execute("DELETE FROM vocabulary WHERE user_id = $1", user_id)
             await conn.executemany(
                 """INSERT INTO vocabulary (user_id, word, translation, interval, next_review, topic, synonyms, antonyms, level, fav, ef, reps)
@@ -2606,14 +2601,15 @@ async def import_vocabulary(data: dict, identity: int = Depends(require_user)):
                                  topic = EXCLUDED.topic,
                                  synonyms = COALESCE(EXCLUDED.synonyms, vocabulary.synonyms),
                                  antonyms = COALESCE(EXCLUDED.antonyms, vocabulary.antonyms),
-                              level = COALESCE(EXCLUDED.level, vocabulary.level),
-                              fav = COALESCE(EXCLUDED.fav, vocabulary.fav),
-                              ef = COALESCE(EXCLUDED.ef, vocabulary.ef),
-                              reps = COALESCE(EXCLUDED.reps, vocabulary.reps)""",
+                                 level = COALESCE(EXCLUDED.level, vocabulary.level),
+                                 fav = COALESCE(EXCLUDED.fav, vocabulary.fav),
+                                 ef = COALESCE(EXCLUDED.ef, vocabulary.ef),
+                                 reps = COALESCE(EXCLUDED.reps, vocabulary.reps)""",
                 [(user_id, p["word"], p["translation"], p["interval"], p["next_review"],
-                  p["topic"], p["synonyms"], p["antonyms"], p["level"], p["fav"], p["ef"], p["reps"]) for p in parsed]
+                  p["topic"], p["synonyms"], p["antonyms"], p["level"], p["fav"], p["ef"], p["reps"])
+                 for p in parsed],
             )
-    return {"imported": len(parsed), "skipped": skipped, "mode": mode}
+    return {"imported": len(parsed), "skipped": skipped, "mode": req.mode}
 
 # --- Диктант (Mini App) ---
 @api.get("/api/dictation/next")
@@ -2636,17 +2632,15 @@ async def dictation_audio(round_id: str = Query(...), user_id: int = Depends(req
 
 
 @api.post("/api/dictation/check")
-async def dictation_check(data: dict, user_id: int = Depends(require_user)):
-    round_id = data.get("round_id")
-    answer = normalize_hangul(data.get("answer", ""))
-    rnd = DICTATION_ROUNDS.get(round_id)
+async def dictation_check(req: DictationCheckRequest, user_id: int = Depends(require_user)):
+    answer = normalize_hangul(req.answer)
+    rnd = DICTATION_ROUNDS.get(req.round_id)
     if not rnd:
         raise HTTPException(status_code=404, detail="round not found")
     words = rnd.get("words") or []
     if not words:
         raise HTTPException(status_code=400, detail="empty round")
-    idx = data.get("index")
-    idx = int(idx) if idx is not None else int(rnd.get("pos", 0))
+    idx = req.index if req.index is not None else int(rnd.get("pos", 0))
     idx = max(0, min(len(words) - 1, idx))
     target = normalize_hangul(words[idx].get("kr", ""))
     correct = bool(answer) and answer == target
@@ -2689,20 +2683,16 @@ async def learn_topic_api(data: dict, user_id: int = Depends(require_user)):
 
 
 @api.post("/api/vocabulary/topic")
-async def set_word_topic(data: dict, user_id: int = Depends(require_user)):
-    word_id = data.get("word_id")
-    topic = data.get("topic")
-    if topic is not None and topic not in TOPICS:
+async def set_word_topic(req: SetTopicRequest, user_id: int = Depends(require_user)):
+    if req.topic is not None and req.topic not in TOPICS:
         raise HTTPException(status_code=400, detail="unknown topic")
-    if not word_id:
-        raise HTTPException(status_code=400, detail="missing word_id")
     async with db_pool.acquire() as conn:
         res = await conn.execute(
-            "UPDATE vocabulary SET topic=$1 WHERE id=$2 AND user_id=$3", topic, word_id, user_id
+            "UPDATE vocabulary SET topic=$1 WHERE id=$2 AND user_id=$3", req.topic, req.word_id, user_id
         )
     if res == "UPDATE 0":
         raise HTTPException(status_code=404, detail="word not found")
-    return {"success": True, "topic": topic}
+    return {"success": True, "topic": req.topic}
 
 # ============================================
 # 3. GROQ API (LLM)
@@ -3853,41 +3843,34 @@ async def ensure_relations(word_id: int, word: str, translation: str, force: boo
         return {"synonyms": syn, "antonyms": ant, "status": "ok" if (syn or ant) else "empty"}
 
 @api.post("/api/vocabulary/level")
-async def set_word_level(data: dict, user_id: int = Depends(require_user)):
-    word_id = data.get("word_id")
-    if not word_id:
-        raise HTTPException(status_code=400, detail="missing word_id")
+async def set_word_level(req: SetLevelRequest, user_id: int = Depends(require_user)):
     async with db_pool.acquire() as conn:
         row = await conn.fetchrow(
-            "SELECT word, translation FROM vocabulary WHERE id=$1 AND user_id=$2", word_id, user_id
+            "SELECT word, translation FROM vocabulary WHERE id=$1 AND user_id=$2", req.word_id, user_id
         )
     if not row:
         raise HTTPException(status_code=404, detail="word not found")
-    if data.get("auto"):
+    if req.auto:
         async with db_pool.acquire() as conn:
-            await conn.execute("UPDATE vocabulary SET level=NULL WHERE id=$1", word_id)
-        lv = await ensure_level(word_id, row["word"], row["translation"])
+            await conn.execute("UPDATE vocabulary SET level=NULL WHERE id=$1", req.word_id)
+        lv = await ensure_level(req.word_id, row["word"], row["translation"])
     else:
-        lv = clamp_level(data.get("level"))
+        lv = clamp_level(req.level)
         async with db_pool.acquire() as conn:
             await conn.execute(
-                "UPDATE vocabulary SET level=$1 WHERE id=$2 AND user_id=$3", lv, word_id, user_id
+                "UPDATE vocabulary SET level=$1 WHERE id=$2 AND user_id=$3", lv, req.word_id, user_id
             )
     return {"level": lv}
 
 @api.post("/api/vocabulary/fav")
-async def set_word_fav(data: dict, user_id: int = Depends(require_user)):
-    word_id = data.get("word_id")
-    if not word_id:
-        raise HTTPException(status_code=400, detail="missing word_id")
-    fav = bool(data.get("fav"))
+async def set_word_fav(req: SetFavRequest, user_id: int = Depends(require_user)):
     async with db_pool.acquire() as conn:
         res = await conn.execute(
-            "UPDATE vocabulary SET fav=$1 WHERE id=$2 AND user_id=$3", fav, word_id, user_id
+            "UPDATE vocabulary SET fav=$1 WHERE id=$2 AND user_id=$3", req.fav, req.word_id, user_id
         )
     if res == "UPDATE 0":
         raise HTTPException(status_code=404, detail="word not found")
-    return {"fav": fav}
+    return {"fav": req.fav}
 
 @api.post("/api/levels/backfill")
 async def backfill_levels(user_id: int = Depends(require_user)):
@@ -3928,16 +3911,13 @@ async def get_relations(
 
 
 @api.post("/api/vocabulary/relations")
-async def set_relations(data: dict, user_id: int = Depends(require_user)):
-    word_id = data.get("word_id")
-    if not word_id:
-        raise HTTPException(status_code=400, detail="missing word_id")
-    syn = await resolve_relation_translations(user_id, parse_relations(data.get("synonyms")))
-    ant = await resolve_relation_translations(user_id, parse_relations(data.get("antonyms")))
+async def set_relations(req: SetRelationsRequest, user_id: int = Depends(require_user)):
+    syn = await resolve_relation_translations(user_id, parse_relations(req.synonyms))
+    ant = await resolve_relation_translations(user_id, parse_relations(req.antonyms))
     async with db_pool.acquire() as conn:
         res = await conn.execute(
             "UPDATE vocabulary SET synonyms=$1, antonyms=$2 WHERE id=$3 AND user_id=$4",
-            format_relations(syn), format_relations(ant), word_id, user_id
+            format_relations(syn), format_relations(ant), req.word_id, user_id,
         )
     if res == "UPDATE 0":
         raise HTTPException(status_code=404, detail="word not found")
@@ -6349,9 +6329,9 @@ async def api_config():
 
 
 @api.post("/api/client-error")
-async def api_client_error(data: dict, request: Request):
+async def api_client_error(req: ClientErrorRequest, request: Request):
     ua = request.headers.get("user-agent", "")
-    key = str(data.get("user_id") or (request.client.host if request.client else "anon"))
+    key = str(req.user_id or (request.client.host if request.client else "anon"))
     if not client_error_allowed(key):
         return {"ok": True, "forwarded": False, "reason": "rate_limited"}
     if not SENTRY_ENABLED:
@@ -6360,7 +6340,7 @@ async def api_client_error(data: dict, request: Request):
         return {"ok": True, "forwarded": False, "logged": True, "reason": "daily_cap"}
     try:
         import sentry_sdk
-        sentry_sdk.capture_event(build_client_event(data, ua))
+        sentry_sdk.capture_event(build_client_event(req.model_dump(), ua))
         return {"ok": True, "forwarded": True}
     except Exception as e:
         logging.error(f"client-error relay: {e}")
