@@ -4,6 +4,7 @@ from unittest.mock import AsyncMock
 import pytest
 
 import main
+from api_schemas import SetLevelRequest, SetRelationsRequest
 from conftest import UID, FakeInlineQuery, FakeMessage, FakeState, run
 
 
@@ -259,8 +260,11 @@ def test_backfill_levels(conn, monkeypatch):
 def test_set_level_auto_and_relations(conn, monkeypatch):
     conn.fetchrow_result = {"word": "물", "translation": "вода"}
     monkeypatch.setattr(main, "ensure_level", AsyncMock(return_value=1))
-    assert run(main.set_word_level({"word_id": 1, "auto": True}, UID))["level"] == 1
-    assert run(main.set_relations({"word_id": 1, "synonyms": [{"kr": "불", "ru": "огонь"}]}, UID))["synonyms"]
+    assert run(main.set_word_level(SetLevelRequest(word_id=1, auto=True), UID))["level"] == 1
+    assert run(main.set_relations(
+        SetRelationsRequest(word_id=1, synonyms=[{"kr": "물", "ru": "огонь"}]),
+        UID,
+    ))["synonyms"]
 
 
 def test_drama_scene_and_wordday_learn(conn, monkeypatch):

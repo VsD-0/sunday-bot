@@ -69,7 +69,7 @@ def test_fav_and_level(client, conn):
     conn.fetchrow_result = {"word": "물", "translation": "вода"}
     assert client.post("/api/vocabulary/fav", json={"word_id": 1, "fav": True}).json()["fav"] is True
     assert client.post("/api/vocabulary/level", json={"word_id": 1, "level": 3}).json()["level"] == 3
-    assert client.post("/api/vocabulary/fav", json={}).status_code == 400
+    assert client.post("/api/vocabulary/fav", json={}).status_code == 422
 
 
 def test_challenge_progress(client, conn):

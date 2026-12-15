@@ -50,3 +50,14 @@ def test_business_errors_unchanged(client, conn):
     assert client.post("/api/circles/name", json={"name": "   "}).status_code == 400
     conn.fetchrow_result = None
     assert client.post("/api/update-srs", json={"word_id": 9, "is_correct": True}).status_code == 404
+
+def test_topics_learn_schema(client, conn):
+    conn.fetchval_result = 0
+    conn.fetch_result = []
+    assert client.post("/api/topics/learn", json={"topic": "food"}).status_code == 200
+    assert client.post("/api/topics/learn", json={"topic": "nope"}).status_code == 400
+    assert client.post("/api/topics/learn", json={}).status_code == 400
+
+def test_flag_description_normalized():
+    req = FlagSetRequest(key="ok", description="  привет  ")
+    assert req.description == "привет"

@@ -78,6 +78,7 @@ from api_schemas import (
     FlagSetRequest,
     ForecastGoalRequest,
     ImportRequest,
+    LearnTopicRequest,
     PackLearnRequest,
     ParticleAnswerRequest,
     PronunciationScoreRequest,
@@ -2678,8 +2679,8 @@ async def get_topics(user_id: int = Depends(require_user)):
 
 
 @api.post("/api/topics/learn")
-async def learn_topic_api(data: dict, user_id: int = Depends(require_user)):
-    return await learn_topic(user_id, data.get("topic"))
+async def learn_topic_api(req: LearnTopicRequest, user_id: int = Depends(require_user)):
+    return await learn_topic(user_id, req.topic)
 
 
 @api.post("/api/vocabulary/topic")

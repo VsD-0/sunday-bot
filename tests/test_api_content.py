@@ -126,8 +126,8 @@ def test_import_merge_and_replace(client, conn):
 
 
 def test_import_validation(client):
-    assert client.post("/api/import", json={"mode": "merge"}).status_code == 400
-    assert client.post("/api/import", json={"words": [], "mode": "nope"}).status_code == 400
+    assert client.post("/api/import", json={"mode": "merge"}).status_code == 422
+    assert client.post("/api/import", json={"words": [], "mode": "nope"}).status_code == 422
     big = [{"word": f"w{i}", "translation": "t"} for i in range(main.IMPORT_MAX_WORDS + 1)]
     assert client.post("/api/import", json={"words": big, "mode": "merge"}).status_code == 400
 

@@ -151,3 +151,6 @@ class VideoPinRequest(BaseModel):
 
 class AuthRequest(BaseModel):
     init_data: str = ""
+
+class LearnTopicRequest(BaseModel):
+    topic: str | None = None

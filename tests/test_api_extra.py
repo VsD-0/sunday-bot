@@ -56,7 +56,7 @@ def test_flags_endpoints(client, conn):
     assert client.get(f"/api/flags?user_id={UID}").json()[0]["key"] == "experiment_hello"
     assert "experiment_hello" in client.get(f"/api/flags/me?user_id={UID}").json()
     assert client.post("/api/flags", json={"key": "new_ui", "rollout": 10}).json()["ok"]
-    assert client.post("/api/flags", json={"key": "BAD KEY"}).status_code == 400
+    assert client.post("/api/flags", json={"key": "BAD KEY"}).status_code == 422
 
 
 def test_export_csv_and_import_replace(client, conn):
