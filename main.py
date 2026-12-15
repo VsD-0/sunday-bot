@@ -90,6 +90,7 @@ from api_schemas import (
     UpdateSRSRequest,
     VideoPinRequest,
 )
+from config import settings
 from llm_prompts import (
     CORR_PREFIX,
     REGEN_NO_HANGUL_PROMPT,
@@ -105,8 +106,23 @@ from llm_prompts import (
 )
 
 load_dotenv()
-ADMIN_IDS = {int(x.strip()) for x in os.getenv("ADMIN_IDS", "").split(",") if x.strip().isdigit()}
 
+# Алиасы: код и тесты работают с модульными globals, значения приходят из Settings.
+BOT_TOKEN = settings.bot_token
+GROQ_API_KEY = settings.groq_api_key
+DATABASE_URL = settings.database_url
+ADMIN_IDS = set(settings.admin_ids)
+PUBLIC_URL = settings.public_url
+MINI_APP_URL = settings.mini_app_url
+USE_WEBHOOK = settings.use_webhook
+WEBHOOK_SECRET = settings.webhook_secret
+SENTRY_DSN = settings.sentry_dsn
+SENTRY_ENV = settings.sentry_environment
+SENTRY_DAILY_CAP = settings.sentry_daily_cap
+METRICS_TOKEN = settings.metrics_token
+MODEL_NAME = settings.model_name
+PORT = settings.port
+RENDER_COMMIT = settings.render_git_commit
 
 def is_admin(user_id: int) -> bool:
     return user_id in ADMIN_IDS
@@ -140,8 +156,6 @@ _fix_ssl_env()
 # ============================================
 # SENTRY: централизованный сбор ошибок
 # ============================================
-SENTRY_DSN = os.getenv("SENTRY_DSN", "").strip()
-SENTRY_ENV = os.getenv("SENTRY_ENVIRONMENT", "production").strip() or "production"
 SENTRY_RELEASE = (os.getenv("SENTRY_RELEASE") or os.getenv("RENDER_GIT_COMMIT", "")[:7] or "dev").strip()
 SENTRY_TRACES = float(os.getenv("SENTRY_TRACES_SAMPLE_RATE", "0.05") or 0.05)
 SENTRY_CLIENT_SAMPLE = float(os.getenv("SENTRY_CLIENT_SAMPLE_RATE", "1.0") or 1.0)
@@ -179,7 +193,6 @@ def _sentry_before_send(event, hint):
         pass
     return event
 
-SENTRY_DAILY_CAP = int(os.getenv("SENTRY_DAILY_CAP", "200") or 200)
 _sentry_quota = {"day": "", "count": 0}
 
 
@@ -488,7 +501,6 @@ async def monitor_watchdog():
 # ============================================
 
 
-METRICS_TOKEN = os.getenv("METRICS_TOKEN", "").strip()
 METRICS_TTL = 300
 _metrics_cache = {"ts": 0.0}
 
@@ -550,11 +562,6 @@ async def refresh_db_metrics(force: bool = False):
 # ============================================
 # 1. КОНФИГУРАЦИЯ
 # ============================================
-BOT_TOKEN = os.getenv("BOT_TOKEN")
-GROQ_API_KEY = os.getenv("GROQ_API_KEY")
-MODEL_NAME = "openai/gpt-oss-120b"
-MINI_APP_URL = os.getenv("MINI_APP_URL", "")
-
 bot = Bot(token=BOT_TOKEN)
 dp = Dispatcher()
 scheduler = AsyncIOScheduler()
@@ -683,9 +690,7 @@ async def metrics_middleware(request: Request, call_next):
         HTTP_REQUESTS.labels(method=request.method, endpoint=path, status=str(status)).inc()
         HTTP_LATENCY.labels(method=request.method, endpoint=path).observe(time.perf_counter() - start)
 
-PUBLIC_URL = os.getenv("PUBLIC_URL", "https://sunday-bot-yg41.onrender.com")
-WEBHOOK_SECRET = os.getenv("WEBHOOK_SECRET", "")
-USE_WEBHOOK = os.getenv("USE_WEBHOOK", "false").lower() in ("1", "true", "yes")
+
 WEBHOOK_PATH = "/webhook"
 WEBHOOK_ALLOWED_UPDATES = ["message", "callback_query", "inline_query"]
 
@@ -701,7 +706,6 @@ async def unhandled_exception_handler(request: Request, exc: Exception):
     return resp
 
 APP_VERSION = os.getenv("APP_VERSION", "1.0.0")
-RENDER_COMMIT = os.getenv("RENDER_GIT_COMMIT", "local")
 STARTED_AT = datetime.now().isoformat()
 
 @api.get("/api/version")
@@ -765,7 +769,7 @@ async def init_db():
     await run_migrations()
 
     # 2) Async-пул для приложения (pooler 6543, без prepared statements)
-    database_url = os.getenv("DATABASE_URL")
+    database_url = DATABASE_URL
     sslmode = os.getenv("DB_SSLMODE", "require").strip() or "require"
     sep = "&" if "?" in database_url else "?"
     db_pool = await asyncpg.create_pool(
@@ -6371,7 +6375,7 @@ async def api_sentry_probe(user_id: int = Depends(require_user), mode: str = Que
 # ============================================
 async def run_api():
     """Запускает FastAPI сервер."""
-    port = int(os.environ.get("PORT", "8000"))
+    port = PORT
     config = uvicorn.Config(api, host="0.0.0.0", port=port, log_level="info")
     server = uvicorn.Server(config)
     await server.serve()

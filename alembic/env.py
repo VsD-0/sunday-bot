@@ -7,6 +7,7 @@ from dotenv import load_dotenv
 from sqlalchemy import engine_from_config, pool  # noqa: E402
 
 from alembic import context  # noqa: E402
+from config import settings
 from db_models import Base  # noqa: E402, I001
 
 load_dotenv()
@@ -20,11 +21,7 @@ target_metadata = Base.metadata
 
 def _build_url() -> str:
     """URL для миграций: прямой порт 5432 предпочтительнее pooler:6543."""
-    url = (
-        os.getenv("MIGRATION_DATABASE_URL")
-        or os.getenv("DATABASE_URL")
-        or ""
-    ).strip()
+    url = settings.migration_database_url or settings.database_url
     if not url:
         raise RuntimeError("DATABASE_URL or MIGRATION_DATABASE_URL is required")
     # убираем ?sslmode=... и прочие query-params — alembic сам добавит что нужно
@@ -42,7 +39,7 @@ def _build_url() -> str:
         sep = "&"
     else:
         sep = "?"
-    sslmode = os.getenv("DB_SSLMODE", "require").strip() or "require"
+    sslmode = settings.db_sslmode
     return _assert_ascii_url(url + sep + f"sslmode={sslmode}")
 
 def _assert_ascii_url(url: str) -> str:

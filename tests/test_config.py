@@ -1,0 +1,55 @@
+import pytest
+from pydantic import ValidationError
+
+import main
+from config import Settings
+
+
+def make(**env):
+    return Settings(_env_file=None, **env)
+
+
+def test_defaults():
+    s = make()
+    assert s.use_webhook is False
+    assert s.port == 8000
+    assert s.sentry_daily_cap == 200
+    assert s.admin_ids == set()
+    assert s.model_name == "openai/gpt-oss-120b"
+
+
+def test_admin_ids_from_csv():
+    assert make(admin_ids="1, 2,abc,3").admin_ids == {1, 2, 3}
+
+
+def test_admin_ids_from_list():
+    assert make(admin_ids=[1, 2]).admin_ids == {1, 2}
+
+
+def test_use_webhook_parsing():
+    assert make(use_webhook="true").use_webhook is True
+    assert make(use_webhook="FALSE").use_webhook is False
+
+
+def test_port_bounds():
+    assert make(port="9000").port == 9000
+    with pytest.raises(ValidationError):
+        make(port=0)
+    with pytest.raises(ValidationError):
+        make(port=70000)
+
+
+def test_sentry_cap_positive():
+    with pytest.raises(ValidationError):
+        make(sentry_daily_cap=0)
+
+
+def test_extra_env_ignored():
+    s = make(whatever_unknown="x")
+    assert not hasattr(s, "whatever_unknown")
+
+
+def test_main_aliases_match_settings():
+    assert main.BOT_TOKEN == main.settings.bot_token
+    assert main.ADMIN_IDS == set(main.settings.admin_ids)
+    assert main.PORT == main.settings.port
