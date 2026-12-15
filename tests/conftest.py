@@ -28,6 +28,12 @@ os.environ.setdefault("BOT_TOKEN", "123456:TEST-TOKEN-abcdefghijklmnopqrstuvwxy"
 os.environ.setdefault("GROQ_API_KEY", "gsk_test_dummy_key")
 os.environ.setdefault("DATABASE_URL", "postgresql://user:pass@localhost:5432/db")
 
+_MUTABLE_GLOBALS = (
+    "ADMIN_IDS", "USE_WEBHOOK", "WEBHOOK_SECRET", "METRICS_TOKEN",
+    "SENTRY_ENABLED", "SENTRY_STATUS", "PORT", "MODEL_NAME",
+    "MINI_APP_URL", "PUBLIC_URL",
+)
+
 class FakeTx:
     async def __aenter__(self):
         return self
@@ -161,6 +167,16 @@ def client(conn, monkeypatch, _clean_global_state):
 
     main.api.dependency_overrides.clear()
 
+
+@pytest.fixture(autouse=True)
+def _restore_main_globals():
+    saved = {
+        name: (set(getattr(main, name)) if isinstance(getattr(main, name), set) else getattr(main, name))
+        for name in _MUTABLE_GLOBALS
+    }
+    yield
+    for name, value in saved.items():
+        setattr(main, name, value)
 
 SETTINGS_ROW = {
     "user_id": UID, "tz_offset": 3, "reminders_enabled": True, "reminder_hour": 19,

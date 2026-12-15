@@ -1,3 +1,5 @@
+import os
+
 import pytest
 from pydantic import ValidationError
 
@@ -9,8 +11,9 @@ def make(**env):
     return Settings(_env_file=None, **env)
 
 
-def test_defaults():
-    s = make()
+def test_defaults(monkeypatch):
+    monkeypatch.setattr(os, "environ", {})
+    s = Settings(_env_file=None)
     assert s.use_webhook is False
     assert s.port == 8000
     assert s.sentry_daily_cap == 200

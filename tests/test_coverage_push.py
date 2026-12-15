@@ -177,7 +177,7 @@ def test_run_api_port_and_main_branches(monkeypatch):
             return None
 
     monkeypatch.setattr(main.uvicorn, "Server", Srv)
-    monkeypatch.setenv("PORT", "8123")
+    monkeypatch.setattr(main, "PORT", 8123)
     run(main.run_api())
     assert captured["port"] == 8123
 
