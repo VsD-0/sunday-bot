@@ -1,4 +1,5 @@
 import asyncio
+import copy
 import io
 import os
 import sys
@@ -17,6 +18,7 @@ os.environ.setdefault("BOT_TOKEN", "123456789:CIdummytoken0123456789")
 os.environ.setdefault("GROQ_API_KEY", "gsk_CIdummy0123456789abcdefghijklmnop")
 
 import main  # noqa: E402
+from core import runtime  # noqa: E402
 
 # httpx2/openai читают SSL_CERT_FILE из окружения; если он указывает на
 # несуществующий файл (conda/VPN), импорт main падает. Подменяем на certifi.
@@ -28,11 +30,19 @@ os.environ.setdefault("BOT_TOKEN", "123456:TEST-TOKEN-abcdefghijklmnopqrstuvwxy"
 os.environ.setdefault("GROQ_API_KEY", "gsk_test_dummy_key")
 os.environ.setdefault("DATABASE_URL", "postgresql://user:pass@localhost:5432/db")
 
-_MUTABLE_GLOBALS = (
-    "ADMIN_IDS", "USE_WEBHOOK", "WEBHOOK_SECRET", "METRICS_TOKEN",
-    "SENTRY_ENABLED", "SENTRY_STATUS", "PORT", "MODEL_NAME",
-    "MINI_APP_URL", "PUBLIC_URL",
-)
+_MAIN_GLOBALS = ("ADMIN_IDS", "USE_WEBHOOK", "WEBHOOK_SECRET", "METRICS_TOKEN",
+                 "MODEL_NAME", "MINI_APP_URL", "PUBLIC_URL", "PORT")
+_RUNTIME_GLOBALS = ("db_pool", "SENTRY_ENABLED", "SENTRY_STATUS", "MON",
+                    "_RATE", "_SESSION_CACHE", "_client_err_hits", "_sentry_quota",
+                    "_flags_cache", "_metrics_cache", "_health_failures",
+                    "DICTATION_ROUNDS", "GROUP_QUIZ", "LAST_VOICE", "INLINE_CACHE")
+
+def _snap(mod, names):
+    out = {}
+    for n in names:
+        v = getattr(mod, n)
+        out[n] = copy.copy(v) if isinstance(v, set | dict | list) else v
+    return out
 
 class FakeTx:
     async def __aenter__(self):
@@ -131,15 +141,15 @@ UID = 952190739
 @pytest.fixture(autouse=True)
 def _clean_global_state():
     """Очищает глобальные словари rate-limit и сессий между тестами, чтобы не было 429."""
-    main._RATE.clear()
-    main._SESSION_CACHE.clear()
+    runtime._RATE.clear()
+    runtime._SESSION_CACHE.clear()
     if hasattr(main, "_client_err_hits"):
-        main._client_err_hits.clear()
+        runtime._client_err_hits.clear()
     if hasattr(main, "_sentry_quota"):
-        main._sentry_quota.update({"day": "", "count": 0})
+        runtime._sentry_quota.update({"day": "", "count": 0})
     yield
-    main._RATE.clear()
-    main._SESSION_CACHE.clear()
+    runtime._RATE.clear()
+    runtime._SESSION_CACHE.clear()
 
 
 @pytest.fixture
@@ -147,7 +157,7 @@ def conn(monkeypatch):
     c = FakeConn()
     # user_local_day() вызывается почти в каждом «дневном» эндпоинте (challenge, reminder и т.д.)
     c.route("select tz_offset", {"tz_offset": 3})
-    monkeypatch.setattr(main, "db_pool", FakePool(c))
+    monkeypatch.setattr(runtime, "db_pool", FakePool(c))
     return c
 
 
@@ -169,14 +179,14 @@ def client(conn, monkeypatch, _clean_global_state):
 
 
 @pytest.fixture(autouse=True)
-def _restore_main_globals():
-    saved = {
-        name: (set(getattr(main, name)) if isinstance(getattr(main, name), set) else getattr(main, name))
-        for name in _MUTABLE_GLOBALS
-    }
+def _restore_globals():
+    saved_m = _snap(main, _MAIN_GLOBALS)
+    saved_r = _snap(runtime, _RUNTIME_GLOBALS)
     yield
-    for name, value in saved.items():
-        setattr(main, name, value)
+    for n, v in saved_m.items():
+        setattr(main, n, v)
+    for n, v in saved_r.items():
+        setattr(runtime, n, v)
 
 SETTINGS_ROW = {
     "user_id": UID, "tz_offset": 3, "reminders_enabled": True, "reminder_hour": 19,

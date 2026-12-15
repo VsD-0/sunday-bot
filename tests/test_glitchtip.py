@@ -1,4 +1,5 @@
 import main
+from core import runtime
 
 GT_DSN = "https://a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6@app.glitchtip.com/1234"
 
@@ -20,7 +21,7 @@ def test_backend_name():
 
 
 def test_quota_cap_and_daily_reset():
-    main._sentry_quota.update({"day": "", "count": 0})
+    runtime._sentry_quota.update({"day": "", "count": 0})
     for _ in range(main.SENTRY_DAILY_CAP):
         assert main.sentry_quota_take(day="2026-12-13") is True
     assert main.sentry_quota_take(day="2026-12-13") is False

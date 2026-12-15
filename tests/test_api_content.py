@@ -4,6 +4,7 @@ from datetime import datetime
 from unittest.mock import AsyncMock
 
 import main
+from core import runtime
 
 UID = 952190739
 
@@ -137,13 +138,13 @@ def test_dictation_next_and_check(client, conn):
     nxt = client.get(f"/api/dictation/next?user_id={UID}").json()
     assert nxt["round_id"] and nxt["syllables"] >= 1
     assert client.post("/api/dictation/check", json={"round_id": "nope", "answer": "물"}).status_code == 404
-    main.DICTATION_ROUNDS["r1"] = {
+    runtime.DICTATION_ROUNDS["r1"] = {
         "user_id": UID, "words": [{"kr": "물", "ru": "вода"}],
         "pos": 0, "mistakes": 0, "ts": time.time(),
     }
     ok = client.post("/api/dictation/check", json={"round_id": "r1", "answer": "물"}).json()
     assert ok["correct"] and ok["done"] and ok["mistakes"] == 0
-    main.DICTATION_ROUNDS.pop("r1", None)
+    runtime.DICTATION_ROUNDS.pop("r1", None)
 
 
 def test_dictation_audio_404(client):

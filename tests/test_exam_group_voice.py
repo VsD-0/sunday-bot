@@ -1,5 +1,6 @@
 import main
 from conftest import FakeMessage, FakeState, run
+from core import runtime
 
 
 def test_exam_finish_renders_certificate(conn, tg):
@@ -15,7 +16,7 @@ def test_exam_finish_renders_certificate(conn, tg):
 
 def test_finish_group_quiz_writes_stats(conn, tg):
     cid = -555
-    main.GROUP_QUIZ[cid] = {
+    runtime.GROUP_QUIZ[cid] = {
         "pool": [], "idx": 0,
         "scores": {1: {"name": "A", "pts": 2}, 2: {"name": "B", "pts": 1}},
     }
@@ -23,17 +24,17 @@ def test_finish_group_quiz_writes_stats(conn, tg):
     run(main.finish_group_quiz(m, cid))
     assert "Викторина завершена" in m.answers[0] and "🥇 A" in m.answers[0]
     assert any("group_quiz_stats" in q for _, q, _ in conn.queries)
-    assert cid not in main.GROUP_QUIZ
+    assert cid not in runtime.GROUP_QUIZ
 
 
 def test_voice_helpers(tg, conn):
     conn.fetch_result = []
     m = FakeMessage()
     run(main.send_voice_of(m, "물"))
-    assert main.LAST_VOICE[m.from_user.id] == "물" and m.voices
+    assert runtime.LAST_VOICE[m.from_user.id] == "물" and m.voices
 
     empty = FakeMessage()
-    main.LAST_VOICE.pop(empty.from_user.id, None)
+    runtime.LAST_VOICE.pop(empty.from_user.id, None)
     run(main.voice_repeat(empty, FakeState()))
     assert "нечего повторять" in empty.answers[0]
 

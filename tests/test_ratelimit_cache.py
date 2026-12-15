@@ -3,15 +3,16 @@ import time
 import pytest
 
 import main
+from core import runtime
 
 
 @pytest.fixture(autouse=True)
 def clean():
-    main._RATE.clear()
-    main._SESSION_CACHE.clear()
+    runtime._RATE.clear()
+    runtime._SESSION_CACHE.clear()
     yield
-    main._RATE.clear()
-    main._SESSION_CACHE.clear()
+    runtime._RATE.clear()
+    runtime._SESSION_CACHE.clear()
 
 
 @pytest.mark.parametrize("path,bucket", [
@@ -35,7 +36,7 @@ def test_prune_rate_drops_old():
     old = time.monotonic() - 1000  # гарантированно старше окна prune (120 c) на любом аптайме
     main.rate_check("old", "default", 10, 60, now=old)
     main.prune_rate()
-    assert not any(k[0] == "old" for k in main._RATE)
+    assert not any(k[0] == "old" for k in runtime._RATE)
 
 
 def test_session_cache_expiry(monkeypatch):

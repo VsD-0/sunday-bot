@@ -88,6 +88,7 @@ from api_schemas import (
     VideoPinRequest,
 )
 from config import settings
+from core import runtime
 from core.calendar import holiday_date, holiday_today, next_holiday  # noqa: F401
 from core.media import (  # noqa: F401
     drama_scene_lookup,
@@ -263,8 +264,8 @@ _fix_ssl_env()
 SENTRY_RELEASE = (settings.sentry_release or settings.render_git_commit[:7] or "dev").strip()
 SENTRY_TRACES = settings.sentry_traces_sample_rate
 SENTRY_CLIENT_SAMPLE = settings.sentry_client_sample_rate
-SENTRY_ENABLED = False
-SENTRY_STATUS = ""
+runtime.SENTRY_ENABLED = False
+runtime.SENTRY_STATUS = ""
 
 SENTRY_SCRUB_HEADERS = {"authorization", "cookie", "x-telegram-bot-api-secret-token", "x-api-key"}
 SENTRY_IGNORE = (
@@ -274,7 +275,7 @@ SENTRY_IGNORE = (
 
 CLIENT_ERR_LIMIT = 20
 CLIENT_ERR_WINDOW = 300
-_client_err_hits: dict = {}
+runtime._client_err_hits: dict = {}
 
 
 def _sentry_before_send(event, hint):
@@ -297,7 +298,7 @@ def _sentry_before_send(event, hint):
         pass
     return event
 
-_sentry_quota = {"day": "", "count": 0}
+runtime._sentry_quota = {"day": "", "count": 0}
 
 
 def sentry_backend_name(dsn: str) -> str:
@@ -314,20 +315,20 @@ def sentry_backend_name(dsn: str) -> str:
 
 def sentry_quota_take(day: str = None) -> bool:
     today = day or datetime.now(UTC).date().isoformat()
-    if _sentry_quota["day"] != today:
-        _sentry_quota["day"] = today
-        _sentry_quota["count"] = 0
-    if _sentry_quota["count"] >= SENTRY_DAILY_CAP:
+    if runtime._sentry_quota["day"] != today:
+        runtime._sentry_quota["day"] = today
+        runtime._sentry_quota["count"] = 0
+    if runtime._sentry_quota["count"] >= SENTRY_DAILY_CAP:
         return False
-    _sentry_quota["count"] += 1
+    runtime._sentry_quota["count"] += 1
     return True
 
 
 def sentry_quota_left() -> int:
     today = datetime.now(UTC).date().isoformat()
-    if _sentry_quota["day"] != today:
+    if runtime._sentry_quota["day"] != today:
         return SENTRY_DAILY_CAP
-    return max(0, SENTRY_DAILY_CAP - _sentry_quota["count"])
+    return max(0, SENTRY_DAILY_CAP - runtime._sentry_quota["count"])
 
 def sentry_dsn_problem(dsn: str) -> str:
     dsn = (dsn or "").strip()
@@ -353,11 +354,11 @@ def sentry_dsn_problem(dsn: str) -> str:
     return ""
 
 def init_sentry():
-    global SENTRY_ENABLED, SENTRY_STATUS
-    SENTRY_STATUS = sentry_dsn_problem(SENTRY_DSN)
-    if SENTRY_STATUS:
-        logging.warning(f"Sentry отключён: {SENTRY_STATUS}")
-        SENTRY_ENABLED = False
+    runtime.SENTRY_STATUS = sentry_dsn_problem(SENTRY_DSN)
+    if runtime.SENTRY_STATUS:
+        # ~359
+        logging.warning(f"Sentry отключён: {runtime.SENTRY_STATUS}")
+        runtime.SENTRY_ENABLED = False
         return
     try:
         import sentry_sdk
@@ -381,11 +382,11 @@ def init_sentry():
                 LoggingIntegration(level=logging.INFO, event_level=logging.ERROR),
             ],
         )
-        SENTRY_ENABLED = True
-        SENTRY_STATUS = "ok"
+        runtime.SENTRY_ENABLED = True
+        runtime.SENTRY_STATUS = "ok"
         logging.info(f"Sentry включён: {sentry_backend_name(SENTRY_DSN)} env={SENTRY_ENV} release={SENTRY_RELEASE}")
     except Exception as e:  # pragma: no cover
-        SENTRY_STATUS = f"init failed: {str(e)[:160]}"
+        runtime.SENTRY_STATUS = f"init failed: {str(e)[:160]}"
         logging.error(f"Sentry init failed: {e}")
 
 @contextmanager
@@ -397,7 +398,7 @@ def _sentry_scope():
         yield scope
 
 def capture_exception(exc, **tags):
-    if not SENTRY_ENABLED or not sentry_quota_take():
+    if not runtime.SENTRY_ENABLED or not sentry_quota_take():
         return
     try:
         import sentry_sdk
@@ -411,7 +412,7 @@ def capture_exception(exc, **tags):
 
 
 def capture_message(message, level="error", **tags):
-    if not SENTRY_ENABLED or not sentry_quota_take():
+    if not runtime.SENTRY_ENABLED or not sentry_quota_take():
         return
     try:
         import sentry_sdk
@@ -442,12 +443,12 @@ def parse_js_stack(stack: str) -> list:
 
 def client_error_allowed(key: str, now: float = None) -> bool:
     now = time.time() if now is None else now
-    hits = [t for t in _client_err_hits.get(key, []) if now - t < CLIENT_ERR_WINDOW]
+    hits = [t for t in runtime._client_err_hits.get(key, []) if now - t < CLIENT_ERR_WINDOW]
     if len(hits) >= CLIENT_ERR_LIMIT:
-        _client_err_hits[key] = hits
+        runtime._client_err_hits[key] = hits
         return False
     hits.append(now)
-    _client_err_hits[key] = hits
+    runtime._client_err_hits[key] = hits
     return True
 
 
@@ -508,21 +509,21 @@ HEAVY_PREFIXES = (
     "/api/tts", "/api/pronunciation", "/api/wordday", "/api/examples",
     "/api/relations", "/api/senses", "/api/dialog",
 )
-_RATE = defaultdict(deque)
-_SESSION_CACHE = {}
+runtime._RATE = defaultdict(deque)
+runtime._SESSION_CACHE = {}
 
 
 def cache_session(token: str, uid: int):
-    _SESSION_CACHE[token] = (uid, time.monotonic() + 600)
+    runtime._SESSION_CACHE[token] = (uid, time.monotonic() + 600)
 
 
 def session_uid(token: str):
-    e = _SESSION_CACHE.get(token)
+    e = runtime._SESSION_CACHE.get(token)
     if not e:
         return None
     uid, exp = e
     if time.monotonic() > exp:
-        _SESSION_CACHE.pop(token, None)
+        runtime._SESSION_CACHE.pop(token, None)
         return None
     return uid
 
@@ -537,7 +538,7 @@ def bucket_for(path: str) -> str:
 
 def rate_check(key: str, bucket: str, limit: int, window: int, now=None):
     now = time.monotonic() if now is None else now
-    dq = _RATE[(key, bucket)]
+    dq = runtime._RATE[(key, bucket)]
     while dq and dq[0] <= now - window:
         dq.popleft()
     if len(dq) >= limit:
@@ -549,21 +550,21 @@ def rate_check(key: str, bucket: str, limit: int, window: int, now=None):
 
 def prune_rate():
     now = time.monotonic()
-    for k in list(_RATE):
-        dq = _RATE[k]
+    for k in list(runtime._RATE):
+        dq = runtime._RATE[k]
         while dq and dq[0] <= now - 120:
             dq.popleft()
         if not dq:
-            del _RATE[k]
-    for t in list(_SESSION_CACHE):
-        if _SESSION_CACHE[t][1] < now:
-            _SESSION_CACHE.pop(t, None)
+            del runtime._RATE[k]
+    for t in list(runtime._SESSION_CACHE):
+        if runtime._SESSION_CACHE[t][1] < now:
+            runtime._SESSION_CACHE.pop(t, None)
 
 # ============================================
 # МОНИТОРИНГ (UptimeRobot + внутренний watchdog)
 # ============================================
 START_TIME = time.time()
-MON = {"cons": 0, "incident": False, "db_ok": True, "last_check": None}
+runtime.MON = {"cons": 0, "incident": False, "db_ok": True, "last_check": None}
 MONITOR_FAIL_THRESHOLD = 2  # ~2 минуты при интервале 60 с
 
 
@@ -582,21 +583,21 @@ async def notify_admins(text: str):
 async def monitor_watchdog():
     ok = True
     try:
-        async with db_pool.acquire() as conn:
+        async with runtime.db_pool.acquire() as conn:
             await asyncio.wait_for(conn.fetchval("SELECT 1"), timeout=3)
     except Exception:
         ok = False
-    MON["db_ok"] = ok
-    MON["last_check"] = datetime.now(UTC).isoformat()
+    runtime.MON["db_ok"] = ok
+    runtime.MON["last_check"] = datetime.now(UTC).isoformat()
     if ok:
-        MON["cons"] = 0
-        if MON["incident"]:
-            MON["incident"] = False
+        runtime.MON["cons"] = 0
+        if runtime.MON["incident"]:
+            runtime.MON["incident"] = False
             await notify_admins("✅ Sunday восстановлен: API/DB снова отвечает.")
     else:
-        MON["cons"] += 1
-        if monitor_should_alert(MON["cons"]) and not MON["incident"]:
-            MON["incident"] = True
+        runtime.MON["cons"] += 1
+        if monitor_should_alert(runtime.MON["cons"]) and not runtime.MON["incident"]:
+            runtime.MON["incident"] = True
             await notify_admins("🚨 Sunday: API/DB не отвечает более 2 минут. Проверь Render и Supabase.")
     prune_rate()
 
@@ -606,7 +607,7 @@ async def monitor_watchdog():
 
 
 METRICS_TTL = 300
-_metrics_cache = {"ts": 0.0}
+runtime._metrics_cache = {"ts": 0.0}
 
 HTTP_REQUESTS = Counter("sunday_http_requests_total", "HTTP requests", ["method", "endpoint", "status"])
 HTTP_LATENCY = Histogram(
@@ -638,11 +639,11 @@ def streak_bucket(n: int) -> str:
 
 async def refresh_db_metrics(force: bool = False):
     now = time.time()
-    if not force and now - _metrics_cache["ts"] < METRICS_TTL:
+    if not force and now - runtime._metrics_cache["ts"] < METRICS_TTL:
         return
-    _metrics_cache["ts"] = now
+    runtime._metrics_cache["ts"] = now
     try:
-        async with db_pool.acquire() as conn:
+        async with runtime.db_pool.acquire() as conn:
             db_size = await conn.fetchval("SELECT pg_database_size(current_database())") or 0
             users = await conn.fetchval("SELECT COUNT(DISTINCT user_id) FROM user_settings") or 0
             words = await conn.fetchval("SELECT COUNT(*) FROM vocabulary") or 0
@@ -650,7 +651,7 @@ async def refresh_db_metrics(force: bool = False):
             due = await conn.fetchval("SELECT COUNT(*) FROM vocabulary WHERE next_review <= now()") or 0
             uids = [r["user_id"] for r in await conn.fetch("SELECT user_id FROM user_settings")]
         counts = {label: 0 for label, _, _ in STREAK_BUCKETS}
-        async with db_pool.acquire() as conn:
+        async with runtime.db_pool.acquire() as conn:
             for uid in uids:
                 counts[streak_bucket(await _active_streak(conn, uid))] += 1
         DB_SIZE_BYTES.set(db_size)
@@ -674,7 +675,7 @@ scheduler = AsyncIOScheduler()
 # A/B ФЛАГИ: постепенная раскатка фич
 # ============================================
 FLAGS_TTL = 60
-_flags_cache = {"ts": 0.0, "data": {}}
+runtime._flags_cache = {"ts": 0.0, "data": {}}
 
 
 
@@ -683,17 +684,17 @@ _flags_cache = {"ts": 0.0, "data": {}}
 
 async def load_flags(force: bool = False) -> dict:
     now = time.time()
-    if not force and now - _flags_cache["ts"] < FLAGS_TTL and _flags_cache["data"]:
-        return _flags_cache["data"]
+    if not force and now - runtime._flags_cache["ts"] < FLAGS_TTL and runtime._flags_cache["data"]:
+        return runtime._flags_cache["data"]
     try:
-        async with db_pool.acquire() as conn:
+        async with runtime.db_pool.acquire() as conn:
             rows = await conn.fetch("SELECT key, description, enabled, rollout FROM feature_flags")
         data = {r["key"]: {"description": r["description"], "enabled": r["enabled"], "rollout": r["rollout"]} for r in rows}
     except Exception as e:
         logging.error(f"load_flags: {e}")
-        return _flags_cache["data"] or {}
-    _flags_cache["ts"] = now
-    _flags_cache["data"] = data
+        return runtime._flags_cache["data"] or {}
+    runtime._flags_cache["ts"] = now
+    runtime._flags_cache["data"] = data
     return data
 
 
@@ -840,7 +841,7 @@ async def get_version():
     }
 
 # Глобальный пул подключений к Supabase
-db_pool = None
+runtime.db_pool = None
 
 
 
@@ -874,7 +875,6 @@ async def run_migrations() -> None:
 
 async def init_db():
     """Пул asyncpg + alembic-миграции + seed."""
-    global db_pool
     # 1) Миграции — синхронно, до создания пула
     await run_migrations()
 
@@ -882,7 +882,7 @@ async def init_db():
     database_url = DATABASE_URL
     sslmode = settings.db_sslmode
     sep = "&" if "?" in database_url else "?"
-    db_pool = await asyncpg.create_pool(
+    runtime.db_pool = await asyncpg.create_pool(
         database_url + sep + f"sslmode={sslmode}",
         min_size=2, max_size=10, timeout=30, command_timeout=60,
         statement_cache_size=0,
@@ -891,10 +891,10 @@ async def init_db():
 
     # 3) Идемпотентный seed (feature_flags, бэкфиллы)
     from db_seed import run_seed
-    await run_seed(db_pool)
+    await run_seed(runtime.db_pool)
 
     # 4) Бэкфилл level из LEVEL_SEED для слов без уровня (без LLM)
-    async with db_pool.acquire() as conn:
+    async with runtime.db_pool.acquire() as conn:
         null_rows = await conn.fetch("SELECT id, word FROM vocabulary WHERE level IS NULL")
         seed_updates = [(LEVEL_SEED[r["word"]], r["id"]) for r in null_rows if r["word"] in LEVEL_SEED]
         if seed_updates:
@@ -996,35 +996,33 @@ async def auth_telegram(req: AuthRequest):
     return {"token": token, "user_id": info["user_id"], "expires_at": exp}
 
 # --- Health Check ---
-_health_failures = 0
+runtime._health_failures = 0
 
 async def _reset_pool_if_needed():
     """Три провала подряд — пересоздаём пул (лечит протухшие соединения после сна Supabase/Render)."""
-    global db_pool, _health_failures
-    _health_failures += 1
-    if _health_failures < 3:
+    runtime._health_failures += 1
+    if runtime._health_failures < 3:
         return
-    _health_failures = 0
+    runtime._health_failures = 0
     logging.warning("health: recreating db pool after repeated failures")
     try:
-        if db_pool:
-            await db_pool.close()
+        if runtime.db_pool:
+            await runtime.db_pool.close()
     except Exception:
         pass
-    db_pool = None
+    runtime.db_pool = None
     await init_db()
 
 @api.get("/health")
 async def health_check(response: Response):
-    global _health_failures
     db_ok = False
     err = ""
     try:
         async with asyncio.timeout(10):
-            async with db_pool.acquire() as conn:
+            async with runtime.db_pool.acquire() as conn:
                 await conn.fetchval("SELECT 1")
         db_ok = True
-        _health_failures = 0
+        runtime._health_failures = 0
     except Exception as e:
         err = f"{type(e).__name__}: {e}"[:200]
         logging.error(f"health db error: {err}")
@@ -1066,7 +1064,7 @@ async def text_to_speech(text: str = Query(...), lang: str = Query("ko")):
 # --- Словарь ---
 @api.get("/api/vocabulary")
 async def get_vocabulary(user_id: int = Depends(require_user), topic: str | None = Query(None)):
-    async with db_pool.acquire() as conn:
+    async with runtime.db_pool.acquire() as conn:
         if topic:
             rows = await conn.fetch(
                 "SELECT * FROM vocabulary WHERE user_id=$1 AND topic=$2 ORDER BY id DESC LIMIT 500",
@@ -1098,7 +1096,7 @@ async def get_vocabulary(user_id: int = Depends(require_user), topic: str | None
 # --- Карточки (для Mini App) ---
 @api.get("/api/due-words")
 async def get_due_words_api(user_id: int = Depends(require_user)):
-    async with db_pool.acquire() as conn:
+    async with runtime.db_pool.acquire() as conn:
         rows = await conn.fetch(
             "SELECT * FROM vocabulary WHERE user_id=$1 AND next_review <= now() "
             "ORDER BY (CASE WHEN mistakes >= 2 THEN 0 ELSE 1 END), next_review ASC LIMIT 20",
@@ -1119,7 +1117,7 @@ async def get_due_words_api(user_id: int = Depends(require_user)):
 
 @api.get("/api/mistakes")
 async def get_mistakes(user_id: int = Depends(require_user)):
-    async with db_pool.acquire() as conn:
+    async with runtime.db_pool.acquire() as conn:
         rows = await conn.fetch(
             "SELECT * FROM vocabulary WHERE user_id=$1 AND mistakes >= 2 ORDER BY mistakes DESC, next_review ASC",
             user_id
@@ -1165,7 +1163,7 @@ async def pronunciation_compare(
 # --- Тепловая карта активности ---
 async def bump_activity(user_id: int, n: int = 1):
     try:
-        async with db_pool.acquire() as conn:
+        async with runtime.db_pool.acquire() as conn:
             await conn.execute(
                 """INSERT INTO activity (user_id, day, actions)
                    VALUES ($1, (now() AT TIME ZONE 'UTC')::date, $2)
@@ -1179,7 +1177,7 @@ async def bump_activity(user_id: int, n: int = 1):
 
 # --- Недельный / месячный отчёт ---
 async def compute_report(user_id: int, days: int) -> dict:
-    async with db_pool.acquire() as conn:
+    async with runtime.db_pool.acquire() as conn:
         new_words = await conn.fetchval(
             "SELECT COUNT(*) FROM vocabulary WHERE user_id=$1 AND created_at >= now() - make_interval(days => $2)",
             user_id, days)
@@ -1249,7 +1247,7 @@ def build_report_text(rep: dict, label: str) -> str:
 async def send_weekly_reports():
     """Проверяется каждый час; шлёт в воскресенье в личный час пользователя."""
     now_utc = datetime.now(UTC).replace(tzinfo=None)
-    async with db_pool.acquire() as conn:
+    async with runtime.db_pool.acquire() as conn:
         rows = await conn.fetch("SELECT * FROM user_settings WHERE report_enabled = TRUE")
     for s in rows:
         uid = s["user_id"]
@@ -1264,13 +1262,13 @@ async def send_weekly_reports():
             if first_sunday and s["last_report_month"] != prev_month:
                 rep = await compute_report(uid, 30)
                 await bot.send_message(uid, build_report_text(rep, "Месячный отчёт") + "\n\n" + await forecast_line(uid), parse_mode="HTML")
-                async with db_pool.acquire() as conn:
+                async with runtime.db_pool.acquire() as conn:
                     await conn.execute(
                         "UPDATE user_settings SET last_report_month=$1 WHERE user_id=$2", prev_month, uid)
             if s["last_report_week"] != week_key:
                 rep = await compute_report(uid, 7)
                 await bot.send_message(uid, build_report_text(rep, "Недельный отчёт") + "\n\n" + await forecast_line(uid), parse_mode="HTML")
-                async with db_pool.acquire() as conn:
+                async with runtime.db_pool.acquire() as conn:
                     await conn.execute(
                         "UPDATE user_settings SET last_report_week=$1 WHERE user_id=$2", week_key, uid)
                 logging.info(f"weekly report sent to {uid}")
@@ -1279,7 +1277,7 @@ async def send_weekly_reports():
 
 # --- Прогноз достижения цели ---
 async def snapshot_today(user_id: int) -> tuple[int, int]:
-    async with db_pool.acquire() as conn:
+    async with runtime.db_pool.acquire() as conn:
         mastered = await conn.fetchval(
             "SELECT COUNT(*) FROM vocabulary WHERE user_id=$1 AND interval>=4", user_id)
         total = await conn.fetchval("SELECT COUNT(*) FROM vocabulary WHERE user_id=$1", user_id)
@@ -1293,7 +1291,7 @@ async def snapshot_today(user_id: int) -> tuple[int, int]:
 
 
 async def mastered_pace(user_id: int) -> tuple[float, int, str]:
-    async with db_pool.acquire() as conn:
+    async with runtime.db_pool.acquire() as conn:
         rows = await conn.fetch(
             "SELECT day, mastered FROM goal_snapshot WHERE user_id=$1 "
             "AND day >= (now() AT TIME ZONE 'UTC')::date - 28 ORDER BY day",
@@ -1304,7 +1302,7 @@ async def mastered_pace(user_id: int) -> tuple[float, int, str]:
         if span >= 3:
             delta = last["mastered"] - first["mastered"]
             return max(0.0, delta / span), span, "snapshot"
-    async with db_pool.acquire() as conn:
+    async with runtime.db_pool.acquire() as conn:
         added = await conn.fetchval(
             "SELECT COUNT(*) FROM vocabulary WHERE user_id=$1 AND created_at >= now() - interval '28 days'",
             user_id) or 0
@@ -1316,7 +1314,7 @@ async def mastered_pace(user_id: int) -> tuple[float, int, str]:
 async def forecast_line(user_id: int) -> str:
     mastered, _ = await snapshot_today(user_id)
     pace, _w, _s = await mastered_pace(user_id)
-    async with db_pool.acquire() as conn:
+    async with runtime.db_pool.acquire() as conn:
         goal = await conn.fetchval("SELECT goal_words FROM user_settings WHERE user_id=$1", user_id) or 500
     if mastered >= goal:
         return f"🎯 Цель {goal} слов уже достигнута ({mastered})! 🎉"
@@ -1343,7 +1341,7 @@ SESSION_GAP = timedelta(minutes=10)
 
 async def session_beat(user_id: int, platform: str):
     now = datetime.now(UTC)
-    async with db_pool.acquire() as conn:
+    async with runtime.db_pool.acquire() as conn:
         row = await conn.fetchrow(
             "SELECT session_id, last_beat FROM session_state WHERE user_id=$1 AND platform=$2",
             user_id, platform)
@@ -1393,7 +1391,7 @@ async def session_beat_api(user_id: int = Depends(require_user), platform: str =
 
 @api.get("/api/session/stats")
 async def session_stats(user_id: int = Depends(require_user)):
-    async with db_pool.acquire() as conn:
+    async with runtime.db_pool.acquire() as conn:
         today = await conn.fetchval(
             "SELECT COALESCE(SUM(seconds),0) FROM sessions WHERE user_id=$1 AND started_at >= date_trunc('day', now() AT TIME ZONE 'UTC')",
             user_id)
@@ -1414,7 +1412,7 @@ async def session_stats(user_id: int = Depends(require_user)):
 
 
 async def bump_skill(user_id: int, skill: str, correct: bool | None = None, score: int | None = None):
-    async with db_pool.acquire() as conn:
+    async with runtime.db_pool.acquire() as conn:
         row = await conn.fetchrow(
             "SELECT attempts, correct, points, best FROM skill_points WHERE user_id=$1 AND skill=$2",
             user_id, skill)
@@ -1449,7 +1447,7 @@ async def pronunciation_score_api(req: PronunciationScoreRequest, user_id: int =
 
 @api.get("/api/skills")
 async def get_skills(user_id: int = Depends(require_user)):
-    async with db_pool.acquire() as conn:
+    async with runtime.db_pool.acquire() as conn:
         mastered = await conn.fetchval(
             "SELECT COUNT(*) FROM vocabulary WHERE user_id=$1 AND interval>=4", user_id) or 0
         rows = {r["skill"]: r for r in await conn.fetch(
@@ -1520,7 +1518,7 @@ ACHIEVEMENTS = {
 
 
 async def record_dictation_round(user_id: int, perfect: bool):
-    async with db_pool.acquire() as conn:
+    async with runtime.db_pool.acquire() as conn:
         await conn.execute(
             """INSERT INTO dictation_stats (user_id, total_rounds, perfect_rounds)
                VALUES ($1, 1, $2)
@@ -1532,7 +1530,7 @@ async def record_dictation_round(user_id: int, perfect: bool):
 
 
 async def evaluate_achievements(user_id: int) -> list[dict]:
-    async with db_pool.acquire() as conn:
+    async with runtime.db_pool.acquire() as conn:
         owned = {r["key"]: r["unlocked_at"] for r in await conn.fetch(
             "SELECT key, unlocked_at FROM achievements WHERE user_id=$1", user_id)}
         results, newly = [], []
@@ -1578,7 +1576,7 @@ async def circles_create(req: CircleCreateRequest, user_id: int = Depends(requir
     for _ in range(10):
         code = make_circle_code()
         try:
-            async with db_pool.acquire() as conn:
+            async with runtime.db_pool.acquire() as conn:
                 cid = await conn.fetchval(
                     "INSERT INTO friend_circles (code, title, owner_id) VALUES ($1,$2,$3) RETURNING id",
                     code, title, user_id,
@@ -1588,7 +1586,7 @@ async def circles_create(req: CircleCreateRequest, user_id: int = Depends(requir
             continue
     if cid is None:
         raise HTTPException(status_code=500, detail="could not create code")
-    async with db_pool.acquire() as conn:
+    async with runtime.db_pool.acquire() as conn:
         await conn.execute(
             "INSERT INTO circle_members (circle_id, user_id) VALUES ($1,$2) ON CONFLICT DO NOTHING",
             cid, user_id,
@@ -1599,7 +1597,7 @@ async def circles_create(req: CircleCreateRequest, user_id: int = Depends(requir
 @api.post("/api/circles/join")
 async def circles_join(req: CircleJoinRequest, user_id: int = Depends(require_user)):
     code = (req.code or "").strip().upper()
-    async with db_pool.acquire() as conn:
+    async with runtime.db_pool.acquire() as conn:
         row = await conn.fetchrow("SELECT id, title FROM friend_circles WHERE code=$1", code)
         if not row:
             raise HTTPException(status_code=404, detail="circle not found")
@@ -1615,7 +1613,7 @@ async def circles_name(req: CircleNameRequest, user_id: int = Depends(require_us
     name = (req.name or "").strip()[:30]
     if not name:
         raise HTTPException(status_code=400, detail="empty name")
-    async with db_pool.acquire() as conn:
+    async with runtime.db_pool.acquire() as conn:
         await conn.execute(
             """INSERT INTO user_settings (user_id, display_name) VALUES ($1,$2)
                ON CONFLICT (user_id) DO UPDATE SET display_name=EXCLUDED.display_name""",
@@ -1626,7 +1624,7 @@ async def circles_name(req: CircleNameRequest, user_id: int = Depends(require_us
 
 @api.get("/api/circles/mine")
 async def circles_mine(user_id: int = Depends(require_user)):
-    async with db_pool.acquire() as conn:
+    async with runtime.db_pool.acquire() as conn:
         rows = await conn.fetch(
             """SELECT c.id, c.code, c.title, c.owner_id,
                       (SELECT COUNT(*) FROM circle_members m WHERE m.circle_id = c.id) AS members
@@ -1643,7 +1641,7 @@ async def circles_leaderboard(
     user_id: int = Depends(require_user),
     period: str = Query("week"),
 ):
-    async with db_pool.acquire() as conn:
+    async with runtime.db_pool.acquire() as conn:
         member = await conn.fetchval(
             "SELECT 1 FROM circle_members WHERE circle_id=$1 AND user_id=$2", circle_id, user_id
         )
@@ -1653,7 +1651,7 @@ async def circles_leaderboard(
             "SELECT user_id FROM circle_members WHERE circle_id=$1", circle_id)]
     out = []
     for uid in ids:
-        async with db_pool.acquire() as conn:
+        async with runtime.db_pool.acquire() as conn:
             name = await conn.fetchval("SELECT display_name FROM user_settings WHERE user_id=$1", uid)
             vr = await conn.fetchrow(
                 "SELECT COUNT(*) w, COUNT(*) FILTER (WHERE interval>=4) l FROM vocabulary WHERE user_id=$1", uid)
@@ -1688,7 +1686,7 @@ async def api_report(user_id: int = Depends(require_user), period: str = Query("
 async def api_forecast(user_id: int = Depends(require_user)):
     mastered, total = await snapshot_today(user_id)
     pace, window, source = await mastered_pace(user_id)
-    async with db_pool.acquire() as conn:
+    async with runtime.db_pool.acquire() as conn:
         goal = await conn.fetchval("SELECT goal_words FROM user_settings WHERE user_id=$1", user_id) or 500
     days = forecast_days(mastered, goal, pace)
     eta = (datetime.now(UTC).date() + timedelta(days=days)) if days else None
@@ -1709,7 +1707,7 @@ async def api_forecast_goal(req: ForecastGoalRequest, user_id: int = Depends(req
     goal = req.goal
     if goal < 1 or goal > 100000:
         raise HTTPException(status_code=400, detail="bad goal")
-    async with db_pool.acquire() as conn:
+    async with runtime.db_pool.acquire() as conn:
         await conn.execute(
             """INSERT INTO user_settings (user_id, goal_words) VALUES ($1,$2)
                ON CONFLICT (user_id) DO UPDATE SET goal_words=EXCLUDED.goal_words""",
@@ -1724,7 +1722,7 @@ async def get_achievements(user_id: int = Depends(require_user)):
 @api.get("/api/activity")
 async def get_activity(user_id: int = Depends(require_user), days: int = Query(365)):
     days = max(7, min(366, days))
-    async with db_pool.acquire() as conn:
+    async with runtime.db_pool.acquire() as conn:
         rows = await conn.fetch(
             "SELECT day, actions FROM activity "
             "WHERE user_id=$1 AND day >= (now() AT TIME ZONE 'UTC')::date - $2::int ORDER BY day",
@@ -1734,11 +1732,11 @@ async def get_activity(user_id: int = Depends(require_user), days: int = Query(3
 
 @api.get("/api/widget")
 async def api_widget(user_id: int = Depends(require_user)):
-    async with db_pool.acquire() as conn:
+    async with runtime.db_pool.acquire() as conn:
         day = await user_local_day(conn, user_id)
     wd = await get_or_create_wordday(user_id, day)
     mastered, total = await snapshot_today(user_id)
-    async with db_pool.acquire() as conn:
+    async with runtime.db_pool.acquire() as conn:
         streak = await _active_streak(conn, user_id)
         due = await conn.fetchval(
             "SELECT COUNT(*) FROM vocabulary WHERE user_id=$1 AND next_review <= now()", user_id)
@@ -1776,7 +1774,7 @@ async def get_culture(word: str) -> dict:
     if w in CULTURE_SEED:
         speech, note = CULTURE_SEED[w]
         return {"word": w, "speech": speech, "note": note, "source": "seed"}
-    async with db_pool.acquire() as conn:
+    async with runtime.db_pool.acquire() as conn:
         row = await conn.fetchrow("SELECT speech, note FROM culture_notes WHERE word=$1", w)
     if row:
         return {"word": w, "speech": row["speech"], "note": row["note"], "source": "cache"}
@@ -1794,7 +1792,7 @@ async def get_culture(word: str) -> dict:
         except Exception:
             pass
     if note:
-        async with db_pool.acquire() as conn:
+        async with runtime.db_pool.acquire() as conn:
             await conn.execute(
                 """INSERT INTO culture_notes (word, speech, note) VALUES ($1,$2,$3)
                    ON CONFLICT (word) DO UPDATE SET speech=EXCLUDED.speech, note=EXCLUDED.note""",
@@ -1803,7 +1801,7 @@ async def get_culture(word: str) -> dict:
 
 @api.get("/api/videos")
 async def api_videos(user_id: int = Depends(require_user), level: int = Query(0)):
-    async with db_pool.acquire() as conn:
+    async with runtime.db_pool.acquire() as conn:
         pins = {r["lesson_id"]: r for r in await conn.fetch("SELECT lesson_id, url, title FROM video_pins")}
     out = []
     for lsn in VIDEO_LESSONS:
@@ -1830,7 +1828,7 @@ async def api_video_pin(req: VideoPinRequest, user_id: int = Depends(require_use
         raise HTTPException(status_code=404, detail="lesson not found")
     if not (url.startswith("https://") and is_youtube_url(url)):
         raise HTTPException(status_code=400, detail="bad url")
-    async with db_pool.acquire() as conn:
+    async with runtime.db_pool.acquire() as conn:
         await conn.execute(
             """INSERT INTO video_pins (lesson_id, url, title, added_by) VALUES ($1,$2,$3,$4)
                ON CONFLICT (lesson_id) DO UPDATE SET url=EXCLUDED.url, title=EXCLUDED.title, added_by=EXCLUDED.added_by""",
@@ -1839,7 +1837,7 @@ async def api_video_pin(req: VideoPinRequest, user_id: int = Depends(require_use
 
 @api.get("/api/dramas")
 async def list_dramas(user_id: int = Depends(require_user)):
-    async with db_pool.acquire() as conn:
+    async with runtime.db_pool.acquire() as conn:
         rows = await conn.fetch("SELECT word, interval FROM vocabulary WHERE user_id=$1", user_id)
     have = {r["word"]: r["interval"] for r in rows}
     out = []
@@ -1857,7 +1855,7 @@ async def drama_detail(drama_id: str = Query(...), user_id: int = Depends(requir
     d = DRAMA_PACKS.get(drama_id)
     if not d:
         raise HTTPException(status_code=404, detail="drama not found")
-    async with db_pool.acquire() as conn:
+    async with runtime.db_pool.acquire() as conn:
         rows = await conn.fetch("SELECT word FROM vocabulary WHERE user_id=$1", user_id)
     have = {r["word"] for r in rows}
     return {
@@ -1877,7 +1875,7 @@ async def learn_drama(req: DramaLearnRequest, user_id: int = Depends(require_use
         raise HTTPException(status_code=404, detail="drama not found")
     words = d["words"][:req.limit] if req.limit else d["words"]
     added = 0
-    async with db_pool.acquire() as conn:
+    async with runtime.db_pool.acquire() as conn:
         for kr, ru, lv, ep, lkr, lru, sc in words:
             if not await conn.fetchval("SELECT 1 FROM vocabulary WHERE user_id=$1 AND word=$2", user_id, kr):
                 await conn.execute(
@@ -1898,7 +1896,7 @@ async def learn_drama(req: DramaLearnRequest, user_id: int = Depends(require_use
 
 @api.get("/api/drama/scene")
 async def drama_scene(word: str = Query(...), user_id: int = Depends(require_user)):
-    async with db_pool.acquire() as conn:
+    async with runtime.db_pool.acquire() as conn:
         row = await conn.fetchrow(
             "SELECT * FROM drama_scenes WHERE user_id=$1 AND word=$2", user_id, word.strip())
     if row:
@@ -1910,7 +1908,7 @@ async def drama_scene(word: str = Query(...), user_id: int = Depends(require_use
 
 @api.get("/api/season")
 async def api_season(user_id: int = Depends(require_user)):
-    async with db_pool.acquire() as conn:
+    async with runtime.db_pool.acquire() as conn:
         rows = await conn.fetch("SELECT word, interval FROM vocabulary WHERE user_id=$1", user_id)
         day = await user_local_day(conn, user_id)
     have = {r["word"]: r["interval"] for r in rows}
@@ -1933,7 +1931,7 @@ async def api_season_holiday(holiday_id: str = Query(...), user_id: int = Depend
     h = HOLIDAYS.get(holiday_id)
     if not h:
         raise HTTPException(status_code=404, detail="holiday not found")
-    async with db_pool.acquire() as conn:
+    async with runtime.db_pool.acquire() as conn:
         rows = await conn.fetch("SELECT word FROM vocabulary WHERE user_id=$1", user_id)
     have = {r["word"] for r in rows}
     return {"id": holiday_id, **{k: h[k] for k in ("title", "emoji", "date_desc", "desc", "greeting", "traditions")},
@@ -1947,7 +1945,7 @@ async def learn_season(req: SeasonLearnRequest, user_id: int = Depends(require_u
         raise HTTPException(status_code=404, detail="holiday not found")
     words = h["words"][:req.limit] if req.limit else h["words"]
     added = 0
-    async with db_pool.acquire() as conn:
+    async with runtime.db_pool.acquire() as conn:
         for kr, ru, lv in words:
             if await conn.fetchval("SELECT 1 FROM vocabulary WHERE user_id=$1 AND word=$2", user_id, kr):
                 continue
@@ -1992,7 +1990,7 @@ async def api_culture(word: str = Query(...), user_id: int = Depends(require_use
 
 @api.get("/api/packs")
 async def list_packs(user_id: int = Depends(require_user)):
-    async with db_pool.acquire() as conn:
+    async with runtime.db_pool.acquire() as conn:
         rows = await conn.fetch("SELECT word, interval FROM vocabulary WHERE user_id=$1", user_id)
     have = {r["word"]: r["interval"] for r in rows}
     out = []
@@ -2014,7 +2012,7 @@ async def learn_pack(req: PackLearnRequest, user_id: int = Depends(require_user)
         raise HTTPException(status_code=404, detail="pack not found")
     words = p["words"][:req.limit] if req.limit else p["words"]
     added = 0
-    async with db_pool.acquire() as conn:
+    async with runtime.db_pool.acquire() as conn:
         for kr, ru, lvl in words:
             if await conn.fetchval("SELECT 1 FROM vocabulary WHERE user_id=$1 AND word=$2", user_id, kr):
                 continue
@@ -2030,7 +2028,7 @@ async def learn_pack(req: PackLearnRequest, user_id: int = Depends(require_user)
 async def health():
     db_ok = True
     try:
-        async with db_pool.acquire() as conn:
+        async with runtime.db_pool.acquire() as conn:
             await asyncio.wait_for(conn.fetchval("SELECT 1"), timeout=3)
     except Exception:
         db_ok = False
@@ -2048,7 +2046,7 @@ async def monitor_status(user_id: int = Depends(require_user)):
     if not is_admin(user_id):
         raise HTTPException(status_code=403, detail="admin only")
     return {
-        **MON,
+        **runtime.MON,
         "uptime_s": int(time.time() - START_TIME),
         "webhook": USE_WEBHOOK,
         "threshold": MONITOR_FAIL_THRESHOLD,
@@ -2092,7 +2090,7 @@ async def flag_set_cmd(message: types.Message):
     else:
         await message.answer("⚠️ value: on | off | число 0-100.")
         return
-    async with db_pool.acquire() as conn:
+    async with runtime.db_pool.acquire() as conn:
         await conn.execute(
             """INSERT INTO feature_flags (key, description, enabled, rollout) VALUES ($1,$2,$3,$4)
                ON CONFLICT (key) DO UPDATE SET
@@ -2117,7 +2115,7 @@ async def sentry_test_command(message: types.Message):
     if not is_admin(message.from_user.id):
         await message.answer("⛔ Доступ запрещён.")
         return
-    if not SENTRY_ENABLED:
+    if not runtime.SENTRY_ENABLED:
         await message.answer("Sentry выключен: SENTRY_DSN не задан в Render → Environment.")
         return
     parts = (message.text or "").split(maxsplit=1)
@@ -2161,7 +2159,7 @@ async def api_flags_list(user_id: int = Depends(require_user)):
 async def api_flags_set(req: FlagSetRequest, user_id: int = Depends(require_user)):
     if not is_admin(user_id):
         raise HTTPException(status_code=403, detail="admin only")
-    async with db_pool.acquire() as conn:
+    async with runtime.db_pool.acquire() as conn:
         await conn.execute(
             """INSERT INTO feature_flags (key, description, enabled, rollout) VALUES ($1,$2,$3,$4)
                ON CONFLICT (key) DO UPDATE SET
@@ -2175,12 +2173,12 @@ async def api_flags_set(req: FlagSetRequest, user_id: int = Depends(require_user
 async def monitor_ratelimit(user_id: int = Depends(require_user)):
     if not is_admin(user_id):
         raise HTTPException(status_code=403, detail="admin only")
-    top = sorted(((k, len(v)) for k, v in _RATE.items()), key=lambda x: -x[1])[:20]
-    return {"limits": RATE_LIMITS, "active_keys": len(_RATE), "top": [{"key": k, "count": c} for k, c in top]}
+    top = sorted(((k, len(v)) for k, v in runtime._RATE.items()), key=lambda x: -x[1])[:20]
+    return {"limits": RATE_LIMITS, "active_keys": len(runtime._RATE), "top": [{"key": k, "count": c} for k, c in top]}
 
 @api.get("/api/wordday")
 async def api_wordday(user_id: int = Depends(require_user)):
-    async with db_pool.acquire() as conn:
+    async with runtime.db_pool.acquire() as conn:
         day = await user_local_day(conn, user_id)
     wd = await get_or_create_wordday(user_id, day)
     return {k: wd.get(k) for k in ("word", "translation", "etymology", "culture", "example_kr", "example_ru")}
@@ -2188,7 +2186,7 @@ async def api_wordday(user_id: int = Depends(require_user)):
 
 @api.post("/api/wordday/learn")
 async def api_wordday_learn(user_id: int = Depends(require_user)):
-    async with db_pool.acquire() as conn:
+    async with runtime.db_pool.acquire() as conn:
         day = await user_local_day(conn, user_id)
     wd = await get_or_create_wordday(user_id, day)
     topic = guess_topic(wd["word"], wd["translation"])
@@ -2206,7 +2204,7 @@ async def update_srs_api(req: UpdateSRSRequest, identity: int = Depends(require_
     user_id = identity
     kind = "almost" if req.almost else ("correct" if req.is_correct else "wrong")
     quality = compute_quality(kind, req.response_ms)
-    async with db_pool.acquire() as conn:
+    async with runtime.db_pool.acquire() as conn:
         row = await conn.fetchrow(
             "SELECT interval, ef, reps, mistakes FROM vocabulary WHERE id=$1 AND user_id=$2",
             req.word_id, user_id,
@@ -2216,7 +2214,7 @@ async def update_srs_api(req: UpdateSRSRequest, identity: int = Depends(require_
     ef, reps, interval = sm2_next(row["ef"] or 2.5, row["reps"] or 0, row["interval"] or 1, quality)
     mistakes = (row["mistakes"] or 0) + (1 if is_mistake(quality) else 0)
     next_review = datetime.now() + timedelta(days=interval)
-    async with db_pool.acquire() as conn:
+    async with runtime.db_pool.acquire() as conn:
         await conn.execute(
             "UPDATE vocabulary SET interval=$1, next_review=$2, ef=$3, reps=$4, mistakes=$5 WHERE id=$6 AND user_id=$7",
             interval, next_review, ef, reps, mistakes, req.word_id, user_id,
@@ -2229,7 +2227,7 @@ async def update_srs_api(req: UpdateSRSRequest, identity: int = Depends(require_
 @api.get("/api/stats")
 async def get_stats(user_id: int = Depends(require_user)):
     """Возвращает статистику обучения."""
-    async with db_pool.acquire() as conn:
+    async with runtime.db_pool.acquire() as conn:
         total = await conn.fetchval("SELECT COUNT(*) FROM vocabulary WHERE user_id = $1", user_id) or 0
         due = await conn.fetchval("SELECT COUNT(*) FROM vocabulary WHERE user_id = $1 AND next_review <= now()",
                                   user_id) or 0
@@ -2285,7 +2283,7 @@ async def get_stats(user_id: int = Depends(require_user)):
 @api.get("/api/challenge")
 async def get_challenge(user_id: int = Depends(require_user)):
     """Текущий прогресс челленджа за локальный день пользователя."""
-    async with db_pool.acquire() as conn:
+    async with runtime.db_pool.acquire() as conn:
         await conn.execute(
             "INSERT INTO user_settings (user_id) VALUES ($1) ON CONFLICT (user_id) DO NOTHING",
             user_id
@@ -2302,7 +2300,7 @@ async def get_challenge(user_id: int = Depends(require_user)):
 async def complete_challenge(identity: int = Depends(require_user)):
     """+1 задание за сегодня; тело не нужно — прогресс считается на сервере."""
     user_id = identity
-    async with db_pool.acquire() as conn:
+    async with runtime.db_pool.acquire() as conn:
         await conn.execute(
             "INSERT INTO user_settings (user_id) VALUES ($1) ON CONFLICT (user_id) DO NOTHING",
             user_id,
@@ -2329,7 +2327,7 @@ async def export_vocabulary(user_id: int = Depends(require_user), format: str = 
     """Полная выгрузка словаря пользователя файлом (CSV или JSON)."""
     if format not in ("csv", "json"):
         raise HTTPException(status_code=400, detail="format must be csv or json")
-    async with db_pool.acquire() as conn:
+    async with runtime.db_pool.acquire() as conn:
         rows = await conn.fetch(
             "SELECT word, translation, interval, next_review, created_at, topic, synonyms, antonyms, level, fav, ef, reps "
             "FROM vocabulary WHERE user_id = $1 ORDER BY id ",
@@ -2394,7 +2392,7 @@ async def import_vocabulary(req: ImportRequest, identity: int = Depends(require_
         seen.add(p["word"])
         parsed.append(p)
 
-    async with db_pool.acquire() as conn:
+    async with runtime.db_pool.acquire() as conn:
         async with conn.transaction():
             if req.mode == "replace":
                 await conn.execute("DELETE FROM vocabulary WHERE user_id = $1", user_id)
@@ -2424,13 +2422,13 @@ async def dictation_next(user_id: int = Depends(require_user)):
     _prune_rounds()
     word, translation = await pick_dictation_word(user_id)
     rid = uuid.uuid4().hex
-    DICTATION_ROUNDS[rid] = {"user_id": user_id, "word": word, "translation": translation, "ts": time.time(), "mistakes": 0, "pos": 0}
+    runtime.DICTATION_ROUNDS[rid] = {"user_id": user_id, "word": word, "translation": translation, "ts": time.time(), "mistakes": 0, "pos": 0}
     return {"round_id": rid, "syllables": len(normalize_hangul(word)), "translation": translation}
 
 
 @api.get("/api/dictation/audio")
 async def dictation_audio(round_id: str = Query(...), user_id: int = Depends(require_user)):
-    r = DICTATION_ROUNDS.get(round_id)
+    r = runtime.DICTATION_ROUNDS.get(round_id)
     if not r or r["user_id"] != user_id:
         raise HTTPException(status_code=404, detail="round not found")
     path = await generate_voice(r["word"])
@@ -2441,7 +2439,7 @@ async def dictation_audio(round_id: str = Query(...), user_id: int = Depends(req
 @api.post("/api/dictation/check")
 async def dictation_check(req: DictationCheckRequest, user_id: int = Depends(require_user)):
     answer = normalize_hangul(req.answer)
-    rnd = DICTATION_ROUNDS.get(req.round_id)
+    rnd = runtime.DICTATION_ROUNDS.get(req.round_id)
     if not rnd:
         raise HTTPException(status_code=404, detail="round not found")
     words = rnd.get("words") or []
@@ -2470,7 +2468,7 @@ async def dictation_check(req: DictationCheckRequest, user_id: int = Depends(req
 # --- Темы словаря ---
 @api.get("/api/topics")
 async def get_topics(user_id: int = Depends(require_user)):
-    async with db_pool.acquire() as conn:
+    async with runtime.db_pool.acquire() as conn:
         rows = await conn.fetch(
             "SELECT topic, COUNT(*) AS c FROM vocabulary WHERE user_id=$1 GROUP BY topic", user_id
         )
@@ -2493,7 +2491,7 @@ async def learn_topic_api(req: LearnTopicRequest, user_id: int = Depends(require
 async def set_word_topic(req: SetTopicRequest, user_id: int = Depends(require_user)):
     if req.topic is not None and req.topic not in TOPICS:
         raise HTTPException(status_code=400, detail="unknown topic")
-    async with db_pool.acquire() as conn:
+    async with runtime.db_pool.acquire() as conn:
         res = await conn.execute(
             "UPDATE vocabulary SET topic=$1 WHERE id=$2 AND user_id=$3", req.topic, req.word_id, user_id
         )
@@ -2531,19 +2529,19 @@ MENU_LABELS = {
     "👂 Аудирование", "📕 Ошибки", "🌅 Слово дня", "🏅 Рейтинг", "📊 Отчёт",
     "🎓 Экзамен",
 }
-DICTATION_ROUNDS: dict = {}
+runtime.DICTATION_ROUNDS: dict = {}
 
 
 
 
 def _prune_rounds():
     cutoff = time.time() - 3600
-    for k in [k for k, v in DICTATION_ROUNDS.items() if v["ts"] < cutoff]:
-        DICTATION_ROUNDS.pop(k, None)
+    for k in [k for k, v in runtime.DICTATION_ROUNDS.items() if v["ts"] < cutoff]:
+        runtime.DICTATION_ROUNDS.pop(k, None)
 
 
 async def pick_dictation_word(user_id: int):
-    async with db_pool.acquire() as conn:
+    async with runtime.db_pool.acquire() as conn:
         rows = await conn.fetch(
             "SELECT word, translation FROM vocabulary WHERE user_id = $1", user_id
         )
@@ -2567,7 +2565,7 @@ async def learn_topic(user_id: int, topic: str) -> dict:
     if topic not in TOPICS:
         raise HTTPException(status_code=400, detail="unknown topic")
     words = TOPICS[topic]["words"]
-    async with db_pool.acquire() as conn:
+    async with runtime.db_pool.acquire() as conn:
         before = await conn.fetchval("SELECT COUNT(*) FROM vocabulary WHERE user_id=$1", user_id) or 0
         await conn.executemany(
             """INSERT INTO vocabulary (user_id, word, translation, interval, next_review, topic)
@@ -2647,7 +2645,7 @@ async def guess_level(word: str, translation: str) -> int | None:
 
 
 async def ensure_level(word_id: int, word: str, translation: str) -> int | None:
-    async with db_pool.acquire() as conn:
+    async with runtime.db_pool.acquire() as conn:
         row = await conn.fetchrow("SELECT level FROM vocabulary WHERE id=$1", word_id)
     if not row:
         return None
@@ -2655,7 +2653,7 @@ async def ensure_level(word_id: int, word: str, translation: str) -> int | None:
         return row["level"]
     lv = await guess_level(word, translation)
     if lv is not None:
-        async with db_pool.acquire() as conn:
+        async with runtime.db_pool.acquire() as conn:
             await conn.execute("UPDATE vocabulary SET level=$1 WHERE id=$2", lv, word_id)
     return lv
 
@@ -2700,7 +2698,7 @@ LISTENING_QUESTIONS = 6
 
 
 async def build_listening_question(user_id: int) -> dict:
-    async with db_pool.acquire() as conn:
+    async with runtime.db_pool.acquire() as conn:
         rows = await conn.fetch(
             "SELECT word, translation FROM vocabulary WHERE user_id=$1 ORDER BY random() LIMIT 30",
             user_id
@@ -2728,7 +2726,7 @@ def get_listening_keyboard():
 
 
 async def particle_quiz_items(user_id: int, count: int = 8) -> list[dict]:
-    async with db_pool.acquire() as conn:
+    async with runtime.db_pool.acquire() as conn:
         rows = await conn.fetch(
             "SELECT word, translation FROM vocabulary WHERE user_id=$1 ORDER BY random() LIMIT $2",
             user_id, count
@@ -2761,7 +2759,7 @@ async def save_sense_word(message, user_id: int, word: str, sense: dict, senses:
     seed_level = LEVEL_SEED.get(word)
     wid = await save_word(user_id, word, sense["ru"], topic, seed_level)
     if wid:
-        async with db_pool.acquire() as conn:
+        async with runtime.db_pool.acquire() as conn:
             await conn.execute(
                 "UPDATE vocabulary SET senses=$1 WHERE id=$2",
                 json.dumps(senses, ensure_ascii=False), wid
@@ -2828,19 +2826,19 @@ async def generate_wordday(word: str, translation: str) -> dict:
 
 
 async def get_or_create_wordday(user_id: int, day: date) -> dict:
-    async with db_pool.acquire() as conn:
+    async with runtime.db_pool.acquire() as conn:
         row = await conn.fetchrow(
             "SELECT * FROM word_of_day WHERE user_id=$1 AND day=$2", user_id, day
         )
     if row:
         return dict(row)
-    async with db_pool.acquire() as conn:
+    async with runtime.db_pool.acquire() as conn:
         known = await conn.fetch("SELECT word FROM vocabulary WHERE user_id=$1", user_id)
     known_set = {r["word"] for r in known}
     candidates = [p for p in WORD_OF_DAY_POOL if p[0] not in known_set] or WORD_OF_DAY_POOL
     word, translation = random.choice(candidates)
     gen = await generate_wordday(word, translation)
-    async with db_pool.acquire() as conn:
+    async with runtime.db_pool.acquire() as conn:
         row = await conn.fetchrow(
             """INSERT INTO word_of_day
                (user_id, day, word, translation, etymology, culture, example_kr, example_ru)
@@ -2857,7 +2855,7 @@ async def get_or_create_wordday(user_id: int, day: date) -> dict:
 # ============================================
 async def save_message(user_id: int, role: str, content: str):
     """Сохраняет сообщение в историю."""
-    async with db_pool.acquire() as conn:
+    async with runtime.db_pool.acquire() as conn:
         await conn.execute(
             "INSERT INTO history (user_id, role, content) VALUES ($1, $2, $3)",
             user_id, role, content
@@ -2866,7 +2864,7 @@ async def save_message(user_id: int, role: str, content: str):
 
 async def get_history_messages(user_id: int, limit: int = 10) -> list:
     """Получает последние сообщения из истории."""
-    async with db_pool.acquire() as conn:
+    async with runtime.db_pool.acquire() as conn:
         rows = await conn.fetch(
             "SELECT role, content FROM history WHERE user_id = $1 ORDER BY id DESC LIMIT $2",
             user_id, limit
@@ -2879,7 +2877,7 @@ async def save_word(user_id: int, word: str, translation: str, topic: str | None
                     level: int | None = None) -> int | None:
     """Сохраняет слово (upsert) и возвращает его id."""
     next_review = datetime.now() + timedelta(days=1)
-    async with db_pool.acquire() as conn:
+    async with runtime.db_pool.acquire() as conn:
         row = await conn.fetchrow(
             """INSERT INTO vocabulary (user_id, word, translation, interval, next_review, topic, level)
                VALUES ($1, $2, $3, $4, $5, $6, $7)
@@ -2896,7 +2894,7 @@ async def save_word(user_id: int, word: str, translation: str, topic: str | None
 async def get_due_words(user_id: int):
     """Получает слова для повторения (для бота)."""
     now = datetime.now()
-    async with db_pool.acquire() as conn:
+    async with runtime.db_pool.acquire() as conn:
         rows = await conn.fetch(
             "SELECT id, word, translation, interval FROM vocabulary WHERE user_id = $1 AND next_review <= $2",
             user_id, now
@@ -2906,7 +2904,7 @@ async def get_due_words(user_id: int):
 
 async def update_srs(user_id: int, word_id: int, quality: int):
     """SM-2 + счётчик ошибок."""
-    async with db_pool.acquire() as conn:
+    async with runtime.db_pool.acquire() as conn:
         row = await conn.fetchrow(
             "SELECT interval, ef, reps, mistakes FROM vocabulary WHERE id=$1 AND user_id=$2",
             word_id, user_id
@@ -2958,14 +2956,14 @@ async def generate_examples(word: str, translation: str) -> list[dict]:
 
 async def ensure_examples(word_id: int, word: str, translation: str) -> list[dict]:
     """Возвращает примеры слова; если их нет — генерирует и сохраняет (идемпотентно)."""
-    async with db_pool.acquire() as conn:
+    async with runtime.db_pool.acquire() as conn:
         rows = await conn.fetch(
             "SELECT kr, ru FROM examples WHERE word_id=$1 ORDER BY id", word_id
         )
     if rows:
         return [{"kr": r["kr"], "ru": r["ru"]} for r in rows]
     async with _examples_sem:
-        async with db_pool.acquire() as conn:
+        async with runtime.db_pool.acquire() as conn:
             rows = await conn.fetch(
                 "SELECT kr, ru FROM examples WHERE word_id=$1 ORDER BY id", word_id
             )
@@ -2973,7 +2971,7 @@ async def ensure_examples(word_id: int, word: str, translation: str) -> list[dic
             return [{"kr": r["kr"], "ru": r["ru"]} for r in rows]
         items = await generate_examples(word, translation)
         if items:
-            async with db_pool.acquire() as conn:
+            async with runtime.db_pool.acquire() as conn:
                 await conn.executemany(
                     "INSERT INTO examples (word_id, kr, ru) VALUES ($1,$2,$3) "
                     "ON CONFLICT (word_id, kr) DO NOTHING",
@@ -3005,7 +3003,7 @@ async def resolve_relation_translations(user_id: int, items: list[dict]) -> list
     if not missing:
         return items
     lookup = {}
-    async with db_pool.acquire() as conn:
+    async with runtime.db_pool.acquire() as conn:
         rows = await conn.fetch(
             "SELECT word, translation FROM vocabulary WHERE user_id=$1 AND word = ANY($2::text[])",
             user_id, missing
@@ -3068,7 +3066,7 @@ async def generate_relations(word: str, translation: str) -> dict | None:
 
 
 async def ensure_relations(word_id: int, word: str, translation: str, force: bool = False) -> dict:
-    async with db_pool.acquire() as conn:
+    async with runtime.db_pool.acquire() as conn:
         row = await conn.fetchrow(
             "SELECT user_id, synonyms, antonyms FROM vocabulary WHERE id=$1", word_id
         )
@@ -3079,7 +3077,7 @@ async def ensure_relations(word_id: int, word: str, translation: str, force: boo
         syn = await resolve_relation_translations(uid, parse_relations(row["synonyms"]))
         ant = await resolve_relation_translations(uid, parse_relations(row["antonyms"]))
         if format_relations(syn) != (row["synonyms"] or "") or format_relations(ant) != (row["antonyms"] or ""):
-            async with db_pool.acquire() as conn:
+            async with runtime.db_pool.acquire() as conn:
                 await conn.execute(
                     "UPDATE vocabulary SET synonyms=$1, antonyms=$2 WHERE id=$3",
                     format_relations(syn), format_relations(ant), word_id
@@ -3087,7 +3085,7 @@ async def ensure_relations(word_id: int, word: str, translation: str, force: boo
         return {"synonyms": syn, "antonyms": ant, "status": "ok" if (syn or ant) else "empty"}
     async with _relations_sem:
         if not force:
-            async with db_pool.acquire() as conn:
+            async with runtime.db_pool.acquire() as conn:
                 row = await conn.fetchrow(
                     "SELECT synonyms, antonyms FROM vocabulary WHERE id=$1", word_id
                 )
@@ -3100,7 +3098,7 @@ async def ensure_relations(word_id: int, word: str, translation: str, force: boo
             return {"synonyms": [], "antonyms": [], "status": "error"}
         syn = await resolve_relation_translations(uid, rel["synonyms"])
         ant = await resolve_relation_translations(uid, rel["antonyms"])
-        async with db_pool.acquire() as conn:
+        async with runtime.db_pool.acquire() as conn:
             await conn.execute(
                 "UPDATE vocabulary SET synonyms=$1, antonyms=$2 WHERE id=$3",
                 format_relations(syn), format_relations(ant), word_id
@@ -3109,19 +3107,19 @@ async def ensure_relations(word_id: int, word: str, translation: str, force: boo
 
 @api.post("/api/vocabulary/level")
 async def set_word_level(req: SetLevelRequest, user_id: int = Depends(require_user)):
-    async with db_pool.acquire() as conn:
+    async with runtime.db_pool.acquire() as conn:
         row = await conn.fetchrow(
             "SELECT word, translation FROM vocabulary WHERE id=$1 AND user_id=$2", req.word_id, user_id
         )
     if not row:
         raise HTTPException(status_code=404, detail="word not found")
     if req.auto:
-        async with db_pool.acquire() as conn:
+        async with runtime.db_pool.acquire() as conn:
             await conn.execute("UPDATE vocabulary SET level=NULL WHERE id=$1", req.word_id)
         lv = await ensure_level(req.word_id, row["word"], row["translation"])
     else:
         lv = clamp_level(req.level)
-        async with db_pool.acquire() as conn:
+        async with runtime.db_pool.acquire() as conn:
             await conn.execute(
                 "UPDATE vocabulary SET level=$1 WHERE id=$2 AND user_id=$3", lv, req.word_id, user_id
             )
@@ -3129,7 +3127,7 @@ async def set_word_level(req: SetLevelRequest, user_id: int = Depends(require_us
 
 @api.post("/api/vocabulary/fav")
 async def set_word_fav(req: SetFavRequest, user_id: int = Depends(require_user)):
-    async with db_pool.acquire() as conn:
+    async with runtime.db_pool.acquire() as conn:
         res = await conn.execute(
             "UPDATE vocabulary SET fav=$1 WHERE id=$2 AND user_id=$3", req.fav, req.word_id, user_id
         )
@@ -3140,7 +3138,7 @@ async def set_word_fav(req: SetFavRequest, user_id: int = Depends(require_user))
 @api.post("/api/levels/backfill")
 async def backfill_levels(user_id: int = Depends(require_user)):
     """Присваивает уровни всем словам пользователя без уровня (seed → LLM)."""
-    async with db_pool.acquire() as conn:
+    async with runtime.db_pool.acquire() as conn:
         rows = await conn.fetch(
             "SELECT id, word, translation FROM vocabulary WHERE user_id=$1 AND level IS NULL",
             user_id
@@ -3153,7 +3151,7 @@ async def backfill_levels(user_id: int = Depends(require_user)):
         async with sem:
             lv = await guess_level(r["word"], r["translation"])
         if lv is not None:
-            async with db_pool.acquire() as conn:
+            async with runtime.db_pool.acquire() as conn:
                 await conn.execute("UPDATE vocabulary SET level=$1 WHERE id=$2", lv, r["id"])
             assigned += 1
 
@@ -3166,7 +3164,7 @@ async def get_relations(
     user_id: int = Depends(require_user),
     force: bool = Query(False),
 ):
-    async with db_pool.acquire() as conn:
+    async with runtime.db_pool.acquire() as conn:
         row = await conn.fetchrow(
             "SELECT id, word, translation FROM vocabulary WHERE id=$1 AND user_id=$2", word_id, user_id
         )
@@ -3179,7 +3177,7 @@ async def get_relations(
 async def set_relations(req: SetRelationsRequest, user_id: int = Depends(require_user)):
     syn = await resolve_relation_translations(user_id, parse_relations(req.synonyms))
     ant = await resolve_relation_translations(user_id, parse_relations(req.antonyms))
-    async with db_pool.acquire() as conn:
+    async with runtime.db_pool.acquire() as conn:
         res = await conn.execute(
             "UPDATE vocabulary SET synonyms=$1, antonyms=$2 WHERE id=$3 AND user_id=$4",
             format_relations(syn), format_relations(ant), req.word_id, user_id,
@@ -3190,7 +3188,7 @@ async def set_relations(req: SetRelationsRequest, user_id: int = Depends(require
 
 @api.get("/api/examples")
 async def get_examples(word_id: int = Query(...), user_id: int = Depends(require_user)):
-    async with db_pool.acquire() as conn:
+    async with runtime.db_pool.acquire() as conn:
         row = await conn.fetchrow(
             "SELECT id, word, translation FROM vocabulary WHERE id=$1 AND user_id=$2",
             word_id, user_id
@@ -3209,7 +3207,7 @@ LLM_CACHE_MAX_ROWS = 2000
 
 
 async def llm_cache_get(key: str):
-    async with db_pool.acquire() as conn:
+    async with runtime.db_pool.acquire() as conn:
         row = await conn.fetchrow(
             "SELECT response FROM llm_cache WHERE key=$1 AND created_at >= now() - make_interval(days => $2)",
             key, LLM_CACHE_TTL_DAYS)
@@ -3220,7 +3218,7 @@ async def llm_cache_get(key: str):
 
 
 async def llm_cache_set(key: str, response: str):
-    async with db_pool.acquire() as conn:
+    async with runtime.db_pool.acquire() as conn:
         await conn.execute(
             """INSERT INTO llm_cache (key, response) VALUES ($1,$2)
                ON CONFLICT (key) DO UPDATE SET response=EXCLUDED.response, created_at=now()""",
@@ -3396,7 +3394,7 @@ CONTEXT_DIGITS = "1️⃣2️⃣3️⃣4️⃣5️⃣"
 
 
 async def push_context_word(user_id: int, word: str, translation: str):
-    async with db_pool.acquire() as conn:
+    async with runtime.db_pool.acquire() as conn:
         await conn.execute(
             "INSERT INTO context_words (user_id, word, translation) VALUES ($1,$2,$3)",
             user_id, word, translation)
@@ -3407,7 +3405,7 @@ async def push_context_word(user_id: int, word: str, translation: str):
 
 
 async def get_context_words(user_id: int) -> list[dict]:
-    async with db_pool.acquire() as conn:
+    async with runtime.db_pool.acquire() as conn:
         rows = await conn.fetch(
             "SELECT word, translation FROM context_words WHERE user_id=$1 ORDER BY created_at ASC, id ASC",
             user_id)
@@ -3485,7 +3483,7 @@ async def send_exam_question(message: types.Message, pool: list, idx: int):
 
 async def start_exam(message: types.Message, state: FSMContext):
     await state.clear()
-    async with db_pool.acquire() as conn:
+    async with runtime.db_pool.acquire() as conn:
         rows = await conn.fetch(
             "SELECT word, translation FROM vocabulary WHERE user_id=$1 AND interval>=4 ORDER BY random() LIMIT $2",
             message.from_user.id, EXAM_SIZE)
@@ -3549,7 +3547,7 @@ async def exam_answer_handler(message: types.Message, state: FSMContext):
     percent = exam_percent(score, total)
     grade = exam_grade(percent)
     uid = message.from_user.id
-    async with db_pool.acquire() as conn:
+    async with runtime.db_pool.acquire() as conn:
         await conn.execute(
             "INSERT INTO exam_results (user_id, score, total, percent) VALUES ($1,$2,$3,$4)",
             uid, score, total, percent)
@@ -3577,7 +3575,7 @@ async def exam_answer_handler(message: types.Message, state: FSMContext):
 # ============================================
 # ГРУППОВОЙ РЕЖИМ (викторина в общем чате)
 # ============================================
-GROUP_QUIZ = {}
+runtime.GROUP_QUIZ = {}
 
 
 
@@ -3592,7 +3590,7 @@ def group_leaderboard_lines(scores: dict) -> list:
 
 
 async def send_group_question(message: types.Message, cid: int):
-    g = GROUP_QUIZ[cid]
+    g = runtime.GROUP_QUIZ[cid]
     it = g["pool"][g["idx"]]
     sent = await message.answer(
         f"❓ {g['idx'] + 1}/{len(g['pool'])}: <b>{it['word']}</b>\n<i>отвечайте текстом в чат</i>",
@@ -3608,7 +3606,7 @@ async def send_group_question(message: types.Message, cid: int):
 
 
 async def finish_group_quiz(message: types.Message, cid: int):
-    g = GROUP_QUIZ.pop(cid, None)
+    g = runtime.GROUP_QUIZ.pop(cid, None)
     if not g:
         return
     await message.answer(
@@ -3616,7 +3614,7 @@ async def finish_group_quiz(message: types.Message, cid: int):
         parse_mode="HTML"
     )
     top_uid = max(g["scores"], key=lambda u: g["scores"][u]["pts"]) if g["scores"] else None
-    async with db_pool.acquire() as conn:
+    async with runtime.db_pool.acquire() as conn:
         for uid, s in g["scores"].items():
             await conn.execute(
                 """INSERT INTO group_quiz_stats (user_id, rounds, correct, wins) VALUES ($1,1,$2,$3)
@@ -3635,11 +3633,11 @@ async def group_quiz_start(message: types.Message):
         await message.answer("👥 Групповой режим работает в групповых чатах: добавь бота в группу и запусти /kviz там.")
         return
     cid = message.chat.id
-    if cid in GROUP_QUIZ:
+    if cid in runtime.GROUP_QUIZ:
         await message.answer("⏳ Викторина уже идёт. Дождись конца или отправь /stopquiz.")
         return
     pool = group_pool(10)
-    GROUP_QUIZ[cid] = {"pool": pool, "idx": 0, "scores": {}}
+    runtime.GROUP_QUIZ[cid] = {"pool": pool, "idx": 0, "scores": {}}
     await message.answer(
         f"👥 <b>Групповая викторина стартует!</b> {len(pool)} вопросов.\n"
         "Кто первый верно ответит текстом — тот и получает балл.",
@@ -3651,16 +3649,16 @@ async def group_quiz_start(message: types.Message):
 @dp.message(Command("stopquiz"))
 async def group_quiz_stop(message: types.Message):
     cid = message.chat.id
-    if GROUP_QUIZ.pop(cid, None):
+    if runtime.GROUP_QUIZ.pop(cid, None):
         await message.answer("⏹ Викторина остановлена.")
     else:
         await message.answer("Викторина не идёт.")
 
 
-@dp.message(lambda m: m.chat.type in ("group", "supergroup") and m.chat.id in GROUP_QUIZ, F.text)
+@dp.message(lambda m: m.chat.type in ("group", "supergroup") and m.chat.id in runtime.GROUP_QUIZ, F.text)
 async def group_quiz_answer(message: types.Message):
     cid = message.chat.id
-    g = GROUP_QUIZ.get(cid)
+    g = runtime.GROUP_QUIZ.get(cid)
     if not g:
         return
     text = (message.text or "").strip()
@@ -3768,7 +3766,7 @@ async def sense_callback(cb: types.CallbackQuery, state: FSMContext):
 @dp.message(lambda msg: msg.text == "📚 Мои слова")
 async def my_words_handler(message: types.Message):
     user_id = message.from_user.id
-    async with db_pool.acquire() as conn:
+    async with runtime.db_pool.acquire() as conn:
         rows = await conn.fetch(
             "SELECT word, translation, next_review FROM vocabulary WHERE user_id = $1 ORDER BY id DESC LIMIT 15",
             user_id
@@ -3887,7 +3885,7 @@ async def dictation_answer(message: types.Message, state: FSMContext):
 @dp.message(lambda msg: msg.text == "🗂 Темы")
 async def topics_menu(message: types.Message, state: FSMContext):
     await state.clear()
-    async with db_pool.acquire() as conn:
+    async with runtime.db_pool.acquire() as conn:
         rows = await conn.fetch(
             "SELECT topic, COUNT(*) c FROM vocabulary WHERE user_id=$1 GROUP BY topic",
             message.from_user.id
@@ -3917,7 +3915,7 @@ async def topics_callback(cb: types.CallbackQuery):
         await cb.message.answer(f"➕ Тема «{TOPICS[key]['label']}»: добавлено {r['added']} новых слов, всего {r['total']}.")
     else:
         topic = None if key == "none" else key
-        async with db_pool.acquire() as conn:
+        async with runtime.db_pool.acquire() as conn:
             if topic is None:
                 rows = await conn.fetch(
                     "SELECT word, translation FROM vocabulary WHERE user_id=$1 AND topic IS NULL ORDER BY id DESC LIMIT 15", uid
@@ -4223,7 +4221,7 @@ async def listening_text_guard(message: types.Message, state: FSMContext):
 @dp.message(lambda msg: msg.text == "📕 Ошибки")
 async def mistakes_menu(message: types.Message, state: FSMContext):
     await state.clear()
-    async with db_pool.acquire() as conn:
+    async with runtime.db_pool.acquire() as conn:
         rows = await conn.fetch(
             "SELECT word, translation, mistakes FROM vocabulary WHERE user_id=$1 AND mistakes>=2 ORDER BY mistakes DESC",
             message.from_user.id
@@ -4242,7 +4240,7 @@ async def mistakes_menu(message: types.Message, state: FSMContext):
 
 @dp.callback_query(F.data == "mist:start")
 async def mistakes_start(cb: types.CallbackQuery, state: FSMContext):
-    async with db_pool.acquire() as conn:
+    async with runtime.db_pool.acquire() as conn:
         rows = await conn.fetch(
             "SELECT id, word, translation FROM vocabulary WHERE user_id=$1 AND mistakes>=2 ORDER BY mistakes DESC",
             cb.from_user.id
@@ -4339,13 +4337,13 @@ async def wordday_callback(cb: types.CallbackQuery, state: FSMContext):
     parts = cb.data.split(":")
     action = parts[1]
     if action == "show":
-        async with db_pool.acquire() as conn:
+        async with runtime.db_pool.acquire() as conn:
             day = await user_local_day(conn, uid)
         wd = await get_or_create_wordday(uid, day)
         await send_wordday_message(uid, wd)
         await cb.answer()
         return
-    async with db_pool.acquire() as conn:
+    async with runtime.db_pool.acquire() as conn:
         await conn.execute(
             "INSERT INTO user_settings (user_id) VALUES ($1) ON CONFLICT (user_id) DO NOTHING", uid
         )
@@ -4366,13 +4364,13 @@ async def wordday_callback(cb: types.CallbackQuery, state: FSMContext):
         pass
 
 async def build_leaderboard_text(circle_id: int, uid: int, period: str = "week") -> str:
-    async with db_pool.acquire() as conn:
+    async with runtime.db_pool.acquire() as conn:
         row = await conn.fetchrow("SELECT title FROM friend_circles WHERE id=$1", circle_id)
         ids = [r["user_id"] for r in await conn.fetch(
             "SELECT user_id FROM circle_members WHERE circle_id=$1", circle_id)]
     entries = []
     for m in ids:
-        async with db_pool.acquire() as conn:
+        async with runtime.db_pool.acquire() as conn:
             name = await conn.fetchval("SELECT display_name FROM user_settings WHERE user_id=$1", m)
             vr = await conn.fetchrow(
                 "SELECT COUNT(*) w, COUNT(*) FILTER (WHERE interval>=4) l FROM vocabulary WHERE user_id=$1", m)
@@ -4397,7 +4395,7 @@ async def build_leaderboard_text(circle_id: int, uid: int, period: str = "week")
 @dp.message(lambda msg: msg.text == "🏅 Рейтинг")
 async def circles_menu(message: types.Message, state: FSMContext):
     await state.clear()
-    async with db_pool.acquire() as conn:
+    async with runtime.db_pool.acquire() as conn:
         rows = await conn.fetch(
             "SELECT c.id, c.title, c.code FROM circle_members m JOIN friend_circles c ON c.id=m.circle_id WHERE m.user_id=$1",
             message.from_user.id)
@@ -4420,7 +4418,7 @@ async def circle_callback(cb: types.CallbackQuery, state: FSMContext):
     action = parts[1]
     uid = cb.from_user.id
     if action == "create":
-        async with db_pool.acquire() as conn:
+        async with runtime.db_pool.acquire() as conn:
             await conn.execute(
                 """INSERT INTO user_settings (user_id, display_name) VALUES ($1,$2)
                    ON CONFLICT (user_id) DO UPDATE SET display_name=COALESCE(NULLIF(user_settings.display_name,''), EXCLUDED.display_name)""",
@@ -4446,7 +4444,7 @@ async def circle_callback(cb: types.CallbackQuery, state: FSMContext):
 async def circle_code_handler(message: types.Message, state: FSMContext):
     code = (message.text or "").strip().upper()
     await state.clear()
-    async with db_pool.acquire() as conn:
+    async with runtime.db_pool.acquire() as conn:
         await conn.execute(
             """INSERT INTO user_settings (user_id, display_name) VALUES ($1,$2)
                ON CONFLICT (user_id) DO UPDATE SET display_name=COALESCE(NULLIF(user_settings.display_name,''), EXCLUDED.display_name)""",
@@ -4523,7 +4521,7 @@ async def report_callback(cb: types.CallbackQuery, state: FSMContext):
         )
         await cb.answer()
         return
-    async with db_pool.acquire() as conn:
+    async with runtime.db_pool.acquire() as conn:
         await conn.execute(
             "INSERT INTO user_settings (user_id) VALUES ($1) ON CONFLICT (user_id) DO NOTHING", uid)
         if action == "toggle":
@@ -4558,7 +4556,7 @@ async def _safe_feed(update: types.Update):
     except Exception as e:
         logging.error(f"webhook update error: {e}")
         capture_exception(e, source="webhook")
-INLINE_CACHE = {}
+runtime.INLINE_CACHE = {}
 
 
 async def llm_inline(text: str, direction: str) -> str:
@@ -4578,8 +4576,8 @@ async def inline_translate(query: str):
     q = query.strip()
     if not q:
         return None
-    if q in INLINE_CACHE:
-        return INLINE_CACHE[q]
+    if q in runtime.INLINE_CACHE:
+        return runtime.INLINE_CACHE[q]
     m = HANGUL_RE.search(q)
     if m:
         ko = m.group(0)
@@ -4590,7 +4588,7 @@ async def inline_translate(query: str):
         ko = INLINE_SEED.get(ru) or await llm_inline(ru, "ru")
         result = (ko, ru)
     if result[0] and result[1]:
-        INLINE_CACHE[q] = result
+        runtime.INLINE_CACHE[q] = result
     return result
 
 @dp.inline_query()
@@ -4640,7 +4638,7 @@ TOPIC_ALIASES.update({"еда": "food", "семья": "family", "транспо�
 
 
 async def send_random_word(message: types.Message, topic=None, level=None):
-    async with db_pool.acquire() as conn:
+    async with runtime.db_pool.acquire() as conn:
         q = "SELECT word, translation, topic, level FROM vocabulary WHERE user_id=$1"
         args = [message.from_user.id]
         i = 2
@@ -4704,7 +4702,7 @@ async def admin_stats(message: types.Message):
     except ValueError:
         await message.answer("⚠️ Неверный user_id.")
         return
-    async with db_pool.acquire() as conn:
+    async with runtime.db_pool.acquire() as conn:
         user = await conn.fetchrow("SELECT * FROM user_settings WHERE user_id=$1", uid)
         if not user:
             await message.answer(f"Пользователь {uid} не найден.")
@@ -4745,7 +4743,7 @@ async def admin_reset_srs(message: types.Message):
     except ValueError:
         await message.answer("⚠️ Неверный user_id.")
         return
-    async with db_pool.acquire() as conn:
+    async with runtime.db_pool.acquire() as conn:
         user = await conn.fetchrow("SELECT user_id FROM user_settings WHERE user_id=$1", uid)
         if not user:
             await message.answer(f"Пользователь {uid} не найден.")
@@ -4763,13 +4761,13 @@ async def monitor_command(message: types.Message):
     if not is_admin(message.from_user.id):
         await message.answer("⛔ Доступ запрещён.")
         return
-    db = "✅" if MON["db_ok"] else "❌"
-    inc = "🚨 инцидент" if MON["incident"] else "спокойно"
+    db = "✅" if runtime.MON["db_ok"] else "❌"
+    inc = "🚨 инцидент" if runtime.MON["incident"] else "спокойно"
     await message.answer(
         f"📡 <b>Мониторинг Sunday</b>\n"
-        f"DB: {db} · подряд ошибок: {MON['cons']} · {inc}\n"
+        f"DB: {db} · подряд ошибок: {runtime.MON['cons']} · {inc}\n"
         f"uptime: {int(time.time() - START_TIME)} с · webhook: {USE_WEBHOOK}\n"
-        f"последняя проверка: {MON['last_check'] or '—'}\n"
+        f"последняя проверка: {runtime.MON['last_check'] or '—'}\n"
         f"Порог алерта: {MONITOR_FAIL_THRESHOLD} мин.",
         parse_mode="HTML")
 
@@ -4783,7 +4781,7 @@ async def admin_broadcast(message: types.Message):
         await message.answer("Использование: /broadcast <сообщение>")
         return
     msg_text = text[1].strip()
-    async with db_pool.acquire() as conn:
+    async with runtime.db_pool.acquire() as conn:
         users = await conn.fetch("SELECT user_id FROM user_settings")
     sent, failed = 0, 0
     progress = await message.answer(f"📢 Рассылаю {len(users)} пользователям…")
@@ -4821,7 +4819,7 @@ async def pack_learn_cb(cb: types.CallbackQuery):
         await cb.answer("Нет такого пакета")
         return
     added = 0
-    async with db_pool.acquire() as conn:
+    async with runtime.db_pool.acquire() as conn:
         for kr, ru, lvl in p["words"]:
             if await conn.fetchval("SELECT 1 FROM vocabulary WHERE user_id=$1 AND word=$2", cb.from_user.id, kr):
                 continue
@@ -4858,7 +4856,7 @@ async def culture_command(message: types.Message):
 async def videos_command(message: types.Message):
     parts = (message.text or "").split()
     lvl = int(parts[1]) if len(parts) > 1 and parts[1].isdigit() else 0
-    async with db_pool.acquire() as conn:
+    async with runtime.db_pool.acquire() as conn:
         pins = {r["lesson_id"]: r["url"] for r in await conn.fetch("SELECT lesson_id, url FROM video_pins")}
     kb = []
     for lsn in VIDEO_LESSONS:
@@ -4893,7 +4891,7 @@ async def addvideo_command(message: types.Message):
     if not lesson or not (url.startswith("https://") and is_youtube_url(url)):
         await message.answer("⚠️ Неверный lesson_id или URL.")
         return
-    async with db_pool.acquire() as conn:
+    async with runtime.db_pool.acquire() as conn:
         await conn.execute(
             """INSERT INTO video_pins (lesson_id, url, title, added_by) VALUES ($1,$2,$3,$4)
                ON CONFLICT (lesson_id) DO UPDATE SET url=EXCLUDED.url, title=EXCLUDED.title, added_by=EXCLUDED.added_by""",
@@ -4924,7 +4922,7 @@ async def drama_callback(cb: types.CallbackQuery):
         return
     if action == "learn":
         added = 0
-        async with db_pool.acquire() as conn:
+        async with runtime.db_pool.acquire() as conn:
             for kr, ru, lv, ep, lkr, lru, sc in d["words"]:
                 if not await conn.fetchval("SELECT 1 FROM vocabulary WHERE user_id=$1 AND word=$2", cb.from_user.id, kr):
                     await conn.execute(
@@ -4951,7 +4949,7 @@ async def drama_callback(cb: types.CallbackQuery):
 
 @dp.message(Command("season"))
 async def season_command(message: types.Message):
-    async with db_pool.acquire() as conn:
+    async with runtime.db_pool.acquire() as conn:
         day = await user_local_day(conn, message.from_user.id)
     active = holiday_today(day)
     nxt = next_holiday(day)
@@ -4976,7 +4974,7 @@ async def season_learn_cb(cb: types.CallbackQuery):
         await cb.answer("Праздник не найден")
         return
     added = 0
-    async with db_pool.acquire() as conn:
+    async with runtime.db_pool.acquire() as conn:
         for kr, ru, lv in h["words"]:
             if await conn.fetchval("SELECT 1 FROM vocabulary WHERE user_id=$1 AND word=$2", cb.from_user.id, kr):
                 continue
@@ -5019,7 +5017,7 @@ async def chat_handler(message: types.Message, state: FSMContext) -> None:
 # 10b. НАСТРОЙКИ УВЕДОМЛЕНИЙ
 # ============================================
 async def get_settings(user_id: int) -> dict:
-    async with db_pool.acquire() as conn:
+    async with runtime.db_pool.acquire() as conn:
         await conn.execute(
             "INSERT INTO user_settings (user_id) VALUES ($1) ON CONFLICT (user_id) DO NOTHING",
             user_id
@@ -5061,7 +5059,7 @@ async def reminders_callback(cb: types.CallbackQuery):
     parts = cb.data.split(":")
     action = parts[1]
 
-    async with db_pool.acquire() as conn:
+    async with runtime.db_pool.acquire() as conn:
         await conn.execute(
             "INSERT INTO user_settings (user_id) VALUES ($1) ON CONFLICT (user_id) DO NOTHING",
             user_id
@@ -5126,7 +5124,7 @@ async def audio_callback(cb: types.CallbackQuery):
     uid = cb.from_user.id
     parts = cb.data.split(":")
     action = parts[1]
-    async with db_pool.acquire() as conn:
+    async with runtime.db_pool.acquire() as conn:
         await conn.execute(
             "INSERT INTO user_settings (user_id) VALUES ($1) ON CONFLICT (user_id) DO NOTHING", uid
         )
@@ -5157,13 +5155,13 @@ async def audio_callback(cb: types.CallbackQuery):
 # ============================================
 # ГОЛОСОВЫЕ КОМАНДЫ («повтори», «следующее», «переведи»)
 # ============================================
-LAST_VOICE = {}
+runtime.LAST_VOICE = {}
 
 
 
 
 async def send_voice_of(message: types.Message, korean: str):
-    LAST_VOICE[message.from_user.id] = korean
+    runtime.LAST_VOICE[message.from_user.id] = korean
     path = await generate_voice(korean)
     await message.answer_voice(voice=FSInputFile(path))
     os.remove(path)
@@ -5171,7 +5169,7 @@ async def send_voice_of(message: types.Message, korean: str):
 
 async def voice_repeat(message: types.Message, state: FSMContext):
     data = await state.get_data()
-    korean = data.get("korean") or data.get("word") or LAST_VOICE.get(message.from_user.id)
+    korean = data.get("korean") or data.get("word") or runtime.LAST_VOICE.get(message.from_user.id)
     if not korean:
         await message.answer("🔁 Пока нечего повторять — переведи слово или скажи «следующее».")
         return
@@ -5220,7 +5218,7 @@ async def voice_command_handler(message: types.Message, state: FSMContext):
 async def send_daily_reminders():
     """Проверяется каждый час; отправляет в личный час пользователя."""
     now_utc = datetime.now(UTC).replace(tzinfo=None)
-    async with db_pool.acquire() as conn:
+    async with runtime.db_pool.acquire() as conn:
         rows = await conn.fetch("SELECT * FROM user_settings WHERE reminders_enabled = TRUE")
 
     for s in rows:
@@ -5232,7 +5230,7 @@ async def send_daily_reminders():
             if s['last_notified'] == local.date():
                 continue
 
-            async with db_pool.acquire() as conn:
+            async with runtime.db_pool.acquire() as conn:
                 due = await conn.fetchval(
                     "SELECT COUNT(*) FROM vocabulary WHERE user_id = $1 AND next_review <= now()",
                     user_id
@@ -5273,7 +5271,7 @@ async def send_daily_reminders():
 
             await bot.send_message(user_id, text, parse_mode="HTML", reply_markup=kb)
 
-            async with db_pool.acquire() as conn:
+            async with runtime.db_pool.acquire() as conn:
                 await conn.execute(
                     "UPDATE user_settings SET last_notified = $1 WHERE user_id = $2",
                     local.date(), user_id
@@ -5289,7 +5287,7 @@ async def send_daily_reminders():
 
 
 async def pick_audio_words(user_id: int) -> list:
-    async with db_pool.acquire() as conn:
+    async with runtime.db_pool.acquire() as conn:
         due = await conn.fetch(
             "SELECT word, translation FROM vocabulary WHERE user_id=$1 AND next_review <= now() "
             "ORDER BY next_review ASC LIMIT $2",
@@ -5345,7 +5343,7 @@ async def send_wordday_message(uid: int, wd: dict):
 
 async def send_word_of_day():
     now_utc = datetime.now(UTC).replace(tzinfo=None)
-    async with db_pool.acquire() as conn:
+    async with runtime.db_pool.acquire() as conn:
         rows = await conn.fetch("SELECT * FROM user_settings WHERE wordday_enabled = TRUE")
     for s in rows:
         uid = s["user_id"]
@@ -5356,7 +5354,7 @@ async def send_word_of_day():
                 continue
             wd = await get_or_create_wordday(uid, today)
             await send_wordday_message(uid, wd)
-            async with db_pool.acquire() as conn:
+            async with runtime.db_pool.acquire() as conn:
                 await conn.execute(
                     "UPDATE user_settings SET last_wordday=$1 WHERE user_id=$2", today, uid
                 )
@@ -5367,7 +5365,7 @@ async def send_word_of_day():
 async def send_audio_repeats():
     """Проверяется каждый час; шлёт подборку в личный утренний/вечерний час пользователя."""
     now_utc = datetime.now(UTC).replace(tzinfo=None)
-    async with db_pool.acquire() as conn:
+    async with runtime.db_pool.acquire() as conn:
         rows = await conn.fetch("SELECT * FROM user_settings WHERE audio_enabled = TRUE")
     for s in rows:
         uid = s["user_id"]
@@ -5383,7 +5381,7 @@ async def send_audio_repeats():
                 continue
             sent = await send_audio_repeats_for(uid, slot)
             col = "last_audio_morning" if slot == "morning" else "last_audio_evening"
-            async with db_pool.acquire() as conn:
+            async with runtime.db_pool.acquire() as conn:
                 await conn.execute(
                     f"UPDATE user_settings SET {col}=$1 WHERE user_id=$2", today, uid
                 )
@@ -5393,7 +5391,7 @@ async def send_audio_repeats():
             logging.error(f"audio repeats for {uid}: {e}")
 
 async def send_seasonal_push():
-    async with db_pool.acquire() as conn:
+    async with runtime.db_pool.acquire() as conn:
         users = await conn.fetch("SELECT user_id, tz_offset FROM user_settings WHERE wordday_enabled=TRUE")
     for u in users:
         uid = u["user_id"]
@@ -5403,7 +5401,7 @@ async def send_seasonal_push():
         if not hid:
             continue
         h = HOLIDAYS[hid]
-        async with db_pool.acquire() as conn:
+        async with runtime.db_pool.acquire() as conn:
             if await conn.fetchval(
                 "SELECT 1 FROM season_push WHERE user_id=$1 AND holiday_id=$2 AND year=$3", uid, hid, day.year
             ):
@@ -5428,7 +5426,7 @@ async def send_seasonal_push():
 # ============================================
 @api.middleware("http")
 async def sentry_request_context(request: Request, call_next):
-    if not SENTRY_ENABLED:
+    if not runtime.SENTRY_ENABLED:
         return await call_next(request)
     import sentry_sdk
     with sentry_sdk.isolation_scope() as scope:
@@ -5472,11 +5470,11 @@ except Exception as e:
 @api.get("/api/config")
 async def api_config():
     return {
-        "error_reporting": SENTRY_ENABLED,
+        "error_reporting": runtime.SENTRY_ENABLED,
         "release": SENTRY_RELEASE,
         "environment": SENTRY_ENV,
         "client_sample_rate": SENTRY_CLIENT_SAMPLE,
-        "sentry_status": SENTRY_STATUS or ("ok" if SENTRY_ENABLED else "unknown"),
+        "sentry_status": runtime.SENTRY_STATUS or ("ok" if runtime.SENTRY_ENABLED else "unknown"),
         "sentry_backend": sentry_backend_name(SENTRY_DSN),
         "sentry_quota_left": sentry_quota_left(),
     }
@@ -5489,7 +5487,7 @@ async def api_client_error(req: ClientErrorRequest, request: Request):
     key = str(req.user_id or (request.client.host if request.client else "anon"))
     if not client_error_allowed(key):
         return {"ok": True, "forwarded": False, "reason": "rate_limited"}
-    if not SENTRY_ENABLED:
+    if not runtime.SENTRY_ENABLED:
         return {"ok": True, "forwarded": False, "logged": True}
     if not sentry_quota_take():
         return {"ok": True, "forwarded": False, "logged": True, "reason": "daily_cap"}
@@ -5505,7 +5503,7 @@ async def api_client_error(req: ClientErrorRequest, request: Request):
 async def api_sentry_probe(user_id: int = Depends(require_user), mode: str = Query("message")):
     if not is_admin(user_id):
         raise HTTPException(status_code=403, detail="admin only")
-    if not SENTRY_ENABLED:
+    if not runtime.SENTRY_ENABLED:
         return {"sentry": False, "hint": "SENTRY_DSN пуст или init упал"}
     import sentry_sdk
     if mode == "raise":

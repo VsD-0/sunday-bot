@@ -6,6 +6,7 @@ import pytest
 import main
 from api_schemas import SetLevelRequest, SetRelationsRequest
 from conftest import UID, FakeInlineQuery, FakeMessage, FakeState, run
+from core import runtime
 
 
 @pytest.mark.parametrize("dsn,frag", [
@@ -28,13 +29,13 @@ def test_dsn_ok_and_backend():
 
 
 def test_quota_rollover_and_cap():
-    main._sentry_quota.update({"day": "", "count": 0})
+    runtime._sentry_quota.update({"day": "", "count": 0})
     assert main.sentry_quota_take("2026-01-01")
     for _ in range(main.SENTRY_DAILY_CAP):
         main.sentry_quota_take("2026-01-01")
     assert not main.sentry_quota_take("2026-01-01")
     assert main.sentry_quota_take("2026-01-02")
-    main._sentry_quota.update({"day": "", "count": 0})
+    runtime._sentry_quota.update({"day": "", "count": 0})
 
 
 def test_before_send_scrubs_and_ignores():
@@ -49,7 +50,7 @@ def test_before_send_scrubs_and_ignores():
 def test_init_sentry_disabled(monkeypatch):
     monkeypatch.setattr(main, "SENTRY_DSN", "")
     main.init_sentry()
-    assert main.SENTRY_ENABLED is False and "не задан" in main.SENTRY_STATUS
+    assert runtime.SENTRY_ENABLED is False and "не задан" in runtime.SENTRY_STATUS
 
 
 def test_init_sentry_enabled_and_failure(monkeypatch):
@@ -57,20 +58,20 @@ def test_init_sentry_enabled_and_failure(monkeypatch):
     monkeypatch.setattr(main, "SENTRY_DSN", "https://abcdef0123456789@app.glitchtip.com/30505")
     monkeypatch.setattr(sentry_sdk, "init", lambda **kw: None)
     main.init_sentry()
-    assert main.SENTRY_STATUS == "ok"
+    assert runtime.SENTRY_STATUS == "ok"
 
     def boom(**kw):
         raise RuntimeError("no jinja2")
 
     monkeypatch.setattr(sentry_sdk, "init", boom)
     main.init_sentry()
-    assert "init failed" in main.SENTRY_STATUS
+    assert "init failed" in runtime.SENTRY_STATUS
 
 
 def test_health_ok(conn):
     from fastapi import Response
     conn.fetchval_result = 1
-    main._health_failures = 0
+    runtime._health_failures = 0
     assert run(main.health_check(Response()))["db"] is True
 
 
@@ -83,7 +84,7 @@ def test_health_degraded_recreates_pool(conn, monkeypatch):
     conn.fetchval = boom
     init = AsyncMock()
     monkeypatch.setattr(main, "init_db", init)
-    main._health_failures = 0
+    runtime._health_failures = 0
     for _ in range(3):
         assert run(main.health_check(Response()))["db"] is False
     init.assert_awaited()
@@ -203,11 +204,11 @@ def test_learn_topic(conn):
 
 
 def test_inline_translate_and_handler(tg, monkeypatch):
-    main.INLINE_CACHE.clear()
+    runtime.INLINE_CACHE.clear()
     assert run(main.inline_translate("물")) == ("물", "вода")
     monkeypatch.setattr(main, "cached_chat", AsyncMock(return_value="무언가"))
     assert run(main.inline_translate("что-то")) == ("무언가", "что-то")
-    main.INLINE_CACHE.clear()
+    runtime.INLINE_CACHE.clear()
     q = FakeInlineQuery("물")
     run(main.inline_handler(q))
     assert len(q.results) == 2

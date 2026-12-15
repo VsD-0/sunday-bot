@@ -2,6 +2,7 @@ from unittest.mock import AsyncMock
 
 import main
 from conftest import FakeCallback, FakeMessage, FakeState, run
+from core import runtime
 
 REPORT = {"days": 7, "new_words": 1, "mastered": 2, "actions": 3, "active_days": 4,
           "avg_per_day": 1.0, "streak": 5, "weak": [], "time_seconds": 60}
@@ -19,14 +20,14 @@ def test_exam_wrong_answer_still_gets_certificate(conn, tg):
 
 def test_group_quiz_almost_and_wrong(conn, tg):
     cid = -777
-    main.GROUP_QUIZ[cid] = {"pool": [{"word": "물", "translation": "вода"}], "idx": 0, "scores": {}}
+    runtime.GROUP_QUIZ[cid] = {"pool": [{"word": "물", "translation": "вода"}], "idx": 0, "scores": {}}
     m1 = FakeMessage("воды", chat_id=cid, chat_type="group")
     run(main.group_quiz_answer(m1))
     assert "почти" in m1.answers[0]
     m2 = FakeMessage("xyz", chat_id=cid, chat_type="group")
     run(main.group_quiz_answer(m2))
     assert "мимо" in m2.answers[0]
-    main.GROUP_QUIZ.pop(cid, None)
+    runtime.GROUP_QUIZ.pop(cid, None)
 
 
 def test_dialog_lost_scene(conn, tg, llm):

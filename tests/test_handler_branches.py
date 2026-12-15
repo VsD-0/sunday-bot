@@ -3,6 +3,7 @@ from unittest.mock import AsyncMock
 
 import main
 from conftest import UID, FakeCallback, FakeInlineQuery, FakeMessage, FakeState, run
+from core import runtime
 
 REPORT = {"days": 7, "new_words": 1, "mastered": 2, "actions": 3, "active_days": 4,
           "avg_per_day": 1.0, "streak": 5, "weak": [], "time_seconds": 60}
@@ -84,11 +85,11 @@ def test_voice_stop(conn, tg, monkeypatch):
 
 def test_group_quiz_already_running(conn, tg):
     cid = -888
-    main.GROUP_QUIZ[cid] = {"pool": [], "idx": 0, "scores": {}}
+    runtime.GROUP_QUIZ[cid] = {"pool": [], "idx": 0, "scores": {}}
     m = FakeMessage("/kviz", chat_id=cid, chat_type="group")
     run(main.group_quiz_start(m))
     assert "уже идёт" in m.answers[0]
-    main.GROUP_QUIZ.pop(cid, None)
+    runtime.GROUP_QUIZ.pop(cid, None)
 
 
 def test_exam_interrupt(conn, tg):
@@ -123,7 +124,7 @@ def test_dialog_menu_stop(conn, tg):
 
 def test_inline_fallback_seed(conn, tg, monkeypatch):
     monkeypatch.setattr(main, "llm_inline", AsyncMock(return_value=""))
-    main.INLINE_CACHE.clear()
+    runtime.INLINE_CACHE.clear()
     q = FakeInlineQuery("쯩")
     run(main.inline_handler(q))
     assert len(q.results) == 6
@@ -183,7 +184,7 @@ def test_culture_cb_seed(conn, tg):
 
 def test_sentry_probe_message_mode(client, monkeypatch):
     import sentry_sdk
-    monkeypatch.setattr(main, "SENTRY_ENABLED", True)
+    monkeypatch.setattr(runtime, "SENTRY_ENABLED", True)
     monkeypatch.setattr(sentry_sdk, "flush", lambda *a, **k: True)
     r = client.get(f"/api/sentry-probe?user_id={UID}&mode=message").json()
     assert r["mode"] == "message"

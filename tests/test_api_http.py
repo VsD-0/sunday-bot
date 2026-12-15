@@ -1,4 +1,5 @@
 import main
+from core import runtime
 
 
 def vocab_row(**kw):
@@ -79,7 +80,7 @@ def test_challenge_progress(client, conn):
 
 
 def test_client_error_relay_disabled(client, monkeypatch):
-    monkeypatch.setattr(main, "SENTRY_ENABLED", False)
+    monkeypatch.setattr(runtime, "SENTRY_ENABLED", False)
     r = client.post("/api/client-error", json={"message": "boom", "user_id": 1}).json()
     assert r["ok"] is True and r["forwarded"] is False
 

@@ -4,6 +4,7 @@ from unittest.mock import AsyncMock
 
 import main
 from conftest import run
+from core import runtime
 
 
 def local_hour(offset=3):
@@ -47,23 +48,23 @@ def test_main_webhook_and_polling_branches(monkeypatch):
 
 def test_watchdog_incident_and_recovery(conn, tg, monkeypatch):
     monkeypatch.setattr(main, "ADMIN_IDS", {952190739})
-    monkeypatch.setattr(main, "MON", {"cons": 0, "incident": False, "db_ok": True, "last_check": None})
+    monkeypatch.setattr(runtime, "MON", {"cons": 0, "incident": False, "db_ok": True, "last_check": None})
 
     async def boom(*a, **kw):
         raise RuntimeError("db down")
 
     conn.fetchval = boom
     run(main.monitor_watchdog())
-    assert main.MON["cons"] == 1 and not main.MON["incident"]
+    assert runtime.MON["cons"] == 1 and not runtime.MON["incident"]
     run(main.monitor_watchdog())
-    assert main.MON["incident"] and any("🚨" in t for _, t in tg.sent)
+    assert runtime.MON["incident"] and any("🚨" in t for _, t in tg.sent)
 
     async def ok(*a, **kw):
         return 1
 
     conn.fetchval = ok
     run(main.monitor_watchdog())
-    assert main.MON["db_ok"] and not main.MON["incident"]
+    assert runtime.MON["db_ok"] and not runtime.MON["incident"]
     assert any("восстановлен" in t for _, t in tg.sent)
 
 

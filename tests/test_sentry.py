@@ -1,4 +1,5 @@
 import main
+from core import runtime
 
 
 def test_parse_js_stack():
@@ -34,7 +35,7 @@ def test_before_send_scrubs_secrets():
 
 
 def test_client_error_rate_limit():
-    main._client_err_hits.clear()
+    runtime._client_err_hits.clear()
     for i in range(main.CLIENT_ERR_LIMIT):
         assert main.client_error_allowed("u1", now=1000.0 + i) is True
     assert main.client_error_allowed("u1", now=1000.0 + main.CLIENT_ERR_LIMIT) is False
@@ -56,6 +57,6 @@ def test_build_client_event():
 
 
 def test_capture_noop_when_disabled():
-    main.SENTRY_ENABLED = False
+    runtime.SENTRY_ENABLED = False
     main.capture_exception(ValueError("x"), source="test")
     main.capture_message("x", source="test")

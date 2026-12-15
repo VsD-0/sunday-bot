@@ -3,6 +3,7 @@ from unittest.mock import AsyncMock
 
 import main
 from conftest import run
+from core import runtime
 
 
 def local_hour(offset=3):
@@ -12,7 +13,7 @@ def local_hour(offset=3):
 def test_watchdog_healthy(conn):
     conn.fetchval_result = 1
     run(main.monitor_watchdog())
-    assert main.MON["db_ok"] is True and main.MON["cons"] == 0
+    assert runtime.MON["db_ok"] is True and runtime.MON["cons"] == 0
 
 
 def test_watchdog_counts_failures(conn):
@@ -20,9 +21,9 @@ def test_watchdog_counts_failures(conn):
         raise RuntimeError("db down")
 
     conn.fetchval = boom
-    main.MON["cons"] = 0
+    runtime.MON["cons"] = 0
     run(main.monitor_watchdog())
-    assert main.MON["db_ok"] is False and main.MON["cons"] == 1
+    assert runtime.MON["db_ok"] is False and runtime.MON["cons"] == 1
 
 
 def test_daily_reminder_sends_once(conn, monkeypatch):

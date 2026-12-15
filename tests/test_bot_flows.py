@@ -2,6 +2,7 @@ from unittest.mock import AsyncMock
 
 import main
 from conftest import FakeCallback, FakeInlineQuery, FakeMessage, FakeState, run
+from core import runtime
 
 
 def test_dictation_round_and_correct(settings, tg):
@@ -114,15 +115,15 @@ def test_exam_abort(settings, tg):
 def test_group_quiz_full(settings, tg):
     settings.fetchval_result = None
     cid = -999
-    main.GROUP_QUIZ.pop(cid, None)
+    runtime.GROUP_QUIZ.pop(cid, None)
     start = FakeMessage("/kviz", chat_id=cid, chat_type="group")
     run(main.group_quiz_start(start))
-    g = main.GROUP_QUIZ[cid]
+    g = runtime.GROUP_QUIZ[cid]
     answer = FakeMessage(g["pool"][0]["translation"], chat_id=cid, chat_type="group")
     run(main.group_quiz_answer(answer))
     assert "+1" in answer.answers[0]
     run(main.group_quiz_stop(FakeMessage("/stopquiz", chat_id=cid, chat_type="group")))
-    main.GROUP_QUIZ.pop(cid, None)
+    runtime.GROUP_QUIZ.pop(cid, None)
 
 
 def test_sense_callback_custom(tg):

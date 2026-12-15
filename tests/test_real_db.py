@@ -6,6 +6,7 @@ import pytest_asyncio
 from sqlalchemy import create_engine
 
 import main
+from core import runtime
 from db_models import Base
 
 DSN = os.getenv("TEST_DATABASE_URL", "")
@@ -37,12 +38,12 @@ async def pool(setup_db):
 
 @pytest.fixture
 def patch_db_pool(monkeypatch, pool):
-    monkeypatch.setattr(main, "db_pool", pool)
+    monkeypatch.setattr(runtime, "db_pool", pool)
 
 
 @pytest.mark.asyncio
 async def test_export_reads_only_selected_columns(patch_db_pool):
-    async with main.db_pool.acquire() as c:
+    async with runtime.db_pool.acquire() as c:
         await c.execute("DELETE FROM vocabulary WHERE user_id = $1", UID)
         await c.execute(
             "INSERT INTO vocabulary (user_id, word, translation, interval, level, fav, ef, reps) "
@@ -54,7 +55,7 @@ async def test_export_reads_only_selected_columns(patch_db_pool):
 
 @pytest.mark.asyncio
 async def test_import_sql_is_valid(patch_db_pool):
-    async with main.db_pool.acquire() as c:
+    async with runtime.db_pool.acquire() as c:
         await c.execute("DELETE FROM vocabulary WHERE user_id = $1", UID)
 
     result = await main.import_vocabulary(
@@ -73,10 +74,10 @@ async def test_stats_and_report_on_clean_schema(patch_db_pool):
 
 @pytest.mark.asyncio
 async def test_reset_srs_updates_existing_columns(patch_db_pool):
-    async with main.db_pool.acquire() as c:
+    async with runtime.db_pool.acquire() as c:
         await c.execute(
             "UPDATE vocabulary SET interval=0, ef=2.5, reps=0, next_review=now() WHERE user_id=$1", UID
         )
-    async with main.db_pool.acquire() as c:
+    async with runtime.db_pool.acquire() as c:
         row = await c.fetchrow("SELECT interval, ef, reps FROM vocabulary WHERE user_id=$1 LIMIT 1", UID)
         assert row is not None and row["interval"] == 0

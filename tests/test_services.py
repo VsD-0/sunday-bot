@@ -6,6 +6,7 @@ import pytest
 
 import main
 from conftest import UID, FakeConn, FakeMessage, FakePool, run
+from core import runtime
 
 
 def test_init_db_applies_migrations_and_seed(monkeypatch):
@@ -22,7 +23,7 @@ def test_init_db_applies_migrations_and_seed(monkeypatch):
     monkeypatch.setattr(main.asyncpg, "create_pool", fake_pool)
     monkeypatch.setenv("DATABASE_URL", "postgresql://u:p@h:5432/d")
     run(main.init_db())
-    assert main.db_pool is not None
+    assert runtime.db_pool is not None
     assert any("feature_flags" in q for _, q, _ in conn.queries)
     if had_migrations:
         migrated.assert_awaited()
