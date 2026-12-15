@@ -54,6 +54,8 @@ class Settings(BaseSettings):
     # Прочее
     app_version: str = "1.0.0"
     direct_db_host: str = ""
+    log_format: str = "json"
+    log_level: str = "INFO"
 
     @field_validator("admin_ids", mode="before")
     @classmethod
@@ -81,6 +83,14 @@ class Settings(BaseSettings):
     def _sslmode(cls, v):
         v = v.strip() if isinstance(v, str) else v
         return v or "require"
+
+    @field_validator("log_format")
+    @classmethod
+    def _fmt(cls, v: str) -> str:
+        v = (v or "json").strip().lower()
+        if v not in ("json", "text"):
+            raise ValueError("log_format: json | text")
+        return v
 
 
 settings = Settings()

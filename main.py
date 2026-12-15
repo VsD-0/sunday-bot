@@ -48,7 +48,6 @@ from aiogram.types import (
     WebAppInfo,
 )
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
-from dotenv import load_dotenv
 from fastapi import (
     Depends,
     FastAPI,
@@ -104,8 +103,9 @@ from llm_prompts import (
     relations_prompt,
     wordday_prompt,
 )
+from logging_setup import request_id_var, setup_logging, user_id_var
 
-load_dotenv()
+setup_logging(settings)
 
 # Алиасы: код и тесты работают с модульными globals, значения приходят из Settings.
 BOT_TOKEN = settings.bot_token
@@ -126,7 +126,6 @@ RENDER_COMMIT = settings.render_git_commit
 
 def is_admin(user_id: int) -> bool:
     return user_id in ADMIN_IDS
-logging.basicConfig(level=logging.INFO)
 
 def _fix_ssl_env():  # pragma: no cover
     """Anaconda и перенесённые venv оставляют SSL_CERT_FILE на несуществующий файл —
@@ -690,6 +689,32 @@ async def metrics_middleware(request: Request, call_next):
         HTTP_REQUESTS.labels(method=request.method, endpoint=path, status=str(status)).inc()
         HTTP_LATENCY.labels(method=request.method, endpoint=path).observe(time.perf_counter() - start)
 
+@api.middleware("http")
+async def structured_request_log(request: Request, call_next):
+    rid = request.headers.get("X-Request-ID") or uuid.uuid4().hex[:16]
+    rid_tok = request_id_var.set(rid)
+    auth = request.headers.get("Authorization", "")
+    token = auth[7:] if auth.startswith("Bearer ") else request.headers.get("X-Session-Token", "")
+    uid = session_uid(token) if token else None
+    uid_tok = user_id_var.set(uid)
+    start = time.perf_counter()
+    try:
+        response = await call_next(request)
+    except Exception:
+        logging.exception("request failed", extra={
+            "event": "http.error", "method": request.method, "path": request.url.path})
+        raise
+    finally:
+        user_id_var.reset(uid_tok)
+        request_id_var.reset(rid_tok)
+    logging.info("request", extra={
+        "event": "http.request", "method": request.method, "path": request.url.path,
+        "status": response.status_code,
+        "duration_ms": round((time.perf_counter() - start) * 1000, 1),
+        "request_id": rid, "user_id": uid,
+    })
+    response.headers["X-Request-ID"] = rid
+    return response
 
 WEBHOOK_PATH = "/webhook"
 WEBHOOK_ALLOWED_UPDATES = ["message", "callback_query", "inline_query"]
@@ -863,6 +888,7 @@ async def require_user(request: Request, user_id: int | None = Query(None)) -> i
         token = auth[7:] if auth.startswith("Bearer ") else request.headers.get("X-Session-Token")
         if token:
             uid = verify_session_token(token)
+            user_id_var.set(uid)
             cache_session(token, uid)
             if uid is None:
                 raise HTTPException(status_code=401, detail="invalid or expired session")
@@ -1281,7 +1307,9 @@ async def session_beat(user_id: int, platform: str):
 
 @dp.update.outer_middleware()
 async def session_middleware(handler, event, data):
-    uid = None
+    uid = getattr(getattr(event, "from_user", None), "id", None)
+    if uid:
+        user_id_var.set(uid)
     if isinstance(event, types.Message) and event.from_user:
         uid = event.from_user.id
     elif isinstance(event, types.CallbackQuery) and event.from_user:
@@ -6376,7 +6404,7 @@ async def api_sentry_probe(user_id: int = Depends(require_user), mode: str = Que
 async def run_api():
     """Запускает FastAPI сервер."""
     port = PORT
-    config = uvicorn.Config(api, host="0.0.0.0", port=port, log_level="info")
+    config = uvicorn.Config(api, host="0.0.0.0", port=port, log_config=None, access_log=False)
     server = uvicorn.Server(config)
     await server.serve()
 
