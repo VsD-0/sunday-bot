@@ -2,6 +2,7 @@ from datetime import UTC, datetime, timedelta
 
 import main
 from conftest import run
+from core import bot_app
 
 
 def test_save_message_writes_history(conn):
@@ -127,7 +128,7 @@ def test_achievements_unlock_notifies(conn, monkeypatch):
     from unittest.mock import AsyncMock
 
     sent = AsyncMock()
-    monkeypatch.setattr(main.bot, "send_message", sent)
+    monkeypatch.setattr(bot_app.bot, "send_message", sent)
     conn.fetch_result = []
     conn.fetchval_result = 100
     res = run(main.evaluate_achievements(1))

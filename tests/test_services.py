@@ -6,7 +6,7 @@ import pytest
 
 import main
 from conftest import UID, FakeConn, FakeMessage, FakePool, run
-from core import runtime
+from core import bot_app, runtime
 
 
 def test_init_db_applies_migrations_and_seed(monkeypatch):
@@ -142,7 +142,7 @@ def test_safe_feed_swallows(monkeypatch):
     async def boom(*a, **kw):
         raise RuntimeError("x")
 
-    monkeypatch.setattr(main.dp, "feed_update", boom)
+    monkeypatch.setattr(bot_app.dp, "feed_update", boom)
     run(main._safe_feed(None))
 
 

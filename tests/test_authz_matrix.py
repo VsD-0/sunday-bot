@@ -3,6 +3,7 @@ from fastapi.testclient import TestClient
 
 import main
 from conftest import UID
+from core import api_app
 
 ADMIN_GET = ["/api/monitor/status", "/api/monitor/ratelimit", "/api/flags", "/api/sentry-probe"]
 USER_GET = ["/api/vocabulary", "/api/stats", "/api/skills", "/api/achievements",
@@ -11,7 +12,7 @@ USER_GET = ["/api/vocabulary", "/api/stats", "/api/skills", "/api/achievements",
 @pytest.fixture
 def strict_client(client):
     """Убирает override, чтобы тестировать настоящую логику require_user."""
-    main.api.dependency_overrides.clear()
+    api_app.api.dependency_overrides.clear()
     yield client
 
 @pytest.mark.parametrize("path", ADMIN_GET)
@@ -26,8 +27,8 @@ def test_user_id_mismatch_forbidden(strict_client, path):
 
 @pytest.mark.parametrize("path", USER_GET)
 def test_anonymous_rejected(conn, path):
-    main.api.dependency_overrides.clear()
-    with TestClient(main.api) as anon:
+    api_app.api.dependency_overrides.clear()
+    with TestClient(api_app.api) as anon:
         assert anon.get(path).status_code == 401
 
 def test_tampered_init_data_rejected(strict_client):

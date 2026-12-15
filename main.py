@@ -32,7 +32,7 @@ from urllib.parse import parse_qsl, quote, urlparse
 import asyncpg
 import edge_tts
 import uvicorn
-from aiogram import Bot, Dispatcher, F, types
+from aiogram import F, types
 from aiogram.exceptions import TelegramBadRequest
 from aiogram.filters import Command, CommandStart, StateFilter
 from aiogram.fsm.context import FSMContext
@@ -45,10 +45,8 @@ from aiogram.types import (
     ReplyKeyboardMarkup,
     WebAppInfo,
 )
-from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from fastapi import (
     Depends,
-    FastAPI,
     File,
     Form,
     HTTPException,
@@ -89,6 +87,8 @@ from api_schemas import (
 )
 from config import settings
 from core import runtime
+from core.api_app import api  # <-- экземпляр FastAPI приходит из core
+from core.bot_app import bot, dp
 from core.calendar import holiday_date, holiday_today, next_holiday  # noqa: F401
 from core.media import (  # noqa: F401
     drama_scene_lookup,
@@ -129,6 +129,7 @@ from core.particles import (  # noqa: F401
     particle_correct_form,
     particle_explanation,
 )
+from core.scheduler_app import scheduler
 from core.scoring import (  # noqa: F401
     accuracy_score,
     challenge_payload,
@@ -277,6 +278,131 @@ CLIENT_ERR_LIMIT = 20
 CLIENT_ERR_WINDOW = 300
 runtime._client_err_hits: dict = {}
 
+api.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],
+    allow_origin_regex=r"https://[a-z0-9-]+\.(pages\.dev|workers\.dev)",
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+api.add_middleware(GZipMiddleware, minimum_size=500)
+
+@api.middleware("http")
+async def rate_limit_middleware(request: Request, call_next):
+    path = request.url.path
+    if request.method == "OPTIONS" or not path.startswith("/api/") or path in ("/api/health",):
+        return await call_next(request)
+    if path == "/health" or path == "/webhook":
+        return await call_next(request)
+    ip = (request.headers.get("x-forwarded-for", "").split(",")[0].strip()
+          or (request.client.host if request.client else "unknown"))
+    token = request.headers.get("Authorization", "")
+    if token.startswith("Bearer "):
+        token = token[7:]
+    uid = session_uid(token) if token else None
+    bucket = bucket_for(path)
+    if bucket == "auth":
+        key = f"ip:{ip}"
+    elif uid:
+        key = f"u:{uid}"
+        if is_admin(uid):
+            return await call_next(request)
+    else:
+        key = f"ip:{ip}"
+        bucket = "public"
+    limit, window = RATE_LIMITS[bucket]
+    ok, retry, remaining = rate_check(key, bucket, limit, window)
+    if not ok:
+        return JSONResponse(
+            {"error": "rate_limited", "retry_after": retry},
+            status_code=429,
+            headers={"Retry-After": str(retry), "X-RateLimit-Limit": str(limit),
+                     "X-RateLimit-Remaining": "0"},
+        )
+    response = await call_next(request)
+    response.headers["X-RateLimit-Limit"] = str(limit)
+    response.headers["X-RateLimit-Remaining"] = str(remaining)
+    return response
+
+@api.middleware("http")
+async def metrics_middleware(request: Request, call_next):
+    path = request.url.path
+    if path == "/metrics":
+        return await call_next(request)
+    start = time.perf_counter()
+    status = 500
+    try:
+        response = await call_next(request)
+        status = response.status_code
+        return response
+    finally:
+        HTTP_REQUESTS.labels(method=request.method, endpoint=path, status=str(status)).inc()
+        HTTP_LATENCY.labels(method=request.method, endpoint=path).observe(time.perf_counter() - start)
+
+@api.middleware("http")
+async def structured_request_log(request: Request, call_next):
+    rid = request.headers.get("X-Request-ID") or uuid.uuid4().hex[:16]
+    rid_tok = request_id_var.set(rid)
+    auth = request.headers.get("Authorization", "")
+    token = auth[7:] if auth.startswith("Bearer ") else request.headers.get("X-Session-Token", "")
+    uid = session_uid(token) if token else None
+    uid_tok = user_id_var.set(uid)
+    start = time.perf_counter()
+    try:
+        response = await call_next(request)
+    except Exception:
+        logging.exception("request failed", extra={
+            "event": "http.error", "method": request.method, "path": request.url.path})
+        raise
+    finally:
+        user_id_var.reset(uid_tok)
+        request_id_var.reset(rid_tok)
+    logging.info("request", extra={
+        "event": "http.request", "method": request.method, "path": request.url.path,
+        "status": response.status_code,
+        "duration_ms": round((time.perf_counter() - start) * 1000, 1),
+        "request_id": rid, "user_id": uid,
+    })
+    response.headers["X-Request-ID"] = rid
+    return response
+
+@api.middleware("http")
+async def sentry_request_context(request: Request, call_next):
+    if not runtime.SENTRY_ENABLED:
+        return await call_next(request)
+    import sentry_sdk
+    with sentry_sdk.isolation_scope() as scope:
+        uid = request.query_params.get("user_id")
+        if uid:
+            scope.set_tag("user_id", uid[:64])
+        scope.set_tag("endpoint", request.url.path[:120])
+        return await call_next(request)
+
+async def require_user(request: Request, user_id: int | None = Query(None)) -> int:
+    """Личность только из initData или сессии; query user_id лишь сверяется."""
+    uid = None
+    init_data = request.headers.get("X-Telegram-Init-Data")
+    if init_data:
+        try:
+            uid = validate_init_data(init_data)["user_id"]
+        except ValueError as e:
+            raise HTTPException(status_code=401, detail=f"invalid initData: {e}")
+    if uid is None:
+        auth = request.headers.get("Authorization", "")
+        token = auth[7:] if auth.startswith("Bearer ") else request.headers.get("X-Session-Token")
+        if token:
+            uid = verify_session_token(token)
+            user_id_var.set(uid)
+            cache_session(token, uid)
+            if uid is None:
+                raise HTTPException(status_code=401, detail="invalid or expired session")
+    if uid is None:
+        raise HTTPException(status_code=401, detail="auth_required")
+    if user_id is not None and user_id != uid:
+        raise HTTPException(status_code=403, detail="user_id mismatch")
+    return uid
 
 def _sentry_before_send(event, hint):
     try:
@@ -665,13 +791,6 @@ async def refresh_db_metrics(force: bool = False):
         logging.error(f"metrics refresh: {e}")
 
 # ============================================
-# 1. КОНФИГУРАЦИЯ
-# ============================================
-bot = Bot(token=BOT_TOKEN)
-dp = Dispatcher()
-scheduler = AsyncIOScheduler()
-
-# ============================================
 # A/B ФЛАГИ: постепенная раскатка фич
 # ============================================
 FLAGS_TTL = 60
@@ -708,11 +827,6 @@ async def flag_enabled(user_id: int, key: str, default: bool = False) -> bool:
         pass
     return variant
 
-# ============================================
-# 2. FASTAPI (Mini App)
-# ============================================
-api = FastAPI()
-
 class _NoTelemetry:
     """Заглушка нативной телеметрии FastAPI 0.165.x.
     Поддерживает и новый API (.enabled()), и старый (async-вызов)."""
@@ -723,96 +837,6 @@ class _NoTelemetry:
 
 if hasattr(api, "_native_telemetry"):
     api._native_telemetry = _NoTelemetry()
-
-api.add_middleware(
-    CORSMiddleware,
-    allow_origins=["*"],
-    allow_origin_regex=r"https://[a-z0-9-]+\.(pages\.dev|workers\.dev)",
-    allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
-)
-
-api.add_middleware(GZipMiddleware, minimum_size=500)
-
-@api.middleware("http")
-async def rate_limit_middleware(request: Request, call_next):
-    path = request.url.path
-    if request.method == "OPTIONS" or not path.startswith("/api/") or path in ("/api/health",):
-        return await call_next(request)
-    if path == "/health" or path == "/webhook":
-        return await call_next(request)
-    ip = (request.headers.get("x-forwarded-for", "").split(",")[0].strip()
-          or (request.client.host if request.client else "unknown"))
-    token = request.headers.get("Authorization", "")
-    if token.startswith("Bearer "):
-        token = token[7:]
-    uid = session_uid(token) if token else None
-    bucket = bucket_for(path)
-    if bucket == "auth":
-        key = f"ip:{ip}"
-    elif uid:
-        key = f"u:{uid}"
-        if is_admin(uid):
-            return await call_next(request)
-    else:
-        key = f"ip:{ip}"
-        bucket = "public"
-    limit, window = RATE_LIMITS[bucket]
-    ok, retry, remaining = rate_check(key, bucket, limit, window)
-    if not ok:
-        return JSONResponse(
-            {"error": "rate_limited", "retry_after": retry},
-            status_code=429,
-            headers={"Retry-After": str(retry), "X-RateLimit-Limit": str(limit),
-                     "X-RateLimit-Remaining": "0"},
-        )
-    response = await call_next(request)
-    response.headers["X-RateLimit-Limit"] = str(limit)
-    response.headers["X-RateLimit-Remaining"] = str(remaining)
-    return response
-
-@api.middleware("http")
-async def metrics_middleware(request: Request, call_next):
-    path = request.url.path
-    if path == "/metrics":
-        return await call_next(request)
-    start = time.perf_counter()
-    status = 500
-    try:
-        response = await call_next(request)
-        status = response.status_code
-        return response
-    finally:
-        HTTP_REQUESTS.labels(method=request.method, endpoint=path, status=str(status)).inc()
-        HTTP_LATENCY.labels(method=request.method, endpoint=path).observe(time.perf_counter() - start)
-
-@api.middleware("http")
-async def structured_request_log(request: Request, call_next):
-    rid = request.headers.get("X-Request-ID") or uuid.uuid4().hex[:16]
-    rid_tok = request_id_var.set(rid)
-    auth = request.headers.get("Authorization", "")
-    token = auth[7:] if auth.startswith("Bearer ") else request.headers.get("X-Session-Token", "")
-    uid = session_uid(token) if token else None
-    uid_tok = user_id_var.set(uid)
-    start = time.perf_counter()
-    try:
-        response = await call_next(request)
-    except Exception:
-        logging.exception("request failed", extra={
-            "event": "http.error", "method": request.method, "path": request.url.path})
-        raise
-    finally:
-        user_id_var.reset(uid_tok)
-        request_id_var.reset(rid_tok)
-    logging.info("request", extra={
-        "event": "http.request", "method": request.method, "path": request.url.path,
-        "status": response.status_code,
-        "duration_ms": round((time.perf_counter() - start) * 1000, 1),
-        "request_id": rid, "user_id": uid,
-    })
-    response.headers["X-Request-ID"] = rid
-    return response
 
 WEBHOOK_PATH = "/webhook"
 WEBHOOK_ALLOWED_UPDATES = ["message", "callback_query", "inline_query"]
@@ -957,32 +981,6 @@ def verify_session_token(token: str) -> int | None:
         return int(uid_s)
     except Exception:
         return None
-
-
-async def require_user(request: Request, user_id: int | None = Query(None)) -> int:
-    """Личность только из initData или сессии; query user_id лишь сверяется."""
-    uid = None
-    init_data = request.headers.get("X-Telegram-Init-Data")
-    if init_data:
-        try:
-            uid = validate_init_data(init_data)["user_id"]
-        except ValueError as e:
-            raise HTTPException(status_code=401, detail=f"invalid initData: {e}")
-    if uid is None:
-        auth = request.headers.get("Authorization", "")
-        token = auth[7:] if auth.startswith("Bearer ") else request.headers.get("X-Session-Token")
-        if token:
-            uid = verify_session_token(token)
-            user_id_var.set(uid)
-            cache_session(token, uid)
-            if uid is None:
-                raise HTTPException(status_code=401, detail="invalid or expired session")
-    if uid is None:
-        raise HTTPException(status_code=401, detail="auth_required")
-    if user_id is not None and user_id != uid:
-        raise HTTPException(status_code=403, detail="user_id mismatch")
-    return uid
-
 
 @api.post("/api/auth")
 async def auth_telegram(req: AuthRequest):
@@ -4549,7 +4547,6 @@ def verify_webhook_secret(header: str) -> bool:
         return True
     return hmac.compare_digest(header or "", WEBHOOK_SECRET)
 
-
 async def _safe_feed(update: types.Update):
     try:
         await dp.feed_update(bot, update)
@@ -5424,19 +5421,6 @@ async def send_seasonal_push():
 # ============================================
 # SENTRY: интеграции приложения
 # ============================================
-@api.middleware("http")
-async def sentry_request_context(request: Request, call_next):
-    if not runtime.SENTRY_ENABLED:
-        return await call_next(request)
-    import sentry_sdk
-    with sentry_sdk.isolation_scope() as scope:
-        uid = request.query_params.get("user_id")
-        if uid:
-            scope.set_tag("user_id", uid[:64])
-        scope.set_tag("endpoint", request.url.path[:120])
-        return await call_next(request)
-
-
 @dp.errors()
 async def sentry_tg_error(event: types.ErrorEvent):
     uid = None

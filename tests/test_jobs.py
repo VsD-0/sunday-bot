@@ -3,7 +3,7 @@ from unittest.mock import AsyncMock
 
 import main
 from conftest import run
-from core import runtime
+from core import bot_app, runtime
 
 
 def local_hour(offset=3):
@@ -28,7 +28,7 @@ def test_watchdog_counts_failures(conn):
 
 def test_daily_reminder_sends_once(conn, monkeypatch):
     sent = AsyncMock()
-    monkeypatch.setattr(main.bot, "send_message", sent)
+    monkeypatch.setattr(bot_app.bot, "send_message", sent)
     conn.fetch_result = [{
         "user_id": 1, "tz_offset": 3, "reminder_hour": local_hour(),
         "reminders_enabled": True, "last_notified": None,
@@ -42,7 +42,7 @@ def test_daily_reminder_sends_once(conn, monkeypatch):
 
 def test_daily_reminder_skips_other_hour(conn, monkeypatch):
     sent = AsyncMock()
-    monkeypatch.setattr(main.bot, "send_message", sent)
+    monkeypatch.setattr(bot_app.bot, "send_message", sent)
     conn.fetch_result = [{
         "user_id": 1, "tz_offset": 3, "reminder_hour": (local_hour() + 5) % 24,
         "reminders_enabled": True, "last_notified": None,
@@ -75,7 +75,7 @@ def test_audio_repeats_job(conn, monkeypatch):
 
 def test_seasonal_push_silent_on_ordinary_day(conn, monkeypatch):
     sent = AsyncMock()
-    monkeypatch.setattr(main.bot, "send_message", sent)
+    monkeypatch.setattr(bot_app.bot, "send_message", sent)
     conn.fetch_result = [{"user_id": 1, "tz_offset": 3}]
     monkeypatch.setattr(main, "holiday_today", lambda day: None)
     run(main.send_seasonal_push())

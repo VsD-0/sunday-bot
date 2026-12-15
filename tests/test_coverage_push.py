@@ -6,7 +6,7 @@ import pytest
 
 import main
 from conftest import UID, FakeMessage, FakeState, run
-from core import runtime
+from core import bot_app, runtime
 
 
 class FrozenSunday(datetime):
@@ -186,12 +186,12 @@ def test_run_api_port_and_main_branches(monkeypatch):
     monkeypatch.setattr(main, "run_api", AsyncMock())
     monkeypatch.setattr(main, "scheduler", SimpleNamespace(
         add_job=lambda *a, **k: None, start=lambda: None, running=False))
-    monkeypatch.setattr(main.bot, "set_webhook", AsyncMock())
-    monkeypatch.setattr(main.bot, "delete_webhook", AsyncMock())
-    monkeypatch.setattr(main.dp, "start_polling", AsyncMock())
+    monkeypatch.setattr(bot_app.bot, "set_webhook", AsyncMock())
+    monkeypatch.setattr(bot_app.bot, "delete_webhook", AsyncMock())
+    monkeypatch.setattr(bot_app.dp, "start_polling", AsyncMock())
     monkeypatch.setattr(main, "USE_WEBHOOK", True)
     run(main.main())
-    main.bot.set_webhook.assert_awaited()
+    bot_app.bot.set_webhook.assert_awaited()
     monkeypatch.setattr(main, "USE_WEBHOOK", False)
     run(main.main())
-    main.dp.start_polling.assert_awaited()
+    bot_app.dp.start_polling.assert_awaited()

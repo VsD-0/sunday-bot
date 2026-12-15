@@ -18,7 +18,10 @@ os.environ.setdefault("BOT_TOKEN", "123456789:CIdummytoken0123456789")
 os.environ.setdefault("GROQ_API_KEY", "gsk_CIdummy0123456789abcdefghijklmnop")
 
 import main  # noqa: E402
-from core import runtime  # noqa: E402
+from core import (  # noqa: E402
+    bot_app,
+    runtime,
+)
 
 # httpx2/openai читают SSL_CERT_FILE из окружения; если он указывает на
 # несуществующий файл (conda/VPN), импорт main падает. Подменяем на certifi.
@@ -165,14 +168,13 @@ def conn(monkeypatch):
 def client(conn, monkeypatch, _clean_global_state):
     from fastapi.testclient import TestClient
 
-    # Генерируем настоящий валидный токен сессии, который пройдет проверку в require_user
     token, _ = main.make_session_token(UID)
 
     monkeypatch.setattr(main, "ADMIN_IDS", {UID})
     main.api.dependency_overrides[main.require_user] = lambda: UID
-    main.cache_session(token, UID)
+    main.cache_session(token, UID)  # <-- используем token
 
-    with TestClient(main.api, headers={"Authorization": f"Bearer {token}"}) as c:
+    with TestClient(main.api, headers={"Authorization": f"Bearer {token}"}) as c:  # <-- используем token
         yield c
 
     main.api.dependency_overrides.clear()
@@ -246,7 +248,7 @@ class FakeMessage:
         self.text = text
         self.from_user = SimpleNamespace(id=uid, first_name="Dima", full_name="Dima")
         self.chat = SimpleNamespace(id=chat_id if chat_id is not None else uid, type=chat_type)
-        self.bot = bot if bot is not None else main.bot
+        self.bot = bot if bot is not None else bot_app.bot
         self.voice = SimpleNamespace(file_id="v1")
         self.answers, self.voices, self.photos, self.markups, self.edits = [], [], [], [], []
 

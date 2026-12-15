@@ -6,7 +6,7 @@ import pytest
 import main
 from api_schemas import SetLevelRequest, SetRelationsRequest
 from conftest import UID, FakeInlineQuery, FakeMessage, FakeState, run
-from core import runtime
+from core import bot_app, runtime
 
 
 @pytest.mark.parametrize("dsn,frag", [
@@ -232,7 +232,7 @@ def test_voice_handler_repeat_and_error(tg, conn, monkeypatch):
     m.bot = tg
     run(main.voice_command_handler(m, FakeState({"korean": "물"})))
     assert m.voices
-    monkeypatch.setattr(main.bot, "get_file", AsyncMock(side_effect=RuntimeError("x")))
+    monkeypatch.setattr(bot_app.bot, "get_file", AsyncMock(side_effect=RuntimeError("x")))
     bad = FakeMessage()
     bad.bot = tg
     run(main.voice_command_handler(bad, FakeState()))
