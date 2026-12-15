@@ -87,3 +87,7 @@ def test_sslmode_blank_falls_back():
 def test_release_fallback_chain():
     s = make(render_git_commit="abcdef1234567890")
     assert (s.sentry_release or s.render_git_commit[:7] or "dev") == "abcdef1"
+
+def test_log_format_rejects_unknown():
+    with pytest.raises(ValidationError):
+        Settings(_env_file=None, log_format="xml")

@@ -17,14 +17,12 @@ import hmac
 import io
 import json
 import logging
-import math
 import os
 import random
 import re
 import sys
 import tempfile
 import time
-import unicodedata
 import uuid
 from collections import defaultdict, deque
 from contextlib import contextmanager
@@ -90,10 +88,117 @@ from api_schemas import (
     VideoPinRequest,
 )
 from config import settings
+from core.calendar import holiday_date, holiday_today, next_holiday  # noqa: F401
+from core.media import (  # noqa: F401
+    drama_scene_lookup,
+    is_youtube_url,
+    lesson_url,
+    youtube_search_url,
+)
+from core.misc import (  # noqa: F401
+    clamp_level,
+    flag_bucket,
+    flag_decision,
+    group_pool,
+    guess_topic,
+    llm_cache_key,
+    make_circle_code,
+    match_context,
+    match_voice_command,
+    ordinal_of_token,
+    select_audio_words,
+)
+from core.parsers import (  # noqa: F401
+    _parse_import_word,
+    format_relations,
+    format_word_list,
+    parse_dialog_reply,
+    parse_examples_payload,
+    parse_random_filters,
+    parse_relations,
+    parse_relations_payload,
+    parse_senses,
+    parse_word_list,
+    parse_wordday_payload,
+    relations_to_text,
+)
+from core.particles import (  # noqa: F401
+    build_particle_item,
+    make_listening_options,
+    particle_correct_form,
+    particle_explanation,
+)
+from core.scoring import (  # noqa: F401
+    accuracy_score,
+    challenge_payload,
+    compute_xp,
+    exam_grade,
+    exam_percent,
+    fmt_duration,
+    forecast_days,
+    pron_skill_score,
+)
+from core.srs import (  # noqa: F401
+    EF_MAX,
+    EF_MIN,
+    FAST_MS,
+    INTERVAL_CAP,
+    MID_MS,
+    compute_quality,
+    is_mistake,
+    match_quality,
+    sm2_next,
+)
+from core.text import (  # noqa: F401
+    HANGUL,
+    HANGUL_RE,
+    extract_voice,
+    levenshtein,
+    normalize_hangul,
+    strip_model_tags,
+    strip_tts_garbage,
+    syllable_accuracy,
+    to_html,
+    word_has_final,
+)
+from data.content import (  # noqa: F401
+    _TOPIC_SEED_LOOKUP,
+    AUDIO_WORDS_COUNT,
+    CHALLENGE_GOAL,
+    CHALLENGE_POINTS_PER_TASK,
+    CIRCLE_CODE_CHARS,
+    CONTEXT_CUES,
+    CULTURE_SEED,
+    DIALOG_SCENARIOS,
+    DICTATION_POOL,
+    DRAMA_PACKS,
+    HOLIDAY_CALENDAR,
+    HOLIDAY_FIXED,
+    HOLIDAYS,
+    HOMONYMS,
+    IMPORT_MAX_WORDS,
+    INLINE_SEED,
+    LEVEL_SEED,
+    LISTENING_PHRASES,
+    ORDINAL_WORDS,
+    PARTICLE_PAIRS,
+    PARTICLE_ROLE_RU,
+    PARTICLE_SEED_NOUNS,
+    PARTICLE_TEMPLATES,
+    SPEECH_LABELS,
+    TOPIC_ALIASES,
+    TOPIC_KEYWORDS,
+    TOPICS,
+    VIDEO_CHANNELS,
+    VIDEO_LESSONS,
+    VOICE_NEXT,
+    VOICE_REPEAT,
+    VOICE_STOP,
+    VOICE_TRANSLATE,
+    WORD_PACKS,
+)
 from llm_prompts import (
-    CORR_PREFIX,
     REGEN_NO_HANGUL_PROMPT,
-    RU_PREFIX,
     SYSTEM_PROMPT,
     culture_prompt,
     dialog_system_prompt,
@@ -572,16 +677,8 @@ FLAGS_TTL = 60
 _flags_cache = {"ts": 0.0, "data": {}}
 
 
-def flag_bucket(user_id: int, key: str) -> int:
-    """Стабильный бакет 0..99: один пользователь всегда в одной группе."""
-    return int(hashlib.sha256(f"{user_id}:{key}".encode()).hexdigest(), 16) % 100
 
 
-def flag_decision(enabled: bool, rollout: int, bucket: int) -> bool:
-    if not enabled:
-        return False
-    rollout = max(0, min(100, int(rollout)))
-    return bucket < rollout
 
 
 async def load_flags(force: bool = False) -> dict:
@@ -745,20 +842,8 @@ async def get_version():
 # Глобальный пул подключений к Supabase
 db_pool = None
 
-CHALLENGE_GOAL = 3
-CHALLENGE_POINTS_PER_TASK = 10
 
 
-def challenge_payload(completed, day: date) -> dict:
-    """Единый формат ответа челленджа для API и напоминаний."""
-    completed = max(0, min(int(completed or 0), CHALLENGE_GOAL))
-    return {
-        "day": day.isoformat(),
-        "completed": completed,
-        "points": completed * CHALLENGE_POINTS_PER_TASK,
-        "goal": CHALLENGE_GOAL,
-        "done": completed >= CHALLENGE_GOAL,
-    }
 
 
 async def user_local_day(conn, user_id: int) -> date:
@@ -1061,13 +1146,6 @@ async def transcribe_bytes(data: bytes, filename: str, language: str | None = "k
         logging.error(f"stt: {e}")
         return ""
 
-def syllable_accuracy(target: str, spoken: str) -> float:
-    t = normalize_hangul(target)
-    s = normalize_hangul(spoken)
-    if not t or not s:
-        return 0.0
-    d = levenshtein(t, s)
-    return max(0.0, 1 - d / max(len(t), len(s)))
 
 
 @api.post("/api/pronunciation/compare")
@@ -1233,12 +1311,6 @@ async def mastered_pace(user_id: int) -> tuple[float, int, str]:
         return added / 28.0, 28, "estimate"
 
 
-def forecast_days(mastered: int, goal: int, pace: float):
-    if mastered >= goal:
-        return 0
-    if pace <= 0:
-        return None
-    return math.ceil((goal - mastered) / pace)
 
 
 async def forecast_line(user_id: int) -> str:
@@ -1267,15 +1339,6 @@ async def forecast_line(user_id: int) -> str:
 SESSION_GAP = timedelta(minutes=10)
 
 
-def fmt_duration(seconds: int) -> str:
-    seconds = int(seconds or 0)
-    h, rem = divmod(seconds, 3600)
-    m, s = divmod(rem, 60)
-    if h:
-        return f"{h} ч {m} мин"
-    if m:
-        return f"{m} мин"
-    return f"{s} с"
 
 
 async def session_beat(user_id: int, platform: str):
@@ -1346,20 +1409,8 @@ async def session_stats(user_id: int = Depends(require_user)):
     }
 
 # --- Радар навыков ---
-def accuracy_score(correct: int, attempts: int, vol_cap: int) -> int:
-    if not attempts:
-        return 0
-    acc = correct / attempts * 100
-    vol = min(attempts, vol_cap) / vol_cap * 100
-    return round(acc * 0.7 + vol * 0.3)
 
 
-def pron_skill_score(points: int, attempts: int) -> int:
-    if not attempts:
-        return 0
-    avg = points / attempts
-    vol = min(attempts, 10) / 10 * 100
-    return round(avg * 0.8 + vol * 0.2)
 
 
 async def bump_skill(user_id: int, skill: str, correct: bool | None = None, score: int | None = None):
@@ -1514,15 +1565,10 @@ async def evaluate_achievements(user_id: int) -> list[dict]:
     return results
 
 # --- Рейтинг среди друзей ---
-CIRCLE_CODE_CHARS = "ABCDEFGHJKMNPQRSTUVWXYZ23456789"
 
 
-def make_circle_code() -> str:
-    return "".join(random.choices(CIRCLE_CODE_CHARS, k=6))
 
 
-def compute_xp(learned: int, total_actions: int, ach: int, perfect: int) -> int:
-    return learned * 5 + total_actions + ach * 10 + perfect * 5
 
 
 @api.post("/api/circles/create")
@@ -1723,33 +1769,6 @@ async def telegram_webhook(request: Request):
 # ============================================
 # КУЛЬТУРНЫЕ ЗАМЕТКИ (этикет, уровни вежливости)
 # ============================================
-SPEECH_LABELS = {
-    "formal": "формальный (합쇼체)",
-    "polite": "вежливый (해요체)",
-    "casual": "неформальный (반말/해체)",
-    "mixed": "зависит от контекста",
-}
-CULTURE_SEED = {
-    "안녕하세요": ("polite", "Универсальное вежливое приветствие: к старшим, незнакомым, коллегам, в любое время суток. В официальной обстановке (новости, презентации) формальнее 안녕하십니까."),
-    "감사합니다": ("polite", "Вежливая благодарность старшим и незнакомым. Другу или младшему можно 고마워 (неформально). В письменной официальной речи 감사합니다 уместно всегда."),
-    "사랑해": ("casual", "Признание на 반말 — только партнёру, близким, детям. Вежливо 사랑해요, формально 사랑합니다. Незнакомому или старшему так не говорят."),
-    "미안해": ("casual", "Извинение между друзьями/младшими. Старшим и в сервисе 미안합니다 или 죄송합니다 (формальнее и уважительнее)."),
-    "주세요": ("polite", "Вежливая просьба «дайте/сделайте»: к персоналу, старшим, незнакомым. Другу можно 줘. очень вежливо 주십시오."),
-    "오빠": ("mixed", "Девушка зовёт старшего брата/близкого старшего парня. В дорамах — романтический оттенок. К незнакомому старшему мужчине официально не используют."),
-    "언니": ("mixed", "Девушка зовёт старшую сестру/близкую старшую подругу. Мужчина в той же роли скажет 누나."),
-    "누나": ("mixed", "Парень зовёт старшую сестру/близкую старшую подругу. Женщина в той же роли скажет 언니."),
-    "형": ("mixed", "Парень зовёт старшего брата/близкого старшего друга. Женщина в той же роли скажет 오빠."),
-    "선배": ("polite", "Обращение к старшему по учёбе/работе (сонбэ). Уважительно, нейтрально-вежливо; к нему добавляют 님 (선배님) для большей почтительности."),
-    "입니다": ("formal", "Формальный стиль 합쇼체: бизнес, новости, презентации, официальные объявления. К друзьям звучит сухо и дистанцированно."),
-    "이에요": ("polite", "Вежливый 해요체 после согласного (예요 после гласного): повседневное общение с незнакомыми и старшими без излишней официальности."),
-    "이야": ("casual", "Неформальная связка после согласного (야 после гласного): только друзья, младшие, близкие. К старшим — табу."),
-    "반말": ("casual", "Неформальная речь без 요: друзья-ровесники, младшие, или по взаимной договорённости. Переход на 반말 со старшим без разрешения — грубость."),
-    "존댓말": ("polite", "Вежливая речь с 요/습니다: старшие, незнакомые, работа, сервис. Безопасный выбор по умолчанию для новичка."),
-    "어서 오세요": ("polite", "Приветствие гостей в магазине/кафе/дома («добро пожаловать»). От клиента не требуется; персонал говорит её первым."),
-    "수고하셨습니다": ("polite", "«Вы потрудились» — благодарность коллегам/старшим в конце работы или встречи. Младшему можно 수고했어."),
-    "잘 먹겠습니다": ("polite", "Говорят перед едой, чтобы поблагодарить того, кто приготовил/угощает. Вежливо и уместно в гостях и с семьёй."),
-    "잘 먹었습니다": ("polite", "Говорят после еды как благодарность за угощение. Вежливый вариант 잘 먹었습니다; другу 잘 먹었어."),
-}
 
 
 async def get_culture(word: str) -> dict:
@@ -1949,230 +1968,27 @@ async def api_culture(word: str = Query(...), user_id: int = Depends(require_use
 # ============================================
 # ВИДЕО-РАЗБОРЫ (курируемая подборка YouTube)
 # ============================================
-VIDEO_CHANNELS = {
-    "ttmik": {"name": "Talk To Me In Korean", "url": "https://www.youtube.com/@talktomeinkorean", "lang": "en"},
-    "koreanclass101": {"name": "KoreanClass101", "url": "https://www.youtube.com/@KoreanClass101", "lang": "en"},
-    "gobilly": {"name": "Go Billy Korean", "url": "https://www.youtube.com/@GoBillyKorean", "lang": "en"},
-    "ru": {"name": "Русскоязычные разборы", "url": "https://www.youtube.com/results?search_query=%D0%BA%D0%BE%D1%80%D0%B5%D0%B9%D1%81%D0%BA%D0%B8%D0%B9+%D1%8F%D0%B7%D1%8B%D0%BA+%D0%B3%D1%80%D0%B0%D0%BC%D0%BC%D0%B0%D1%82%D0%B8%D0%BA%D0%B0+%D1%80%D0%B0%D0%B7%D0%B1%D0%BE%D1%80", "lang": "ru"},
-}
-VIDEO_LESSONS = [
-    {"id": "topic-subject", "title": "은/는 vs 이/가 — тема и подлежащее", "level": 1, "channel": "ttmik",
-     "desc": "Главная путаница новичков: когда тема, когда подлежащее.", "query": "Korean 은 는 vs 이 가 topic subject particle explained"},
-    {"id": "object", "title": "을/를 — объектные частицы", "level": 1, "channel": "gobilly",
-     "desc": "Как маркировать объект действия и когда частицу опускают.", "query": "Korean 을 를 object particle explained"},
-    {"id": "place", "title": "에 vs 에서 — место и место действия", "level": 1, "channel": "ttmik",
-     "desc": "Статичное местоположение против места, где что-то происходит.", "query": "Korean 에 vs 에서 difference explained"},
-    {"id": "direction", "title": "(으)로 — направление и способ", "level": 2, "channel": "gobilly",
-     "desc": "«В/к/через» и «с помощью»: направление, инструмент, выбор.", "query": "Korean (으)로 particle direction means explained"},
-    {"id": "connect", "title": "-고 / -아서/어서 — соединение и причина", "level": 2, "channel": "ttmik",
-     "desc": "«И» против «потому что/и затем»: как не перепутать связки.", "query": "Korean 고 아서 어서 connective reason explained"},
-    {"id": "past", "title": "-았/었- — прошедшее время", "level": 1, "channel": "koreanclass101",
-     "desc": "Как строится прошедшее время и почему 았/었/였 меняются.", "query": "Korean past tense 았 었 explained"},
-    {"id": "future", "title": "-(으)ㄹ 거예요 — будущее и предположение", "level": 2, "channel": "gobilly",
-     "desc": "Планы и догадки: одна форма, два смысла.", "query": "Korean (으)ㄹ 거예요 future conjecture explained"},
-    {"id": "polite", "title": "-(으)세요 и вежливые окончания", "level": 1, "channel": "ttmik",
-     "desc": "Вежливые просьбы и уважение к собеседнику.", "query": "Korean (으)세요 honorific polite endings explained"},
-    {"id": "negation", "title": "안 / 못 — отрицание", "level": 2, "channel": "gobilly",
-     "desc": "«Не хочу/не делаю» против «не могу»: два отрицания.", "query": "Korean 안 못 negation explained"},
-    {"id": "want", "title": "-고 싶다 — желание", "level": 2, "channel": "koreanclass101",
-     "desc": "Как сказать «хочу сделать» и про третье лицо.", "query": "Korean 고 싶다 want explained"},
-    {"id": "suggest", "title": "-(으)ㄹ까요? — предложение и мнение", "level": 2, "channel": "ttmik",
-     "desc": "«Сделаем?» и «как думаешь?»: мягкие предложения.", "query": "Korean (으)ㄹ까요 suggestion explained"},
-    {"id": "prohibit", "title": "-지 마세요 — запрет", "level": 2, "channel": "gobilly",
-     "desc": "«Не делай»: вежливый и неформальный запрет.", "query": "Korean 지 마세요 prohibition explained"},
-    {"id": "but-because", "title": "-지만 / -(으)니까 — но и потому что", "level": 3, "channel": "ttmik",
-     "desc": "Противопоставление и причина с нюансом субъективности.", "query": "Korean 지만 니까 but because explained"},
-    {"id": "condition", "title": "-(으)면 — если", "level": 2, "channel": "koreanclass101",
-     "desc": "Условные предложения и «если бы».", "query": "Korean (으)면 conditional explained"},
-    {"id": "ability", "title": "-(으)ㄹ 수 있다/없다 — могу/не могу", "level": 2, "channel": "gobilly",
-     "desc": "Возможность и умение:.can / can't по-корейски.", "query": "Korean (으)ㄹ 수 있다 없다 can cannot explained"},
-    {"id": "obligation", "title": "-아/어야 하다 — должен", "level": 3, "channel": "ttmik",
-     "desc": "Обязанность и необходимость: «надо сделать».", "query": "Korean 아야 어야 하다 have to explained"},
-    {"id": "speech-levels", "title": "반말 vs 존댓말 — уровни речи", "level": 1, "channel": "ru",
-     "desc": "Когда можно на 반말 и почему 존댓말 — безопасный дефолт.", "query": "корейский 반말 존댓말 уровни вежливости разбор"},
-]
 
 
-def youtube_search_url(query: str) -> str:
-    return "https://www.youtube.com/results?search_query=" + quote(query)
 
-def is_youtube_url(url: str) -> bool:
-    try:
-        host = urlparse(url).netloc.lower()
-    except Exception:
-        return False
-    return host in ("youtube.com", "www.youtube.com", "m.youtube.com", "youtu.be", "www.youtu.be")
 
-def lesson_url(lesson: dict, pin: str | None) -> str:
-    return pin or youtube_search_url(lesson["query"])
 
 # ============================================
 # ПОДБОРКИ ПО ДОРАМАМ (словарь + контекст сцен)
 # ============================================
 # Реплики — учебные реконструкции по мотивам сцен (не дословные субтитры).
-DRAMA_PACKS = {
-    "crash": {
-        "title": "사랑의 불시착 · Crash Landing on You", "emoji": "🪂",
-        "desc": "Военный быт, граница, чеболи и швейцарские флешбэки.",
-        "words": [
-            ("불시착", "аварийная посадка", 3, "1 сер.", "비행기가 불시착했어요.", "Самолёт совершил аварийную посадку.", "Параплан Юн Се Ри садится в КНДР"),
-            ("장교", "офицер", 3, "1 сер.", "장교님, 도와주세요.", "Офицер, помогите.", "Ли Джон Хёк встречает Се Ри на границе"),
-            ("국경", "граница", 3, "2 сер.", "국경을 넘으면 안 돼요.", "Нельзя пересекать границу.", "Патруль у демилитаризованной зоны"),
-            ("소대", "взвод", 4, "3 сер.", "소대원들이 기다려요.", "Солдаты взвода ждут.", "Казарма, подчинённые Джон Хёка"),
-            ("밀수", "контрабанда", 4, "4 сер.", "밀수 물건을 숨겼어요.", "Спрятали контрабанду.", "Деревенский рынок и обыск"),
-            ("약혼", "помолвка", 3, "5 сер.", "약혼자가 있어요.", "У меня есть жених/невеста.", "Сеул, семья Се Ри говорит о свадьбе"),
-            ("재벌", "чеболь (богатый наследник)", 3, "6 сер.", "재벌 집안 이야기예요.", "Это история семьи чеболей.", "Совет директоров компании Се Ри"),
-            ("퇴원", "выписка из больницы", 3, "7 сер.", "내일 퇴원해요.", "Завтра выписываюсь.", "Больница, Джон Хёк после ранения"),
-            ("낙하산", "парашют", 3, "1 сер.", "낙하산이 안 펴져요.", "Парашют не раскрывается.", "Открывающая сцена полёта"),
-            ("스위스", "Швейцария", 2, "8 сер.", "스위스에서 처음 만났어요.", "Мы впервые встретились в Швейцарии.", "Флешбэк у озера"),
-        ],
-    },
-    "goblin": {
-        "title": "도깨비 · Guardian (Goblin)", "emoji": "🗡",
-        "desc": "Бессмертие, жнец смерти, судьба и первый снег.",
-        "words": [
-            ("도깨비", "доккэби (гоблин)", 3, "1 сер.", "도깨비가 돌아왔어요.", "Гоблин вернулся.", "Ким Син встречает Ын Тхак на мосту"),
-            ("저승사자", "жнец смерти", 3, "2 сер.", "저승사자가 왔어요.", "Пришёл жнец смерти.", "Чайная, где собираются умершие"),
-            ("불멸", "бессмертие", 4, "3 сер.", "불멸은 저주예요.", "Бессмертие — это проклятие.", "Син о своей награде-наказании"),
-            ("검", "меч", 3, "4 сер.", "검을 뽑을 사람이 필요해요.", "Нужен тот, кто вытащит меч.", "Легенда о мече в груди гоблина"),
-            ("신부", "невеста", 3, "5 сер.", "도깨비 신부예요.", "Я невеста гоблина.", "Ын Тхак видит меч"),
-            ("환생", "перерождение", 4, "6 сер.", "환생해서 다시 만나요.", "Переродимся и встретимся снова.", "Прошлая жизнь Сан и Ын Тхак"),
-            ("운명", "судьба", 2, "7 сер.", "운명을 바꿀 수 없어요.", "Судьбу не изменить.", "Жнец смерти о списках умерших"),
-            ("기억", "память", 2, "8 сер.", "기억을 지웠어요.", "Память стёрли.", "Прощание на крыше"),
-            ("소원", "желание", 3, "9 сер.", "소원을 말해 봐요.", "Скажи своё желание.", "Свечи и день рождения"),
-            ("첫눈", "первый снег", 2, "10 сер.", "첫눈이 와요.", "Идёт первый снег.", "Финальная встреча под снегом"),
-        ],
-    },
-    "secretary": {
-        "title": "김비서가 왜 그럴까 · Secretary Kim", "emoji": "💼",
-        "desc": "Офис, командировки, признание и корпоративные ужины.",
-        "words": [
-            ("비서", "секретарь", 2, "1 сер.", "비서가 왜 그럴까?", "Почему секретарь так поступает?", "Вице-президент о Ким Ми Со"),
-            ("부회장", "вице-президент", 4, "1 сер.", "부회장님, 회의예요.", "Вице-президент, совещание.", "Утренний брифинг в офисе"),
-            ("사표", "заявление об уходе", 4, "2 сер.", "사표를 낼게요.", "Я подам заявление об уходе.", "Ми Со решает уволиться"),
-            ("일정", "расписание", 3, "3 сер.", "오늘 일정이에요.", "Это расписание на сегодня.", "Планёрка с ассистентами"),
-            ("출장", "командировка", 3, "4 сер.", "출장 같이 가요.", "Поедем в командировку вместе.", "Поездка на курорт"),
-            ("보고", "доклад", 3, "5 сер.", "보고서 올렸어요.", "Доклад отправил.", "Отчёт о проекте"),
-            ("연애", "любовные отношения", 3, "6 сер.", "연애 하고 싶어요.", "Хочу отношений.", "Разговор о личном"),
-            ("고백", "признание", 2, "7 сер.", "고백할게요.", "Я признаюсь.", "Признание на крыше"),
-            ("오해", "недоразумение", 3, "8 сер.", "오해하지 마세요.", "Не поймите неправильно.", "Ссора из-за слухов"),
-            ("회식", "корпоративный ужин", 3, "9 сер.", "회식 가요.", "Идём на корпоратив.", "Ужин отдела после проекта"),
-        ],
-    },
-}
 
 
-def drama_scene_lookup(word: str):
-    w = (word or "").strip()
-    for did, d in DRAMA_PACKS.items():
-        for kr, ru, lv, ep, lkr, lru, sc in d["words"]:
-            if kr == w:
-                return {"drama_id": did, "drama_title": d["title"], "word": kr, "translation": ru,
-                        "level": lv, "episode": ep, "line_kr": lkr, "line_ru": lru, "scene": sc}
-    return None
 
 # ============================================
 # СЕЗОННЫЕ ТЕМЫ (Чусок, Соллаль, День детей)
 # ============================================
-HOLIDAYS = {
-    "chuseok": {
-        "title": "Чусок (추석)", "emoji": "🎑",
-        "date_desc": "15-й день 8-го лунного месяца (сент–окт)",
-        "desc": "Праздник урожая и полнолуния: семья, благодарение предкам и сонпхён.",
-        "greeting": {"kr": "추석 잘 보내세요!", "ru": "Хорошего Чусока!"},
-        "traditions": [
-            "Готовят 송편 — рисовые пирожки в форме полумесяца с кунжутом и бобами.",
-            "Проводят 차례 — поминальный обряд с едой для предков.",
-            "Ездят на 성묘 — убирают и посещают могилы предков.",
-            "Загадывают желание под 보름달 (полнолуние).",
-            "Водят хоровод 강강술래 и играют в народные игры.",
-        ],
-        "words": [
-            ("추석", "Чусок (праздник урожая)", 2), ("송편", "сонпхён (рисовые пирожки)", 3),
-            ("한복", "ханбок (традиционная одежда)", 2), ("차례", "чайле (поминальный обряд)", 4),
-            ("성묘", "сонмё (посещение могил предков)", 4), ("보름달", "полнолуние", 3),
-            ("소원", "желание", 3), ("수확", "урожай", 3), ("감사", "благодарность", 2),
-            ("강강술래", "кангансуллэ (хоровод)", 4), ("토끼", "кролик (лунный)", 2),
-            ("햅쌀", "рис нового урожая", 4),
-        ],
-    },
-    "seollal": {
-        "title": "Соллаль (설날)", "emoji": "🧧",
-        "date_desc": "1-й день 1-го лунного месяца (янв–фев)",
-        "desc": "Лунный Новый год: 떡국, поклоны 세배 и новогодние деньги.",
-        "greeting": {"kr": "새해 복 많이 받으세요!", "ru": "Много счастья в новом году!"},
-        "traditions": [
-            "Едят 떡국 — суп с рисовыми клёцками; считается, что с ним прибавляется год.",
-            "Младшие делают 세배 — глубокий поклон старшим.",
-            "Старшие дарят 세뱃돈 — новогодние деньги в конверте.",
-            "Говорят 덕담 — пожелания добра на год.",
-            "Играют в 윷놀이 и запускают воздушных змеев 연날리기.",
-        ],
-        "words": [
-            ("설날", "Соллаль (лунный Новый год)", 2), ("떡국", "ттоккук (суп с клёцками)", 3),
-            ("세배", "сэбэ (новогодний поклон)", 4), ("세뱃돈", "сэбэттон (новогодние деньги)", 4),
-            ("덕담", "токдам (пожелания)", 4), ("윷놀이", "ютнори (настольная игра)", 4),
-            ("연날리기", "ённаллиги (запуск змея)", 4), ("복", "счастье/удача", 2),
-            ("조상", "предки", 3), ("설빔", "новая одежда на Соллаль", 4),
-            ("까치", "сорока (вестник удачи)", 3), ("한복", "ханбок", 2),
-        ],
-    },
-    "children": {
-        "title": "День детей (어린이날)", "emoji": "🎈",
-        "date_desc": "5 мая (фиксированная дата)",
-        "desc": "День ребёнка: подарки, парки и время с семьёй.",
-        "greeting": {"kr": "어린이날 축하해요!", "ru": "С Днём детей!"},
-        "traditions": [
-            "Дарят 선물 и 장난감 — подарки и игрушки.",
-            "Водят детей в 놀이공원 и 동물원 — парки и зоопарки.",
-            "Устраивают 나들이 — семейные прогулки и пикники.",
-            "Пекут 케이크 и украшают 풍선 — торт и шары.",
-        ],
-        "words": [
-            ("어린이날", "День детей", 2), ("어린이", "ребёнок", 1), ("선물", "подарок", 1),
-            ("장난감", "игрушка", 2), ("놀이공원", "парк аттракционов", 3), ("나들이", "прогулка/пикник", 3),
-            ("풍선", "воздушный шар", 2), ("케이크", "торт", 2), ("부모님", "родители", 2),
-            ("동물원", "зоопарк", 2), ("축하", "поздравление", 2), ("가족", "семья", 1),
-        ],
-    },
-}
-HOLIDAY_CALENDAR = {
-    2026: {"seollal": "2026-02-17", "chuseok": "2026-09-25"},
-    2027: {"seollal": "2027-02-06", "chuseok": "2027-09-15"},
-}
-HOLIDAY_FIXED = {"children": (5, 5)}
 
 
-def holiday_date(hid: str, year: int):
-    if hid in HOLIDAY_FIXED:
-        m, d = HOLIDAY_FIXED[hid]
-        return date(year, m, d)
-    s = HOLIDAY_CALENDAR.get(year, {}).get(hid)
-    return date.fromisoformat(s) if s else None
 
 
-def holiday_today(day: date):
-    for hid in HOLIDAYS:
-        d = holiday_date(hid, day.year)
-        if d and d == day:
-            return hid
-    return None
 
 
-def next_holiday(day: date):
-    best = None
-    for hid in HOLIDAYS:
-        for year in (day.year, day.year + 1):
-            d = holiday_date(hid, year)
-            if d and d >= day:
-                if best is None or d < best[1]:
-                    best = (hid, d)
-                break
-    if not best:
-        return None
-    hid, d = best
-    return {"id": hid, "title": HOLIDAYS[hid]["title"], "emoji": HOLIDAYS[hid]["emoji"],
-            "date": d.isoformat(), "days_left": (d - day).days}
 
 @api.get("/api/packs")
 async def list_packs(user_id: int = Depends(require_user)):
@@ -2505,50 +2321,8 @@ async def complete_challenge(identity: int = Depends(require_user)):
 
 # --- Экспорт / импорт словаря ---
 EXPORT_COLUMNS = ["word", "translation", "interval", "next_review", "created_at", "topic", "synonyms", "antonyms", "level", "fav", "ef", "reps"]
-IMPORT_MAX_WORDS = 2000
 
 
-def _parse_import_word(item: dict) -> dict | None:
-    """Нормализует одну запись импорта; None = брак (пустое слово/перевод)."""
-    word = str(item.get("word") or "").strip()
-    translation = str(item.get("translation") or "").strip()
-    if not word or not translation:
-        return None
-    try:
-        interval = max(1, min(30, int(item.get("interval") or 1)))
-    except (TypeError, ValueError):
-        interval = 1
-    next_review = datetime.now() + timedelta(days=interval)
-    raw_nr = item.get("next_review")
-    if raw_nr:
-        try:
-            next_review = datetime.fromisoformat(str(raw_nr).replace("Z", "+00:00")).replace(tzinfo=None)
-        except ValueError:
-            pass
-    topic = item.get("topic")
-    if topic not in TOPICS:
-        syn = parse_relations(item.get("synonyms")) if item.get("synonyms") is not None else None
-        ant = parse_relations(item.get("antonyms")) if item.get("antonyms") is not None else None
-        try:
-            ef = max(EF_MIN, min(EF_MAX, float(item.get("ef") or 2.5)))
-        except (TypeError, ValueError):
-            ef = 2.5
-        try:
-            reps = max(0, int(item.get("reps") or 0))
-        except (TypeError, ValueError):
-            reps = 0
-        return {
-            "word": word[:200],
-            "translation": translation[:200],
-            "interval": interval,
-            "next_review": next_review,
-            "topic": topic,
-            "synonyms": format_relations(syn) if syn is not None else None,
-            "antonyms": format_relations(ant) if ant is not None else None,
-            "level": clamp_level(item.get("level")),
-            "fav": None if item.get("fav") is None else str(item.get("fav")).lower() in ("1", "true", "да", "yes"),
-            "ef": ef, "reps": reps,
-        }
 
 @api.get("/api/export")
 async def export_vocabulary(user_id: int = Depends(require_user), format: str = Query("json")):
@@ -2738,61 +2512,18 @@ client = AsyncOpenAI(
 # ============================================
 # 4. УТИЛИТЫ ДЛЯ ОБРАБОТКИ ТЕКСТА
 # ============================================
-HANGUL = '가-힣㄰-㆏'
-HANGUL_RE = re.compile(f'[{HANGUL}]+')
 
 
-def strip_tts_garbage(text: str) -> str:
-    """Вырезаем теги [TTS] и мусор вида [TT5a]."""
-    text = re.sub(r'\[/?TTS\]', '', text, flags=re.I)
-    text = re.sub(r'\[[A-Za-z0-9/]{1,12}\]', '', text)
-    text = re.sub(r'\bttss?\b', '', text, flags=re.I)
-    text = re.sub(r'\s*/\s*(?=\s|$)', '', text)
-    return text
 
 
-def extract_voice(text: str) -> str:
-    """Извлекает слово для озвучки."""
-    m = re.findall(r'\[TTS\](.*?)\[/TTS\]', text, flags=re.I)
-    if m:
-        return m[-1].strip()
-    cleaned = strip_tts_garbage(text)
-    m = re.search(rf'(?:слово|повтори)[^{HANGUL}]*?([{HANGUL}]+)', cleaned, re.I)
-    if m:
-        return m.group(1)
-    runs = HANGUL_RE.findall(cleaned)
-    if len(runs) > 4:
-        return ''
-    return runs[-1] if runs else ''
 
 
-def strip_model_tags(text: str) -> str:
-    """Удаляет HTML-теги, которые модель вставила сама."""
-    return re.sub(r'</?[a-zA-Z][^>]*>', '', text)
 
 
-def to_html(text: str) -> str:
-    """Форматирует текст для Telegram (выделяет хангыль жирным)."""
-    text = strip_model_tags(text)
-    text = text.replace('&', '&amp;').replace('<', '&lt;').replace('>', '&gt;')
-    text = HANGUL_RE.sub(lambda m: f'<b>{m.group(0)}</b>', text)
-    text = re.sub(r'[ \t]+\n', '\n', text)
-    text = re.sub(r'\n{3,}', '\n\n', text)
-    return text.strip()
 
 # ============================================
 # 4b. ДИКТАНТ
 # ============================================
-DICTATION_POOL = [
-    ("가족", "семья"), ("물", "вода"), ("밥", "рис/еда"), ("집", "дом"),
-    ("사랑", "любовь"), ("친구", "друг"), ("학교", "школа"), ("사과", "яблоко"),
-    ("우유", "молоко"), ("빵", "хлеб"), ("차", "чай"), ("커피", "кофе"),
-    ("고양이", "кошка"), ("개", "собака"), ("책", "книга"), ("영화", "фильм"),
-    ("음악", "музыка"), ("날씨", "погода"), ("비", "дождь"), ("눈", "снег"),
-    ("바다", "море"), ("산", "гора"), ("길", "дорога"), ("문", "дверь"),
-    ("손", "рука"), ("발", "нога"), ("머리", "голова"), ("마음", "сердце/душа"),
-    ("행복", "счастье"), ("감사", "благодарность"),
-]
 MENU_LABELS = {
     "📖 Перевод слова", "🗣 Объясни грамматику", "💬 Диалоги",
     "🎲 Случайное слово", "📚 Мои слова", "🔄 Повторить слова",
@@ -2803,10 +2534,6 @@ MENU_LABELS = {
 DICTATION_ROUNDS: dict = {}
 
 
-def normalize_hangul(s: str) -> str:
-    """NFC (собирает jamo в слоги) + удаление пробелов и пунктуации для точного сравнения."""
-    s = unicodedata.normalize("NFC", s or "")
-    return "".join(ch for ch in s if not ch.isspace() and ch not in ".,;:!?-—–_'\"()[]{}")
 
 
 def _prune_rounds():
@@ -2828,57 +2555,12 @@ async def pick_dictation_word(user_id: int):
 # ============================================
 # 4c. ТЕМЫ СЛОВАРЯ
 # ============================================
-TOPICS = {
-    "food": {"label": "Еда", "emoji": "🍚", "words": [
-        ("밥", "рис/еда"), ("물", "вода"), ("빵", "хлеб"), ("우유", "молоко"),
-        ("사과", "яблоко"), ("고기", "мясо"), ("생선", "рыба"), ("채소", "овощи"),
-        ("과일", "фрукты"), ("커피", "кофе"), ("차", "чай"), ("계란", "яйцо"),
-        ("소금", "соль"), ("설탕", "сахар"), ("식당", "ресторан"),
-    ]},
-    "family": {"label": "Семья", "emoji": "👪", "words": [
-        ("가족", "семья"), ("아버지", "отец"), ("어머니", "мать"), ("부모님", "родители"),
-        ("형", "старший брат (у м.)"), ("누나", "старшая сестра (у м.)"),
-        ("오빠", "старший брат (у ж.)"), ("언니", "старшая сестра (у ж.)"),
-        ("동생", "младший брат/сестра"), ("아들", "сын"), ("딸", "дочь"),
-        ("남편", "муж"), ("아내", "жена"), ("할머니", "бабушка"), ("할아버지", "дедушка"),
-    ]},
-    "transport": {"label": "Транспорт", "emoji": "🚌", "words": [
-        ("버스", "автобус"), ("지하철", "метро"), ("택시", "такси"), ("기차", "поезд"),
-        ("비행기", "самолёт"), ("자전거", "велосипед"), ("자동차", "автомобиль"),
-        ("역", "станция"), ("정류장", "остановка"), ("표", "билет"), ("길", "дорога"),
-    ]},
-    "work": {"label": "Работа", "emoji": "💼", "words": [
-        ("회사", "компания"), ("일", "работа/дело"), ("직장", "место работы"),
-        ("사무실", "офис"), ("회의", "собрание"), ("월급", "зарплата"),
-        ("사장님", "начальник"), ("동료", "коллега"), ("출근", "приход на работу"),
-        ("퇴근", "уход с работы"), ("휴가", "отпуск"), ("컴퓨터", "компьютер"),
-        ("책상", "стол"), ("의자", "стул"),
-    ]},
-}
-TOPIC_KEYWORDS = {
-    "food": ["밥", "먹", "물", "차", "커피", "빵", "사과", "우유", "맛", "식당", "고기", "생선", "채소", "과일", "계란", "소금", "설탕", "음식", "요리"],
-    "family": ["가족", "아버지", "어머니", "부모", "형", "누나", "오빠", "언니", "동생", "아들", "딸", "남편", "아내", "할머니", "할아버지"],
-    "transport": ["버스", "지하철", "택시", "기차", "비행기", "자전거", "자동차", "역", "정류장", "표", "길", "교통", "운전"],
-    "work": ["회사", "일", "직장", "사무실", "회의", "월급", "사장", "동료", "출근", "퇴근", "휴가", "컴퓨터", "책상", "의자", "업무"],
-}
-_TOPIC_SEED_LOOKUP = {}
 for _k, _t in TOPICS.items():
     for _kr, _ru in _t["words"]:
         _TOPIC_SEED_LOOKUP[_kr] = _k
         _TOPIC_SEED_LOOKUP[_ru.lower()] = _k
 
 
-def guess_topic(word: str, translation: str) -> str | None:
-    w = (word or "").strip()
-    t = (translation or "").strip().lower()
-    if w in _TOPIC_SEED_LOOKUP:
-        return _TOPIC_SEED_LOOKUP[w]
-    if t in _TOPIC_SEED_LOOKUP:
-        return _TOPIC_SEED_LOOKUP[t]
-    for key, kws in TOPIC_KEYWORDS.items():
-        if any(k in w for k in kws) or any(k in t for k in kws):
-            return key
-    return None
 
 
 async def learn_topic(user_id: int, topic: str) -> dict:
@@ -2930,7 +2612,6 @@ _LEVEL_PACKS = {
     6: ["형이상학", "존재론", "인식론", "변증법", "유물론", "관념론", "실증주의", "해석학", "기호학", "담론",
         "패러다임", "알레고리", "은유", "환유", "역설", "아이러니", "카타르시스", "미메시스", "아포리아", "헤게모니"],
 }
-LEVEL_SEED = {}
 for _lv, _ws in _LEVEL_PACKS.items():
     for _w in _ws:
         LEVEL_SEED.setdefault(_w, _lv)
@@ -2941,12 +2622,6 @@ for _kr, _ru in DICTATION_POOL:
     LEVEL_SEED.setdefault(_kr, 1)
 
 
-def clamp_level(v) -> int | None:
-    try:
-        n = int(v)
-    except (TypeError, ValueError):
-        return None
-    return n if 1 <= n <= 6 else None
 
 
 async def guess_level(word: str, translation: str) -> int | None:
@@ -2987,201 +2662,23 @@ async def ensure_level(word_id: int, word: str, translation: str) -> int | None:
 # ============================================
 # ПАКЕТЫ СЛОВ «ПОД КЛЮЧ»
 # ============================================
-WORD_PACKS = {
-    "seoul": {
-        "title": "Топ-100 для поездки в Сеул", "emoji": "🧳",
-        "desc": "Транспорт, отель, еда, шопинг и emergencies — всё для первой поездки.",
-        "words": [
-            ("안녕하세요", "здравствуйте", 1), ("감사합니다", "спасибо", 1), ("죄송합니다", "извините", 1),
-            ("네", "да", 1), ("아니요", "нет", 1), ("주세요", "дайте, пожалуйста", 1), ("얼마예요", "сколько стоит?", 1),
-            ("화장실", "туалет", 1), ("어디", "где", 1), ("역", "станция", 1), ("지하철", "метро", 1), ("버스", "автобус", 1),
-            ("택시", "такси", 1), ("공항", "аэропорт", 1), ("비행기", "самолёт", 1), ("표", "билет", 1), ("환승", "пересадка", 2),
-            ("출구", "выход", 2), ("입구", "вход", 2), ("길", "улица/дорога", 1), ("지도", "карта", 1), ("호텔", "отель", 1),
-            ("방", "комната", 1), ("예약", "бронь", 2), ("체크인", "заселение", 2), ("체크아웃", "выселение", 2),
-            ("열쇠", "ключ", 1), ("와이파이", "вайфай", 1), ("물", "вода", 1), ("밥", "рис/еда", 1), ("김치", "кимчи", 1),
-            ("불고기", "пульгоги", 2), ("비빔밥", "пибимпаб", 2), ("라면", "рамён", 1), ("치킨", "курица", 1), ("맥주", "пиво", 1),
-            ("소주", "соджу", 2), ("커피", "кофе", 1), ("차", "чай", 1), ("맛있어요", "вкусно", 1), ("맵어요", "остро", 1),
-            ("안 매워요", "не остро", 2), ("계산서", "счёт", 2), ("카드", "карта", 1), ("현금", "наличные", 1),
-            ("영수증", "чек", 2), ("시장", "рынок", 1), ("편의점", "круглосуточный магазин", 1), ("약국", "аптека", 1),
-            ("병원", "больница", 1), ("아파요", "болит", 1), ("도와주세요", "помогите", 1), ("경찰", "полиция", 1),
-            ("여권", "паспорт", 2), ("가방", "сумка", 1), ("옷", "одежда", 1), ("신발", "обувь", 1), ("사이즈", "размер", 1),
-            ("커요", "большой", 1), ("작아요", "маленький", 1), ("비싸요", "дорого", 1), ("싸요", "дёшево", 1),
-            ("깎아 주세요", "скиньте цену", 2), ("면세", "дьюти-фри", 2), ("사진", "фото", 1), ("찍어 주세요", "сфотографируйте", 2),
-            ("경복궁", "Кёнбоккун", 3), ("명동", "Мёндон", 3), ("홍대", "Хондэ", 3), ("남산타워", "Намсанская башня", 3),
-            ("한강", "река Хан", 3), ("궁", "дворец", 2), ("박물관", "музей", 2), ("입장료", "плата за вход", 2),
-            ("운영 시간", "часы работы", 2), ("오늘", "сегодня", 1), ("내일", "завтра", 1), ("지금", "сейчас", 1),
-            ("몇 시", "который час", 1), ("오전", "до полудня", 2), ("오후", "после полудня", 2), ("날씨", "погода", 1),
-            ("비", "дождь", 1), ("우산", "зонт", 1), ("더워요", "жарко", 1), ("추워요", "холодно", 1), ("충전", "зарядка", 2),
-            ("보조배터리", "пауэрбанк", 2), ("심카드", "сим-карта", 2), ("번역", "перевод", 2), ("영어", "английский", 1),
-            ("러시아어", "русский", 2), ("한국어", "корейский", 1), ("못 알아들었어요", "не понял", 2),
-            ("다시 말해 주세요", "повторите пожалуйста", 2), ("천천히", "медленно", 1), ("여기", "здесь", 1),
-            ("저기", "там", 1), ("오른쪽", "направо", 1), ("왼쪽", "налево", 1), ("직진", "прямо", 1),
-            ("가까워요", "близко", 1), ("멀어요", "далеко", 1),
-        ],
-    },
-    "topik1": {
-        "title": "TOPIK I обязательный минимум", "emoji": "🎯",
-        "desc": "Базовая лексика 1-2 уровня: люди, дом, еда, время, качества.",
-        "words": [
-            ("사람", "человек", 1), ("가족", "семья", 1), ("아버지", "отец", 1), ("어머니", "мать", 1),
-            ("형제", "братья", 2), ("자매", "сёстры", 2), ("친구", "друг", 1), ("선생님", "учитель", 1),
-            ("학생", "студент", 1), ("학교", "школа", 1), ("회사", "компания", 1), ("일", "работа", 1),
-            ("공부", "учёба", 1), ("책", "книга", 1), ("연필", "карандаш", 1), ("가방", "сумка", 1),
-            ("집", "дом", 1), ("방", "комната", 1), ("문", "дверь", 1), ("창문", "окно", 1), ("의자", "стул", 1),
-            ("책상", "стол", 1), ("침대", "кровать", 1), ("음식", "еда", 1), ("밥", "рис", 1), ("국", "суп", 1),
-            ("고기", "мясо", 1), ("생선", "рыба", 1), ("야채", "овощи", 1), ("과일", "фрукты", 1), ("사과", "яблоко", 1),
-            ("빵", "хлеб", 1), ("우유", "молоко", 1), ("물", "вода", 1), ("시간", "время", 1), ("날", "день", 1),
-            ("주", "неделя", 1), ("달", "месяц", 1), ("년", "год", 1), ("아침", "утро", 1), ("점심", "обед", 1),
-            ("저녁", "вечер", 1), ("오늘", "сегодня", 1), ("내일", "завтра", 1), ("어제", "вчера", 1),
-            ("지금", "сейчас", 1), ("나중", "потом", 2), ("항상", "всегда", 2), ("가끔", "иногда", 2),
-            ("자주", "часто", 2), ("많이", "много", 1), ("조금", "немного", 1), ("크다", "большой", 1),
-            ("작다", "маленький", 1), ("좋다", "хороший", 1), ("나쁘다", "плохой", 1), ("빠르다", "быстрый", 1),
-            ("느리다", "медленный", 1), ("덥다", "жаркий", 1), ("춥다", "холодный", 1),
-        ],
-    },
-    "kdrama": {
-        "title": "K-drama словарь", "emoji": "📺",
-        "desc": "Любовь, обращения, эмоции и штампы дорам — чтобы смотреть без субтитров-костылей.",
-        "words": [
-            ("사랑", "любовь", 1), ("사랑해", "люблю тебя", 1), ("보고 싶어", "скучаю по тебе", 2),
-            ("첫사랑", "первая любовь", 2), ("고백", "признание", 2), ("키스", "поцелуй", 2), ("결혼", "свадьба", 2),
-            ("이별", "расставание", 2), ("헤어지자", "давай расстанемся", 2), ("미안해", "прости", 1),
-            ("괜찮아", "ничего/в порядке", 1), ("힘내", "держись", 2), ("화이팅", "борись/удачи", 2),
-            ("대박", "вот это да", 2), ("헐", "ого/ничего себе", 2), ("진짜", "правда/серьёзно", 1),
-            ("설마", "неужели", 2), ("왜", "почему", 1), ("뭐", "что", 1), ("어떻게", "как", 1),
-            ("오빠", "оппа (старший парень)", 2), ("언니", "онни (старшая девушка)", 2), ("누나", "нуна", 2),
-            ("형", "хён", 2), ("선배", "сонбэ (старший)", 2), ("후배", "хубэ (младший)", 2),
-            ("재벌", "чеболь (богатый наследник)", 3), ("사장님", "директор/босс", 2), ("비서", "секретарь", 2),
-            ("계약", "контракт", 2), ("운명", "судьба", 2), ("기억", "память", 2), ("잊어", "забудь", 2),
-            ("기다려", "подожди", 2), ("가지 마", "не уходи", 2), ("안 돼", "нельзя", 2), ("빨리", "быстрее", 1),
-            ("조심해", "берегись", 2), ("믿어", "верь", 2), ("약속", "обещание", 2),
-        ],
-    },
-}
 
 # ============================================
 # 4e. АДАПТИВНЫЙ SRS (SM-2)
 # ============================================
-EF_MIN, EF_MAX = 1.3, 2.8
-INTERVAL_CAP = 365
-FAST_MS, MID_MS = 5000, 12000
 
 
-def compute_quality(kind: str, response_ms=None) -> int:
-    """0-5: wrong=1; almost=3/4 по скорости; correct=5/4/3 по скорости."""
-    if kind == "wrong":
-        return 1
-    if kind == "almost":
-        return 4 if (response_ms is not None and response_ms <= MID_MS) else 3
-    if response_ms is None:
-        return 4
-    if response_ms <= FAST_MS:
-        return 5
-    if response_ms <= MID_MS:
-        return 4
-    return 3
-
-def is_mistake(quality: int) -> bool:
-    """Ошибка = качество ответа ниже 3 (wrong). «Почти» (3-4) ошибкой не считаем."""
-    return int(quality) < 3
-
-def sm2_next(ef: float, reps: int, interval: int, quality: int) -> tuple[float, int, int]:
-    ef = ef or 2.5
-    q = max(0, min(5, int(quality)))
-    ef = ef + (0.1 - (5 - q) * (0.08 + (5 - q) * 0.02))
-    ef = max(EF_MIN, min(EF_MAX, ef))
-    if q >= 3:
-        reps += 1
-        if reps == 1:
-            new_interval = 1
-        elif reps == 2:
-            new_interval = 6
-        else:
-            new_interval = max(1, round((interval or 1) * ef))
-    else:
-        reps = 0
-        new_interval = 1
-    return round(ef, 3), reps, min(new_interval, INTERVAL_CAP)
 
 
-def levenshtein(a: str, b: str) -> int:
-    if a == b:
-        return 0
-    if not a:
-        return len(b)
-    if not b:
-        return len(a)
-    prev = list(range(len(b) + 1))
-    for i, ca in enumerate(a, 1):
-        cur = [i]
-        for j, cb in enumerate(b, 1):
-            cur.append(min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + (ca != cb)))
-        prev = cur
-    return prev[-1]
 
 
-def match_quality(answer: str, target: str) -> str:
-    a = normalize_hangul(answer)
-    t = normalize_hangul(target)
-    if not a:
-        return "wrong"
-    if a == t or t in a or a in t:
-        return "correct"
-    if levenshtein(a, t) <= max(1, len(t) // 4):
-        return "almost"
-    return "wrong"
+
+
 
 # ============================================
 # 4f. МИНИ-ДИАЛОГИ (ролевые сцены)
 # ============================================
-DIALOG_SCENARIOS = {
-    "cafe": {
-        "title": "В кафе", "emoji": "☕",
-        "bot_role": "официант в кафе в Сеуле",
-        "user_role": "посетитель, который заказывает еду и напитки",
-        "setting": "Небольшое кафе в Сеуле, ученик только что сел за столик.",
-        "opening_kr": "안녕하세요! 뭐 드시겠어요?",
-        "opening_ru": "🇷🇺 Здравствуйте! Что будете заказывать?",
-        "hints": [
-            ("커피 주세요", "커피 주세요 — кофе, пожалуйста"),
-            ("메뉴판 주세요", "메뉴판 주세요 — меню, пожалуйста"),
-            ("계산서 주세요", "계산서 주세요 — счёт, пожалуйста"),
-        ],
-    },
-    "airport": {
-        "title": "В аэропорту", "emoji": "✈️",
-        "bot_role": "сотрудник стойки регистрации в аэропорту Инчхон",
-        "user_role": "пассажир, который регистрируется на рейс",
-        "setting": "Стойка регистрации в аэропорту Инчхон, ученик подходит с паспортом.",
-        "opening_kr": "안녕하세요! 여권 주세요.",
-        "opening_ru": "🇷🇺 Здравствуйте! Паспорт, пожалуйста.",
-        "hints": [
-            ("여기 있어요", "여기 있어요 — вот он"),
-            ("창가 자리 주세요", "창가 자리 주세요 — место у окна, пожалуйста"),
-            ("짐이 두 개예요", "짐이 두 개예요 — у меня два места багажа"),
-        ],
-    },
-    "intro": {
-        "title": "Знакомство", "emoji": "👋",
-        "bot_role": "новый корейский знакомый того же возраста",
-        "user_role": "человек, который знакомится и рассказывает о себе",
-        "setting": "Языковой обмен в Сеуле, нужно познакомиться и поболтать.",
-        "opening_kr": "안녕하세요! 만나서 반가워요. 이름이 뭐예요?",
-        "opening_ru": "🇷🇺 Здравствуйте! Приятно познакомиться. Как вас зовут?",
-        "hints": [
-            ("제 이름은 ...예요", "제 이름은 ...예요 — меня зовут ..."),
-            ("러시아에서 왔어요", "러시아에서 왔어요 — я из России"),
-            ("한국어를 공부해요", "한국어를 공부해요 — я изучаю корейский"),
-        ],
-    },
-}
 
-def parse_dialog_reply(raw: str) -> tuple[str, str, str]:
-    lines = [line.strip() for line in (raw or "").split("\n") if line.strip()]
-    kr = lines[0] if lines else ""
-    ru = next((line for line in lines[1:] if line.startswith(RU_PREFIX)), "")
-    corr = next((line for line in lines[1:] if line.startswith(CORR_PREFIX)), "")
-    return kr, ru, corr
 
 
 def get_dialog_keyboard():
@@ -3193,87 +2690,13 @@ def get_dialog_keyboard():
 # ============================================
 # 4g. ГРАММАТИЧЕСКИЕ УПРАЖНЕНИЯ (частицы)
 # ============================================
-PARTICLE_PAIRS = {
-    "topic": ("은", "는"),
-    "subject": ("이", "가"),
-    "object": ("을", "를"),
-}
-PARTICLE_ROLE_RU = {
-    "topic": "тема (о чём говорим)",
-    "subject": "подлежащее (кто/что делает)",
-    "object": "дополнение (кого/что)",
-}
-PARTICLE_TEMPLATES = {
-    "topic": [
-        ("___ 제 친구예요.", "___ мой друг."),
-        ("___ 정말 재미있어요.", "___ очень интересное."),
-        ("___ 오늘 아주 신선해요.", "___ сегодня очень свежее."),
-    ],
-    "subject": [
-        ("___ 필요해요.", "Нужен/нужна ___."),
-        ("___ 여기서 멈춰요.", "___ останавливается здесь."),
-        ("___ 맛있게 보여요.", "___ выглядит вкусно."),
-    ],
-    "object": [
-        ("___ 주문할게요.", "Закажу ___."),
-        ("___ 좋아해요.", "Люблю ___."),
-        ("___ 매일 마셔요.", "Пью ___ каждый день."),
-    ],
-}
-PARTICLE_SEED_NOUNS = [
-    ("학생", "студент"), ("선생님", "учитель"), ("커피", "кофе"), ("물", "вода"),
-    ("빵", "хлеб"), ("사과", "яблоко"), ("책", "книга"), ("영화", "фильм"),
-    ("친구", "друг"), ("가족", "семья"), ("학교", "школа"), ("회사", "компания"),
-    ("우유", "молоко"), ("차", "чай"), ("집", "дом"), ("사람", "человек"),
-]
 
 # ============================================
 # 4h. АУДИРОВАНИЕ (listening)
 # ============================================
 LISTENING_QUESTIONS = 6
-LISTENING_PHRASES = [
-    ("안녕하세요", "Здравствуйте"),
-    ("감사합니다", "Спасибо"),
-    ("죄송합니다", "Извините"),
-    ("괜찮아요", "Всё в порядке"),
-    ("물 주세요", "Дайте воды, пожалуйста"),
-    ("커피 주세요", "Кофе, пожалуйста"),
-    ("얼마예요?", "Сколько стоит?"),
-    ("이름이 뭐예요?", "Как вас зовут?"),
-    ("만나서 반가워요", "Приятно познакомиться"),
-    ("오늘 날씨가 좋아요", "Сегодня хорошая погода"),
-    ("지금 몇 시예요?", "Который сейчас час?"),
-    ("저는 학생이에요", "Я студент"),
-    ("한국어를 공부해요", "Я изучаю корейский"),
-    ("러시아에서 왔어요", "Я из России"),
-    ("배가 고파요", "Я голоден"),
-    ("집에 가고 싶어요", "Хочу пойти домой"),
-    ("친구를 기다려요", "Жду друга"),
-    ("책을 읽어요", "Читаю книгу"),
-    ("음악을 들어요", "Слушаю музыку"),
-    ("영화를 봐요", "Смотрю фильм"),
-    ("물을 마셔요", "Пью воду"),
-    ("밥을 먹어요", "Ем"),
-    ("학교에 가요", "Иду в школу"),
-    ("회사에서 일해요", "Работаю в компании"),
-    ("주말에 쉬어요", "Отдыхаю на выходных"),
-]
 
 
-def make_listening_options(target_ru: str, candidates: list[str]) -> tuple[list[str], int]:
-    pool = [c for c in candidates if c and c != target_ru]
-    uniq = list(dict.fromkeys(pool))
-    random.shuffle(uniq)
-    distractors = uniq[:3]
-    filler = ["Да", "Нет", "Не знаю"]
-    i = 0
-    while len(distractors) < 3 and i < len(filler):
-        if filler[i] != target_ru and filler[i] not in distractors:
-            distractors.append(filler[i])
-        i += 1
-    options = distractors + [target_ru]
-    random.shuffle(options)
-    return options, options.index(target_ru)
 
 
 async def build_listening_question(user_id: int) -> dict:
@@ -3296,59 +2719,12 @@ def get_listening_keyboard():
         resize_keyboard=True
     )
 
-def word_has_final(word: str) -> bool:
-    clean = normalize_hangul(word)
-    ch = clean[-1:] if clean else ""
-    if not ch:
-        return False
-    code = ord(ch)
-    if code < 0xAC00 or code > 0xD7A3:
-        return False
-    return (code - 0xAC00) % 28 != 0
 
 
-def particle_correct_form(word: str, role: str) -> str:
-    pair = PARTICLE_PAIRS[role]
-    return pair[0] if word_has_final(word) else pair[1]
 
 
-def particle_explanation(word: str, role: str, chosen: str | None = None) -> str:
-    pair = PARTICLE_PAIRS[role]
-    ending = "согласный (пакчим)" if word_has_final(word) else "гласный"
-    base = (
-        f"Слово «{word}» заканчивается на {ending}, а в роли «{PARTICLE_ROLE_RU[role]}» "
-        f"пара {pair[0]}/{pair[1]} даёт форму «{particle_correct_form(word, role)}» "
-        f"({pair[0]} после согласных, {pair[1]} после гласных)."
-    )
-    if chosen and chosen != particle_correct_form(word, role):
-        base += (
-            f" Форма «{chosen}» ставится после {'согласных' if chosen in ('은', '이', '을') else 'гласных'}, "
-            f"поэтому здесь она не подходит."
-        )
-    return base
 
 
-def build_particle_item(noun: str, translation: str) -> dict:
-    role = random.choice(list(PARTICLE_PAIRS.keys()))
-    suffix_kr, suffix_ru = random.choice(PARTICLE_TEMPLATES[role])
-    correct = particle_correct_form(noun, role)
-    pair = PARTICLE_PAIRS[role]
-    wrong_same = pair[1] if correct == pair[0] else pair[0]
-    other_role = random.choice([r for r in PARTICLE_PAIRS if r != role])
-    wrong_other = particle_correct_form(noun, other_role)
-    options = list(dict.fromkeys([correct, wrong_same, wrong_other]))
-    random.shuffle(options)
-    return {
-        "noun": noun,
-        "translation": translation,
-        "role": role,
-        "role_ru": PARTICLE_ROLE_RU[role],
-        "sentence_kr": noun + "___" + suffix_kr,
-        "sentence_ru": suffix_ru,
-        "options": options,
-        "correct": correct,
-        "explanation": particle_explanation(noun, role),
-    }
 
 
 async def particle_quiz_items(user_id: int, count: int = 8) -> list[dict]:
@@ -3371,22 +2747,6 @@ async def grammar_particles(user_id: int = Depends(require_user), count: int = Q
 # ============================================
 # 4i. ОМОНИМЫ И МНОГОЗНАЧНЫЕ СЛОВА
 # ============================================
-HOMONYMS = {
-    "눈": [{"ru": "снег", "ctx": "осадки"}, {"ru": "глаз", "ctx": "часть тела"}],
-    "배": [{"ru": "живот", "ctx": "часть тела"}, {"ru": "груша", "ctx": "фрукт"}, {"ru": "корабль", "ctx": "транспорт"}],
-    "차": [{"ru": "чай", "ctx": "напиток"}, {"ru": "машина", "ctx": "транспорт"}],
-    "말": [{"ru": "слово/речь", "ctx": "язык"}, {"ru": "лошадь", "ctx": "животное"}, {"ru": "конец", "ctx": "время"}],
-    "다리": [{"ru": "нога", "ctx": "часть тела"}, {"ru": "мост", "ctx": "сооружение"}],
-    "밤": [{"ru": "ночь", "ctx": "время суток"}, {"ru": "каштан", "ctx": "еда"}],
-    "사과": [{"ru": "яблоко", "ctx": "фрукт"}, {"ru": "извинение", "ctx": "поступок"}],
-    "머리": [{"ru": "голова", "ctx": "часть тела"}, {"ru": "волосы", "ctx": "причёска"}],
-    "약": [{"ru": "лекарство", "ctx": "медицина"}, {"ru": "примерно/около", "ctx": "число"}],
-    "일": [{"ru": "работа/дело", "ctx": "занятие"}, {"ru": "один (1)", "ctx": "число"}],
-    "쓰다": [{"ru": "писать", "ctx": "действие"}, {"ru": "использовать", "ctx": "действие"},
-            {"ru": "горький", "ctx": "вкус"}, {"ru": "надевать (головной убор)", "ctx": "одежда"}],
-    "들다": [{"ru": "держать/поднимать", "ctx": "действие"}, {"ru": "входить", "ctx": "движение"},
-            {"ru": "стоить (о деньгах)", "ctx": "цена"}],
-}
 
 
 def needs_sense_clarification(word: str, text: str) -> bool:
@@ -3394,19 +2754,6 @@ def needs_sense_clarification(word: str, text: str) -> bool:
     return bool(word) and word in HOMONYMS and not re.search(r"[а-яё]", (text or "").lower())
 
 
-def parse_senses(value) -> list[dict]:
-    if not value:
-        return []
-    try:
-        data = json.loads(value) if isinstance(value, str) else value
-    except Exception:
-        return []
-    if not isinstance(data, list):
-        return []
-    return [
-        {"ru": str(i["ru"]), "ctx": str(i.get("ctx") or "")}
-        for i in data if isinstance(i, dict) and i.get("ru")
-    ]
 
 
 async def save_sense_word(message, user_id: int, word: str, sense: dict, senses: list):
@@ -3463,23 +2810,6 @@ WORD_OF_DAY_POOL = [
 ]
 
 
-def parse_wordday_payload(text: str) -> dict:
-    empty = {"etymology": "", "culture": "", "example_kr": "", "example_ru": ""}
-    if not text:
-        return empty
-    t = text.strip()
-    t = re.sub(r"^```(?:json)?\s*", "", t)
-    t = re.sub(r"\s*```$", "", t)
-    m = re.search(r"\{.*\}", t, re.S)
-    if not m:
-        return empty
-    try:
-        data = json.loads(m.group(0))
-    except Exception:
-        return empty
-    if not isinstance(data, dict):
-        return empty
-    return {k: str(data.get(k) or "")[:600] for k in empty}
 
 
 async def generate_wordday(word: str, translation: str) -> dict:
@@ -3609,30 +2939,6 @@ async def generate_voice(text: str) -> str:
 _examples_sem = asyncio.Semaphore(2)
 
 
-def parse_examples_payload(text: str) -> list[dict]:
-    """Достаёт JSON-массив примеров из ответа LLM (терпит markdown-обёртки и мусор)."""
-    if not text:
-        return []
-    t = text.strip()
-    t = re.sub(r"^```(?:json)?\s*", "", t)
-    t = re.sub(r"\s*```$", "", t)
-    m = re.search(r"\[.*\]", t, re.S)
-    if not m:
-        return []
-    try:
-        data = json.loads(m.group(0))
-    except Exception:
-        return []
-    out = []
-    if isinstance(data, list):
-        for item in data[:3]:
-            if not isinstance(item, dict):
-                continue
-            kr = str(item.get("kr") or "").strip()
-            ru = str(item.get("ru") or "").strip()
-            if kr and ru and HANGUL_RE.search(kr):
-                out.append({"kr": kr[:200], "ru": ru[:200]})
-    return out
 
 
 async def generate_examples(word: str, translation: str) -> list[dict]:
@@ -3681,90 +2987,16 @@ _relations_sem = asyncio.Semaphore(2)
 def parse_senses_safe(value) -> list[dict]:
     return parse_senses(value)
 
-def parse_relations(value) -> list[dict]:
-    """Принимает JSON-список, legacy 'kr, kr', список dict/строк/'kr — ru'. Возвращает [{kr, ru}]."""
-    if value is None:
-        return []
-    if isinstance(value, str):
-        s = value.strip()
-        if not s:
-            return []
-        if s.startswith("["):
-            try:
-                value = json.loads(s)
-            except Exception:
-                value = re.split(r"[,;\n]+", s)
-        else:
-            value = re.split(r"[,;\n]+", s)
-    if not isinstance(value, list | tuple):
-        return []
-    out, seen = [], set()
-    for item in value:
-        if isinstance(item, dict):
-            kr = str(
-                item.get("kr") or item.get("korean") or item.get("word") or item.get("term") or ""
-            ).strip()
-            ru = str(
-                item.get("ru") or item.get("russian") or item.get("translation") or item.get("meaning") or ""
-            ).strip()
-        else:
-            text = str(item or "").strip()
-            if not text:
-                continue
-            parts = re.split(r"\s*(?:—|–|-|:|=)\s*", text, maxsplit=1)
-            kr = parts[0].strip()
-            ru = parts[1].strip() if len(parts) > 1 else ""
-        if not kr or not HANGUL_RE.search(kr):
-            continue
-        kr, ru = kr[:60], ru[:80]
-        if kr in seen:
-            continue
-        seen.add(kr)
-        out.append({"kr": kr, "ru": ru})
-    return out[:6]
 
 
-def parse_word_list(value) -> list[str]:
-    return [i["kr"] for i in parse_relations(value)]
 
 
-def format_relations(items) -> str:
-    return json.dumps(items or [], ensure_ascii=False)
 
 
-def format_word_list(lst) -> str:
-    return ", ".join(lst or [])
 
 
-def relations_to_text(items) -> str:
-    return ", ".join(i["kr"] + (" — " + i["ru"] if i["ru"] else "") for i in (items or []))
 
 
-def parse_relations_payload(text: str) -> dict | None:
-    """None = ответ нечитаем (не кэшируем как «нет»); dict = валидный JSON, даже с пустыми массивами."""
-    if not text:
-        return None
-    t = text.strip()
-    t = re.sub(r"^```(?:json)?\s*", "", t)
-    t = re.sub(r"\s*```$", "", t)
-    m = re.search(r"\{.*\}", t, re.S)
-    if not m:
-        return None
-    try:
-        data = json.loads(m.group(0))
-    except Exception:
-        return None
-    if not isinstance(data, dict):
-        return None
-    if "synonyms" not in data and "antonyms" not in data:
-        for v in data.values():
-            if isinstance(v, dict) and ("synonyms" in v or "antonyms" in v):
-                data = v
-                break
-    return {
-        "synonyms": parse_relations(data.get("synonyms")),
-        "antonyms": parse_relations(data.get("antonyms")),
-    }
 
 
 async def resolve_relation_translations(user_id: int, items: list[dict]) -> list[dict]:
@@ -3974,9 +3206,6 @@ LLM_CACHE_TTL_DAYS = 30
 LLM_CACHE_MAX_ROWS = 2000
 
 
-def llm_cache_key(*parts) -> str:
-    norm = " ".join(" ".join(str(p).split()).lower() for p in parts)
-    return hashlib.sha256(norm.encode("utf-8")).hexdigest()
 
 
 async def llm_cache_get(key: str):
@@ -4159,46 +3388,11 @@ async def start_translation(message: types.Message, state: FSMContext):
 # ============================================
 # КОНТЕКСТНЫЙ ПЕРЕВОД (последние 5 слов, «а как будет второе?»)
 # ============================================
-ORDINAL_WORDS = {
-    "первое": 1, "первая": 1, "первый": 1, "первую": 1,
-    "второе": 2, "вторая": 2, "второй": 2, "вторую": 2,
-    "третье": 3, "третья": 3, "третий": 3, "третью": 3,
-    "четвертое": 4, "четвёртое": 4, "четвертая": 4, "четвёртая": 4, "четвертый": 4, "четвёртый": 4,
-    "пятое": 5, "пятая": 5, "пятый": 5, "пятую": 5,
-    "последнее": -1, "последняя": -1, "последний": -1,
-    "предпоследнее": -2, "предпоследняя": -2, "предпоследний": -2,
-}
-CONTEXT_CUES = ("как будет", "слово", "повтори", "напомни", "ещё раз", "еще раз", "напиши", "скажи", "переведи")
 CONTEXT_DIGITS = "1️⃣2️⃣3️⃣4️⃣5️⃣"
 
 
-def ordinal_of_token(tok: str):
-    tok = (tok or "").strip("?!.,;: ")
-    if tok in ORDINAL_WORDS:
-        return ORDINAL_WORDS[tok]
-    if tok.startswith("№") and tok[1:].isdigit():
-        return int(tok[1:])
-    m = re.fullmatch(r"(\d)-?(?:е|я|й|ое|ая|ый|ую)", tok)
-    if m:
-        return int(m.group(1))
-    return None
 
 
-def match_context(text: str):
-    tokens = (text or "").lower().strip().strip("?!.,;:").split()
-    if not tokens:
-        return None
-    ords = [ordinal_of_token(t) for t in tokens]
-    found = [o for o in ords if o is not None]
-    if not found:
-        return None
-    if len(tokens) == 1:
-        return found[0]
-    if ords[-1] is not None:
-        return ords[-1]
-    if any(c in " ".join(tokens) for c in CONTEXT_CUES):
-        return found[0]
-    return None
 
 
 async def push_context_word(user_id: int, word: str, translation: str):
@@ -4227,18 +3421,8 @@ EXAM_SIZE = 20
 EXAM_MIN_LEARNED = 10
 
 
-def exam_grade(percent: int) -> str:
-    if percent >= 90:
-        return "Отлично 🏆"
-    if percent >= 75:
-        return "Хорошо 🎉"
-    if percent >= 60:
-        return "Удовлетворительно 👍"
-    return "Стоит повторить 📚"
 
 
-def exam_percent(score: float, total: int) -> int:
-    return round(score / total * 100) if total else 0
 
 
 def _cert_font(size: int, bold: bool = False):
@@ -4396,15 +3580,6 @@ async def exam_answer_handler(message: types.Message, state: FSMContext):
 GROUP_QUIZ = {}
 
 
-def group_pool(count: int = 10):
-    seen, out = set(), []
-    for meta in TOPICS.values():
-        for kr, ru in meta["words"]:
-            if kr not in seen:
-                seen.add(kr)
-                out.append({"word": kr, "translation": ru})
-    random.shuffle(out)
-    return out[:count]
 
 
 def group_leaderboard_lines(scores: dict) -> list:
@@ -5384,12 +4559,6 @@ async def _safe_feed(update: types.Update):
         logging.error(f"webhook update error: {e}")
         capture_exception(e, source="webhook")
 INLINE_CACHE = {}
-INLINE_SEED = {
-    "안녕하세요": "здравствуйте", "감사합니다": "спасибо", "사랑해요": "я тебя люблю",
-    "물": "вода", "커피": "кофе", "학생": "студент", "선생님": "учитель",
-    "спасибо": "감사합니다", "здравствуйте": "안녕하세요", "вода": "물",
-    "кофе": "커피", "студент": "학생", "учитель": "선생님", "я тебя люблю": "사랑해요",
-}
 
 
 async def llm_inline(text: str, direction: str) -> str:
@@ -5462,28 +4631,12 @@ async def inline_handler(inline_query: types.InlineQuery):
 # ============================================
 # /random С ФИЛЬТРОМ (тема=еда уровень=1)
 # ============================================
-TOPIC_ALIASES = {}
 for _k, _meta in TOPICS.items():
     TOPIC_ALIASES[_k] = _k
     TOPIC_ALIASES[_meta["label"].lower()] = _k
 TOPIC_ALIASES.update({"еда": "food", "семья": "family", "транспорт": "transport", "работа": "work"})
 
 
-def parse_random_filters(text: str):
-    topic, level = None, None
-    for tok in (text or "").split()[1:]:
-        if "=" not in tok:
-            continue
-        k, v = tok.split("=", 1)
-        k, v = k.strip().lower(), v.strip().lower()
-        if k in ("тема", "topic"):
-            topic = TOPIC_ALIASES.get(v) or (v if v in TOPICS else None)
-        elif k in ("уровень", "level"):
-            try:
-                level = int(v)
-            except ValueError:
-                level = None
-    return topic, level
 
 
 async def send_random_word(message: types.Message, topic=None, level=None):
@@ -6005,27 +5158,8 @@ async def audio_callback(cb: types.CallbackQuery):
 # ГОЛОСОВЫЕ КОМАНДЫ («повтори», «следующее», «переведи»)
 # ============================================
 LAST_VOICE = {}
-VOICE_STOP = ("стоп", "хватит", "останов", "stop", "выйти")
-VOICE_REPEAT = ("повтори", "повторить", "ещё раз", "repeat")
-VOICE_NEXT = ("следующ", "дальше", "далее", "next")
-VOICE_TRANSLATE = ("переведи", "перевед", "перевод", "translate")
 
 
-def match_voice_command(text: str):
-    t = re.sub(r"\s+", " ", (text or "").lower().strip().strip(".!?,;:"))
-    if any(k in t for k in VOICE_STOP):
-        return "stop", ""
-    if any(t.startswith(k) for k in VOICE_TRANSLATE):
-        kw = next(k for k in VOICE_TRANSLATE if t.startswith(k))
-        return "translate", t[len(kw):].strip()
-    if any(k in t for k in VOICE_REPEAT):
-        return "repeat", ""
-    if any(k in t for k in VOICE_NEXT):
-        return "next", ""
-    if any(k in t for k in VOICE_TRANSLATE):
-        kw = next(k for k in VOICE_TRANSLATE if k in t)
-        return "translate", t.split(kw, 1)[1].strip()
-    return None, t
 
 
 async def send_voice_of(message: types.Message, korean: str):
@@ -6150,20 +5284,8 @@ async def send_daily_reminders():
 # ============================================
 # 12b. ИНТЕРВАЛЬНЫЕ АУДИО-ПОВТОРЫ
 # ============================================
-AUDIO_WORDS_COUNT = 5
 
 
-def select_audio_words(due: list, others: list, limit: int = AUDIO_WORDS_COUNT) -> list:
-    """Сначала слова, которые пора повторить, затем случайные; без дублей."""
-    out, seen = [], set()
-    for r in list(due) + list(others):
-        w = r.get("word")
-        if w and w not in seen:
-            seen.add(w)
-            out.append(r)
-        if len(out) >= limit:
-            break
-    return out
 
 
 async def pick_audio_words(user_id: int) -> list:
