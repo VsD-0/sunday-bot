@@ -3,7 +3,6 @@ from unittest.mock import AsyncMock
 
 import main
 from conftest import run
-from services import llm
 
 
 def fake_client(text="ответ"):
@@ -67,7 +66,7 @@ def test_transcribe_bytes_returns_text(monkeypatch):
         audio=SimpleNamespace(transcriptions=SimpleNamespace(create=AsyncMock(return_value=tr)))
     )
     monkeypatch.setattr(main, "client", client)
-    assert run(llm.transcribe_bytes(b"123", "v.ogg")) == "안녕하세요"
+    assert run(main.transcribe_bytes(b"123", "v.ogg")) == "안녕하세요"
 
 
 def test_transcribe_bytes_swallows_errors(monkeypatch):
@@ -77,4 +76,4 @@ def test_transcribe_bytes_swallows_errors(monkeypatch):
         )
     )
     monkeypatch.setattr(main, "client", client)
-    assert run(llm.transcribe_bytes(b"123", "v.ogg")) == ""
+    assert run(main.transcribe_bytes(b"123", "v.ogg")) == ""

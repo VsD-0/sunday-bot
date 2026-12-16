@@ -7,7 +7,7 @@ import main
 from api_schemas import SetLevelRequest, SetRelationsRequest
 from conftest import UID, FakeInlineQuery, FakeMessage, FakeState, run
 from core import runtime
-from services import db, jobs, reports
+from services import reports
 
 
 @pytest.mark.parametrize("dsn,frag", [
@@ -130,7 +130,7 @@ def test_session_beat_new_and_extend(conn):
 
 def test_session_stats(conn):
     conn.fetchval_queue = [60, 300, 900, 3]
-    assert run(db.session_stats(UID))["avg"] == 300
+    assert run(main.session_stats(UID))["avg"] == 300
 
 
 def test_resolve_relations_vocab_and_llm(conn, monkeypatch):
@@ -246,13 +246,13 @@ def test_seasonal_push(conn, tg, monkeypatch):
     monkeypatch.setattr(main, "holiday_today", lambda d: "children")
     conn.fetch_result = [{"user_id": UID, "tz_offset": 3}]
     conn.fetchval_result = None
-    run(jobs.send_seasonal_push())
+    run(main.send_seasonal_push())
     assert tg.sent and tg.voices
 
 
 def test_audio_repeats_for(conn, tg):
     conn.fetch_queue = [[{"word": "물", "translation": "вода"}], []]
-    assert run(jobs.send_audio_repeats_for(UID, "morning")) == 1 and tg.voices
+    assert run(main.send_audio_repeats_for(UID, "morning")) == 1 and tg.voices
 
 
 def test_backfill_levels(conn, monkeypatch):

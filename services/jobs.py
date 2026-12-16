@@ -1,16 +1,9 @@
 """Сервисный слой (фича 68, фаза 3)."""
 import logging
-import os
+import random
 from datetime import UTC, datetime, timedelta
 
-from aiogram.types import (
-    FSInputFile,
-)
-
-from core import runtime
-from core.api_app import api  # noqa: F401
-from core.auth import is_admin, require_user  # noqa: F401
-from core.bot_app import bot
+from core import bot_app, runtime
 from core.calendar import holiday_date, holiday_today, next_holiday  # noqa: F401
 from core.media import (  # noqa: F401
     drama_scene_lookup,
@@ -120,106 +113,62 @@ from data.content import (  # noqa: F401
     VOICE_TRANSLATE,
     WORD_PACKS,
 )
-from services import jobs, tts
+from services import reports
 
 
-async def send_audio_repeats_for(user_id: int, slot: str) -> int:
-    words = await jobs.pick_audio_words(user_id)
-    if not words:
-        return 0
-    title = "🎧 Утренние аудио-повторы" if slot == "morning" else "🎧 Вечерние аудио-повторы"
-    await bot.send_message(
-        user_id,
-        f"{title}: слушай и повторяй вслух.\nСлов в подборке: {len(words)}"
-    )
-    for w in words:
-        try:
-            path = await tts.generate_voice(w["word"])
-            await bot.send_voice(
-                chat_id=user_id,
-                voice=FSInputFile(path),
-                caption=f"<b>{w['word']}</b> — {w['translation']}",
-                parse_mode="HTML"
-            )
-            os.remove(path)
-        except Exception as e:
-            logging.error(f"audio repeat send: {e}")
-    return len(words)
-
-
-async def send_wordday_message(uid: int, wd: dict):
-    text = (
-        f"🌅 <b>Слово дня: {wd['word']}</b> — {wd['translation']}\n\n"
-        f"📜 <b>Этимология:</b> {wd['etymology'] or '—'}\n\n"
-        f"🏮 <b>Культурный контекст:</b> {wd['culture'] or '—'}"
-    )
-    if wd.get("example_kr"):
-        text += f"\n\n💬 <b>Пример:</b> {wd['example_kr']}\n{wd['example_ru']}"
-    await bot.send_message(uid, text, parse_mode="HTML")
-    try:
-        path = await tts.generate_voice(wd["word"])
-        await bot.send_voice(chat_id=uid, voice=FSInputFile(path))
-        os.remove(path)
-    except Exception as e:
-        logging.error(f"wordday voice: {e}")
-
-
-async def send_audio_repeats():
-    """Проверяется каждый час; шлёт подборку в личный утренний/вечерний час пользователя."""
+async def send_weekly_reports():
+    """Проверяется каждый час; шлёт в воскресенье в личный час пользователя."""
     now_utc = datetime.now(UTC).replace(tzinfo=None)
     async with runtime.db_pool.acquire() as conn:
-        rows = await conn.fetch("SELECT * FROM user_settings WHERE audio_enabled = TRUE")
+        rows = await conn.fetch("SELECT * FROM user_settings WHERE report_enabled = TRUE")
     for s in rows:
         uid = s["user_id"]
         try:
             local = now_utc + timedelta(hours=s["tz_offset"])
-            today = local.date()
-            slot = None
-            if local.hour == s["audio_morning"] and s["last_audio_morning"] != today:
-                slot = "morning"
-            elif local.hour == s["audio_evening"] and s["last_audio_evening"] != today:
-                slot = "evening"
-            if not slot:
+            if local.weekday() != 6 or local.hour != s["report_hour"]:
                 continue
-            sent = await send_audio_repeats_for(uid, slot)
-            col = "last_audio_morning" if slot == "morning" else "last_audio_evening"
-            async with runtime.db_pool.acquire() as conn:
-                await conn.execute(
-                    f"UPDATE user_settings SET {col}=$1 WHERE user_id=$2", today, uid
-                )
-            if sent:
-                logging.info(f"audio repeats {slot} -> {uid}: {sent} words")
+            iso = local.isocalendar()
+            week_key = f"{iso[0]}-W{iso[1]:02d}"
+            prev_month = (local.replace(day=1) - timedelta(days=1)).strftime("%Y-%m")
+            first_sunday = local.day <= 7
+            if first_sunday and s["last_report_month"] != prev_month:
+                rep = await reports.compute_report(uid, 30)
+                await bot_app.bot.send_message(uid, reports.build_report_text(rep, "Месячный отчёт") + "\n\n" + await reports.forecast_line(uid), parse_mode="HTML")
+                async with runtime.db_pool.acquire() as conn:
+                    await conn.execute(
+                        "UPDATE user_settings SET last_report_month=$1 WHERE user_id=$2", prev_month, uid)
+            if s["last_report_week"] != week_key:
+                rep = await reports.compute_report(uid, 7)
+                await bot_app.bot.send_message(uid, reports.build_report_text(rep, "Недельный отчёт") + "\n\n" + await reports.forecast_line(uid), parse_mode="HTML")
+                async with runtime.db_pool.acquire() as conn:
+                    await conn.execute(
+                        "UPDATE user_settings SET last_report_week=$1 WHERE user_id=$2", week_key, uid)
+                logging.info(f"weekly report sent to {uid}")
         except Exception as e:
-            logging.error(f"audio repeats for {uid}: {e}")
+            logging.error(f"report for {uid}: {e}")
 
 
-async def send_seasonal_push():
+async def pick_dictation_word(user_id: int):
     async with runtime.db_pool.acquire() as conn:
-        users = await conn.fetch("SELECT user_id, tz_offset FROM user_settings WHERE wordday_enabled=TRUE")
-    for u in users:
-        uid = u["user_id"]
-        tz = u["tz_offset"] or 3
-        day = (datetime.now(UTC) + timedelta(hours=tz)).date()
-        hid = holiday_today(day)
-        if not hid:
-            continue
-        h = HOLIDAYS[hid]
-        async with runtime.db_pool.acquire() as conn:
-            if await conn.fetchval(
-                "SELECT 1 FROM season_push WHERE user_id=$1 AND holiday_id=$2 AND year=$3", uid, hid, day.year
-            ):
-                continue
-            await conn.execute(
-                "INSERT INTO season_push (user_id, holiday_id, year) VALUES ($1,$2,$3)", uid, hid, day.year)
-        kr, ru, lv = h["words"][0]
-        try:
-            await bot.send_message(
-                uid,
-                f"{h['emoji']} <b>{h['title']}</b>\n{h['greeting']['kr']} — {h['greeting']['ru']}\n\n"
-                f"Слово праздника: <b>{kr}</b> — {ru}\n{h['traditions'][0]}",
-                parse_mode="HTML")
-            path = await tts.generate_voice(kr)
-            await bot.send_voice(uid, voice=FSInputFile(path))
-            os.remove(path)
-        except Exception as e:
-            logging.error(f"season push {uid}: {e}")
+        rows = await conn.fetch(
+            "SELECT word, translation FROM vocabulary WHERE user_id = $1", user_id
+        )
+    pool = [(r["word"], r["translation"]) for r in rows if HANGUL_RE.search(r["word"] or "")]
+    if not pool:
+        pool = DICTATION_POOL
+    return random.choice(pool)
+
+
+async def pick_audio_words(user_id: int) -> list:
+    async with runtime.db_pool.acquire() as conn:
+        due = await conn.fetch(
+            "SELECT word, translation FROM vocabulary WHERE user_id=$1 AND next_review <= now() "
+            "ORDER BY next_review ASC LIMIT $2",
+            user_id, AUDIO_WORDS_COUNT
+        )
+        others = await conn.fetch(
+            "SELECT word, translation FROM vocabulary WHERE user_id=$1 AND next_review > now() "
+            "ORDER BY random() LIMIT $2",
+            user_id, AUDIO_WORDS_COUNT
+        )
+    return select_audio_words([dict(r) for r in due], [dict(r) for r in others], AUDIO_WORDS_COUNT)

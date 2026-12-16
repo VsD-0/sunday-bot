@@ -8,7 +8,7 @@ import pytest
 import main
 from conftest import UID, FakeConn, FakeMessage, FakePool, run
 from core import bot_app, runtime
-from services import jobs, llm, reports
+from services import jobs, reports
 
 
 @pytest.mark.skipif(sys.platform == 'win32', reason="IPv6 issues on Windows")
@@ -49,7 +49,7 @@ def test_get_or_create_wordday_generates(settings, llm):
 
 
 def test_send_wordday_message(settings, tg):
-    run(jobs.send_wordday_message(UID, {"word": "정", "translation": "связь",
+    run(main.send_wordday_message(UID, {"word": "정", "translation": "связь",
                                         "etymology": "и", "culture": "к",
                                         "example_kr": "예", "example_ru": "п"}))
     assert tg.sent and tg.voices
@@ -64,7 +64,7 @@ def test_pick_audio_words(settings):
 
 def test_send_audio_repeats_for(settings, tg):
     settings.fetch_queue = [[{"word": "물", "translation": "вода"}], []]
-    n = run(jobs.send_audio_repeats_for(UID, "morning"))
+    n = run(main.send_audio_repeats_for(UID, "morning"))
     assert n == 1 and tg.voices
 
 
@@ -127,7 +127,7 @@ def test_transcribe_bytes_ok(monkeypatch):
     client = SimpleNamespace(audio=SimpleNamespace(
         transcriptions=SimpleNamespace(create=AsyncMock(return_value=tr))))
     monkeypatch.setattr(main, "client", client)
-    assert run(llm.transcribe_bytes(b"x", "v.ogg")) == "안녕하세요"
+    assert run(main.transcribe_bytes(b"x", "v.ogg")) == "안녕하세요"
 
 
 def test_session_middleware(settings):
