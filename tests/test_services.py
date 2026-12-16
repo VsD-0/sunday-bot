@@ -1,4 +1,5 @@
 import json
+import sys
 from datetime import date
 from unittest.mock import AsyncMock
 
@@ -10,6 +11,7 @@ from core import bot_app, runtime
 from services import jobs, reports
 
 
+@pytest.mark.skipif(sys.platform == 'win32', reason="IPv6 issues on Windows")
 def test_init_db_applies_migrations_and_seed(monkeypatch):
     conn = FakeConn()
     conn.fetch_result = []
