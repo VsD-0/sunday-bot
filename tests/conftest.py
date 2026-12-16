@@ -327,8 +327,11 @@ class FakeInlineQuery:
 @pytest.fixture
 def tg(monkeypatch):
     fake = FakeBot()
-    # Патчим владельца — core.bot_app.bot, а не ре-экспорт в main
+    # Патчим оба места: и оригинал в core.bot_app, и ре-экспорт в main.
+    # Иначе хендлеры, использующие `bot` напрямую из globals main.py,
+    # пойдут в настоящий Bot → aiohttp → "Event loop is closed".
     monkeypatch.setattr(bot_app, "bot", fake)
+    monkeypatch.setattr(main, "bot", fake)
     return fake
 
 
