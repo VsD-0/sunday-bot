@@ -3,7 +3,7 @@ from datetime import UTC, datetime, timedelta
 import main
 from conftest import run
 from core import bot_app
-from services import db
+from services import achievements, db
 
 
 def test_save_message_writes_history(conn):
@@ -120,7 +120,7 @@ def test_record_dictation_round(conn):
 def test_achievements_all_locked(conn):
     conn.fetch_result = []
     conn.fetchval_result = 0
-    res = run(main.evaluate_achievements(1))
+    res = run(achievements.evaluate_achievements(1))
     assert len(res) == len(main.ACHIEVEMENTS)
     assert all(not a["unlocked"] for a in res)
 
@@ -132,6 +132,6 @@ def test_achievements_unlock_notifies(conn, monkeypatch):
     monkeypatch.setattr(bot_app.bot, "send_message", sent)
     conn.fetch_result = []
     conn.fetchval_result = 100
-    res = run(main.evaluate_achievements(1))
+    res = run(achievements.evaluate_achievements(1))
     assert any(a["unlocked"] for a in res)
     assert sent.await_count >= 1

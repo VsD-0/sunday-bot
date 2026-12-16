@@ -129,7 +129,7 @@ def test_seasonal_push_idempotent(conn, tg, monkeypatch):
     monkeypatch.setattr(main, "holiday_today", lambda d: "children")
     conn.fetch_result = [{"user_id": UID, "tz_offset": 3}]
     conn.fetchval_result = 1  # уже пушили в этом году
-    run(main.send_seasonal_push())
+    run(jobs.send_seasonal_push())
     assert tg.sent == []
 
 

@@ -4,6 +4,7 @@ from unittest.mock import AsyncMock
 import main
 from conftest import run
 from core import bot_app, runtime
+from services import jobs
 
 
 def local_hour(offset=3):
@@ -69,7 +70,7 @@ def test_audio_repeats_job(conn, monkeypatch):
         "audio_morning": local_hour(), "audio_evening": (local_hour() + 6) % 24,
         "last_audio_morning": None, "last_audio_evening": None,
     }]
-    run(main.send_audio_repeats())
+    run(jobs.send_audio_repeats())
     assert any("last_audio_morning" in q for _, q, _ in conn.queries)
 
 
@@ -78,5 +79,5 @@ def test_seasonal_push_silent_on_ordinary_day(conn, monkeypatch):
     monkeypatch.setattr(bot_app.bot, "send_message", sent)
     conn.fetch_result = [{"user_id": 1, "tz_offset": 3}]
     monkeypatch.setattr(main, "holiday_today", lambda day: None)
-    run(main.send_seasonal_push())
+    run(jobs.send_seasonal_push())
     sent.assert_not_awaited()

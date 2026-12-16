@@ -3,6 +3,7 @@ from unittest.mock import AsyncMock
 import main
 from conftest import FakeCallback, FakeMessage, FakeState, run
 from core import runtime
+from services import jobs
 
 REPORT = {"days": 7, "new_words": 1, "mastered": 2, "actions": 3, "active_days": 4,
           "avg_per_day": 1.0, "streak": 5, "weak": [], "time_seconds": 60}
@@ -126,5 +127,5 @@ def test_season_push_send_failure(conn, tg, monkeypatch):
         raise RuntimeError("user blocked bot")
 
     monkeypatch.setattr(tg, "send_message", boom)
-    run(main.send_seasonal_push())  # исключение глотается внутри цикла
+    run(jobs.send_seasonal_push())  # исключение глотается внутри цикла
     assert tg.voices == []

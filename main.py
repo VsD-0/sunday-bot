@@ -57,8 +57,7 @@ from fastapi import (
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import FileResponse, JSONResponse
-from openai import AsyncOpenAI
-from prometheus_client import CONTENT_TYPE_LATEST, Counter, Gauge, Histogram, generate_latest
+from prometheus_client import CONTENT_TYPE_LATEST, generate_latest
 from starlette.background import BackgroundTask
 
 from api_schemas import (
@@ -85,8 +84,8 @@ from api_schemas import (
     VideoPinRequest,
 )
 from config import settings
-from core import runtime
-from core.api_app import api  # <-- экземпляр FastAPI приходит из core
+from core import metrics, runtime
+from core.api_app import api  # noqa: F401
 from core.bot_app import bot, dp
 from core.calendar import holiday_date, holiday_today, next_holiday  # noqa: F401
 from core.media import (  # noqa: F401
@@ -196,6 +195,7 @@ from data.content import (  # noqa: F401
     VOICE_REPEAT,
     VOICE_STOP,
     VOICE_TRANSLATE,
+    WORD_OF_DAY_POOL,
     WORD_PACKS,
 )
 from llm_prompts import (
@@ -210,7 +210,15 @@ from llm_prompts import (
     wordday_prompt,
 )
 from logging_setup import request_id_var, setup_logging, user_id_var
-from services import db, jobs, reports
+from services import achievements, db, jobs, llm, reports, tts
+from services.achievements import ACHIEVEMENTS  # noqa: F401
+from services.llm import (  # noqa: F401
+    _examples_sem,
+    _relations_sem,
+    client,
+    llm_cache_get,
+    llm_cache_set,
+)
 
 setup_logging(settings)
 
@@ -338,8 +346,8 @@ async def metrics_middleware(request: Request, call_next):
         status = response.status_code
         return response
     finally:
-        HTTP_REQUESTS.labels(method=request.method, endpoint=path, status=str(status)).inc()
-        HTTP_LATENCY.labels(method=request.method, endpoint=path).observe(time.perf_counter() - start)
+        metrics.HTTP_REQUESTS.labels(method=request.method, endpoint=path, status=str(status)).inc()
+        metrics.HTTP_LATENCY.labels(method=request.method, endpoint=path).observe(time.perf_counter() - start)
 
 @api.middleware("http")
 async def structured_request_log(request: Request, call_next):
@@ -379,30 +387,6 @@ async def sentry_request_context(request: Request, call_next):
             scope.set_tag("user_id", uid[:64])
         scope.set_tag("endpoint", request.url.path[:120])
         return await call_next(request)
-
-async def require_user(request: Request, user_id: int | None = Query(None)) -> int:
-    """Личность только из initData или сессии; query user_id лишь сверяется."""
-    uid = None
-    init_data = request.headers.get("X-Telegram-Init-Data")
-    if init_data:
-        try:
-            uid = validate_init_data(init_data)["user_id"]
-        except ValueError as e:
-            raise HTTPException(status_code=401, detail=f"invalid initData: {e}")
-    if uid is None:
-        auth = request.headers.get("Authorization", "")
-        token = auth[7:] if auth.startswith("Bearer ") else request.headers.get("X-Session-Token")
-        if token:
-            uid = verify_session_token(token)
-            user_id_var.set(uid)
-            cache_session(token, uid)
-            if uid is None:
-                raise HTTPException(status_code=401, detail="invalid or expired session")
-    if uid is None:
-        raise HTTPException(status_code=401, detail="auth_required")
-    if user_id is not None and user_id != uid:
-        raise HTTPException(status_code=403, detail="user_id mismatch")
-    return uid
 
 def _sentry_before_send(event, hint):
     try:
@@ -735,24 +719,6 @@ async def monitor_watchdog():
 METRICS_TTL = 300
 runtime._metrics_cache = {"ts": 0.0}
 
-HTTP_REQUESTS = Counter("sunday_http_requests_total", "HTTP requests", ["method", "endpoint", "status"])
-HTTP_LATENCY = Histogram(
-    "sunday_http_request_duration_seconds", "HTTP latency", ["method", "endpoint"],
-    buckets=(0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10, 30),
-)
-LLM_CACHE_HITS = Counter("sunday_llm_cache_hits_total", "LLM cache hits")
-LLM_CACHE_MISSES = Counter("sunday_llm_cache_misses_total", "LLM cache misses")
-TTS_GENERATED = Counter("sunday_tts_generated_total", "TTS files generated")
-WEBHOOK_UPDATES = Counter("sunday_webhook_updates_total", "Telegram updates via webhook")
-DB_SIZE_BYTES = Gauge("sunday_db_size_bytes", "Supabase database size")
-USERS_TOTAL = Gauge("sunday_users_total", "Distinct users")
-WORDS_TOTAL = Gauge("sunday_words_total", "Vocabulary rows")
-LEARNED_TOTAL = Gauge("sunday_words_learned_total", "Words with interval>=4")
-DUE_TOTAL = Gauge("sunday_words_due_total", "Words due now")
-STREAK_DIST = Gauge("sunday_streak_users", "Users per streak bucket", ["bucket"])
-UPTIME = Gauge("sunday_uptime_seconds", "Process uptime")
-FLAG_EVALS = Counter("sunday_flag_evaluations_total", "Feature flag evaluations", ["flag", "variant"])
-
 STREAK_BUCKETS = (("00", 0, 0), ("01-03", 1, 3), ("04-07", 4, 7), ("08-14", 8, 14), ("15-30", 15, 30), ("31+", 31, 10**9))
 
 
@@ -780,13 +746,13 @@ async def refresh_db_metrics(force: bool = False):
         async with runtime.db_pool.acquire() as conn:
             for uid in uids:
                 counts[streak_bucket(await db._active_streak(conn, uid))] += 1
-        DB_SIZE_BYTES.set(db_size)
-        USERS_TOTAL.set(users)
-        WORDS_TOTAL.set(words)
-        LEARNED_TOTAL.set(learned)
-        DUE_TOTAL.set(due)
+        metrics.DB_SIZE_BYTES.set(db_size)
+        metrics.USERS_TOTAL.set(users)
+        metrics.WORDS_TOTAL.set(words)
+        metrics.LEARNED_TOTAL.set(learned)
+        metrics.DUE_TOTAL.set(due)
         for label, _, _ in STREAK_BUCKETS:
-            STREAK_DIST.labels(bucket=label).set(counts[label])
+            metrics.STREAK_DIST.labels(bucket=label).set(counts[label])
     except Exception as e:  # pragma: no cover
         logging.error(f"metrics refresh: {e}")
 
@@ -822,7 +788,7 @@ async def flag_enabled(user_id: int, key: str, default: bool = False) -> bool:
     f = flags.get(key)
     variant = default if f is None else flag_decision(f["enabled"], f["rollout"], flag_bucket(user_id, key))
     try:
-        FLAG_EVALS.labels(flag=key, variant="on" if variant else "off").inc()
+        metrics.FLAG_EVALS.labels(flag=key, variant="on" if variant else "off").inc()
     except Exception:
         pass
     return variant
@@ -958,6 +924,30 @@ def verify_session_token(token: str) -> int | None:
         return int(uid_s)
     except Exception:
         return None
+
+async def require_user(request: Request, user_id: int | None = Query(None)) -> int:
+    """Личность только из initData или сессии; query user_id лишь сверяется."""
+    uid = None
+    init_data = request.headers.get("X-Telegram-Init-Data")
+    if init_data:
+        try:
+            uid = validate_init_data(init_data)["user_id"]
+        except ValueError as e:
+            raise HTTPException(status_code=401, detail=f"invalid initData: {e}")
+    if uid is None:
+        auth = request.headers.get("Authorization", "")
+        token = auth[7:] if auth.startswith("Bearer ") else request.headers.get("X-Session-Token")
+        if token:
+            uid = verify_session_token(token)
+            user_id_var.set(uid)
+            cache_session(token, uid)
+            if uid is None:
+                raise HTTPException(status_code=401, detail="invalid or expired session")
+    if uid is None:
+        raise HTTPException(status_code=401, detail="auth_required")
+    if user_id is not None and user_id != uid:
+        raise HTTPException(status_code=403, detail="user_id mismatch")
+    return uid
 
 @api.post("/api/auth")
 async def auth_telegram(req: AuthRequest):
@@ -1108,16 +1098,6 @@ async def get_mistakes(user_id: int = Depends(require_user)):
     return out
 
 # --- Сравнение произношения с носителем ---
-async def transcribe_bytes(data: bytes, filename: str, language: str | None = "ko") -> str:
-    try:
-        kwargs = {"model": "whisper-large-v3", "file": (filename, data, "audio/webm")}
-        if language:
-            kwargs["language"] = language
-        resp = await client.audio.transcriptions.create(**kwargs)
-        return (resp.text or "").strip()
-    except Exception as e:
-        logging.error(f"stt: {e}")
-        return ""
 
 
 
@@ -1128,7 +1108,7 @@ async def pronunciation_compare(
     file: UploadFile = File(...),
 ):
     data = await file.read()
-    transcript = await transcribe_bytes(data, file.filename or "rec.webm")
+    transcript = await llm.transcribe_bytes(data, file.filename or "rec.webm")
     return {
         "target": target,
         "transcript": transcript,
@@ -1208,22 +1188,6 @@ async def session_beat_api(user_id: int = Depends(require_user), platform: str =
     return {"ok": True}
 
 
-@api.get("/api/session/stats")
-async def session_stats(user_id: int = Depends(require_user)):
-    async with runtime.db_pool.acquire() as conn:
-        today = await conn.fetchval(
-            "SELECT COALESCE(SUM(seconds),0) FROM sessions WHERE user_id=$1 AND started_at >= date_trunc('day', now() AT TIME ZONE 'UTC')",
-            user_id)
-        week = await conn.fetchval(
-            "SELECT COALESCE(SUM(seconds),0) FROM sessions WHERE user_id=$1 AND started_at >= date_trunc('day', now() AT TIME ZONE 'UTC') - interval '6 days'",
-            user_id)
-        total = await conn.fetchval(
-            "SELECT COALESCE(SUM(seconds),0) FROM sessions WHERE user_id=$1", user_id)
-        cnt = await conn.fetchval("SELECT COUNT(*) FROM sessions WHERE user_id=$1", user_id)
-    return {
-        "today": int(today or 0), "week": int(week or 0), "total": int(total or 0),
-        "sessions": int(cnt or 0), "avg": int(round((total or 0) / cnt)) if cnt else 0,
-    }
 
 # --- Радар навыков ---
 
@@ -1281,57 +1245,6 @@ async def _val_perfect(conn, uid: int) -> int:
         "SELECT perfect_rounds FROM dictation_stats WHERE user_id=$1", uid
     ) or 0
 
-
-ACHIEVEMENTS = {
-    "first_word": {"emoji": "🌱", "title": "Первое слово", "desc": "Сохраните первое слово в словарь",
-                   "target": 1, "compute": _val_words},
-    "words_100": {"emoji": "📚", "title": "100 слов", "desc": "Накопите 100 слов в словаре",
-                  "target": 100, "compute": _val_words},
-    "streak_7": {"emoji": "🔥", "title": "7 дней подряд", "desc": "Занимайтесь 7 дней без пропуска",
-                 "target": 7, "compute": db._active_streak},
-    "streak_30": {"emoji": "🌋", "title": "30 дней подряд", "desc": "Месяц ежедневных занятий",
-                  "target": 30, "compute": db._active_streak},
-    "topik1_first": {"emoji": "🥇", "title": "Первый TOPIK-1", "desc": "Выучите первое слово уровня TOPIK 1",
-                     "target": 1, "compute": _val_topik1},
-    "dict_perfect_10": {"emoji": "✍️", "title": "10 диктантов без ошибок",
-                        "desc": "Пройдите 10 диктантов на отлично", "target": 10, "compute": _val_perfect},
-}
-
-
-
-
-async def evaluate_achievements(user_id: int) -> list[dict]:
-    async with runtime.db_pool.acquire() as conn:
-        owned = {r["key"]: r["unlocked_at"] for r in await conn.fetch(
-            "SELECT key, unlocked_at FROM achievements WHERE user_id=$1", user_id)}
-        results, newly = [], []
-        for key, meta in ACHIEVEMENTS.items():
-            value = await meta["compute"](conn, user_id)
-            unlocked = value >= meta["target"]
-            if unlocked and key not in owned:
-                await conn.execute(
-                    "INSERT INTO achievements (user_id, key) VALUES ($1,$2) ON CONFLICT DO NOTHING",
-                    user_id, key
-                )
-                owned[key] = datetime.now(UTC)
-                newly.append(key)
-            results.append({
-                "key": key, "emoji": meta["emoji"], "title": meta["title"], "desc": meta["desc"],
-                "target": meta["target"], "value": min(value, meta["target"]),
-                "unlocked": key in owned,
-                "unlocked_at": owned[key].isoformat() if owned.get(key) else None,
-            })
-    for key in newly:
-        try:
-            m = ACHIEVEMENTS[key]
-            await bot.send_message(
-                user_id,
-                f"{m['emoji']} <b>Достижение открыто: {m['title']}!</b>\n{m['desc']}.",
-                parse_mode="HTML"
-            )
-        except Exception as e:
-            logging.error(f"achievement notify: {e}")
-    return results
 
 # --- Рейтинг среди друзей ---
 
@@ -1488,7 +1401,7 @@ async def api_forecast_goal(req: ForecastGoalRequest, user_id: int = Depends(req
 
 @api.get("/api/achievements")
 async def get_achievements(user_id: int = Depends(require_user)):
-    return await evaluate_achievements(user_id)
+    return await achievements.evaluate_achievements(user_id)
 
 @api.get("/api/activity")
 async def get_activity(user_id: int = Depends(require_user), days: int = Query(365)):
@@ -1528,7 +1441,7 @@ async def telegram_webhook(request: Request):
         raise HTTPException(status_code=403, detail="bad secret")
     try:
         data = await request.json()
-        WEBHOOK_UPDATES.inc()
+        metrics.WEBHOOK_UPDATES.inc()
         update = types.Update.model_validate(data)
     except Exception:
         raise HTTPException(status_code=400, detail="bad update")
@@ -1909,7 +1822,7 @@ async def metrics_endpoint(request: Request):
     if METRICS_TOKEN and auth != f"Bearer {METRICS_TOKEN}" and token != METRICS_TOKEN:
         raise HTTPException(status_code=403, detail="metrics forbidden")
     await refresh_db_metrics()
-    UPTIME.set(time.time() - START_TIME)
+    metrics.UPTIME.set(time.time() - START_TIME)
     return Response(content=generate_latest(), media_type=CONTENT_TYPE_LATEST)
 
 @api.get("/api/flags/me")
@@ -2202,7 +2115,7 @@ async def dictation_audio(round_id: str = Query(...), user_id: int = Depends(req
     r = runtime.DICTATION_ROUNDS.get(round_id)
     if not r or r["user_id"] != user_id:
         raise HTTPException(status_code=404, detail="round not found")
-    path = await generate_voice(r["word"])
+    path = await tts.generate_voice(r["word"])
     return FileResponse(path, media_type="audio/mpeg", filename="dictation.mp3",
                         background=BackgroundTask(os.remove, path))
 
@@ -2273,10 +2186,7 @@ async def set_word_topic(req: SetTopicRequest, user_id: int = Depends(require_us
 # ============================================
 # 3. GROQ API (LLM)
 # ============================================
-client = AsyncOpenAI(
-    base_url='https://api.groq.com/openai/v1',
-    api_key=GROQ_API_KEY
-)
+
 
 # ============================================
 # 4. УТИЛИТЫ ДЛЯ ОБРАБОТКИ ТЕКСТА
@@ -2538,7 +2448,7 @@ async def save_sense_word(message, user_id: int, word: str, sense: dict, senses:
         lines.append(f"🔀 Другие значения: {others}")
     await message.answer("\n".join(lines), parse_mode="HTML")
     try:
-        path = await generate_voice(word)
+        path = await tts.generate_voice(word)
         await message.answer_voice(voice=FSInputFile(path))
         os.remove(path)
     except Exception as e:
@@ -2547,31 +2457,6 @@ async def save_sense_word(message, user_id: int, word: str, sense: dict, senses:
 # ============================================
 # 4j. СЛОВО ДНЯ
 # ============================================
-WORD_OF_DAY_POOL = [
-    ("정", "привязанность/душевная связь"),
-    ("눈치", "социальная интуиция, умение читать атмосферу"),
-    ("한", "хан: глубокая печаль и стойкость"),
-    ("멋", "стиль, шарм"),
-    ("흥", "радость, азарт"),
-    ("수고", "усилие, труд (수고했어요)"),
-    ("파이팅", "поддержка, «давай!»"),
-    ("온돌", "ондоль: традиционный тёплый пол"),
-    ("막걸리", "макколли: рисовое вино"),
-    ("김장", "кимджан: заготовка кимчи на зиму"),
-    ("추석", "чхусок: праздник урожая"),
-    ("설날", "соллаль: лунный Новый год"),
-    ("한류", "халлю: корейская волна"),
-    ("선배", "сонбэ: старший по опыту"),
-    ("후배", "хубэ: младший по опыту"),
-    ("정들다", "привязаться душой"),
-    ("마음", "сердце, душа"),
-    ("정성", "искренность, усердие"),
-    ("배려", "забота, внимание к другим"),
-]
-
-
-
-
 async def generate_wordday(word: str, translation: str) -> dict:
     prompt = wordday_prompt(word, translation)
     try:
@@ -2628,20 +2513,6 @@ async def get_or_create_wordday(user_id: int, day: date) -> dict:
 # ============================================
 # 6. ГЕНЕРАЦИЯ ГОЛОСА
 # ============================================
-async def generate_voice(text: str) -> str:
-    """Генерирует аудиофайл через edge_tts."""
-    voice = "ko-KR-SunHiNeural"
-    filename = f"voice_{uuid.uuid4().hex}.mp3"
-    communicate = edge_tts.Communicate(text, voice, rate="-20%")
-    await communicate.save(filename)
-    TTS_GENERATED.inc()
-    return filename
-
-# --- Примеры предложений ---
-_examples_sem = asyncio.Semaphore(2)
-
-
-
 
 async def generate_examples(word: str, translation: str) -> list[dict]:
     prompt = examples_prompt(word, translation)
@@ -2684,7 +2555,7 @@ async def ensure_examples(word_id: int, word: str, translation: str) -> list[dic
         return items
 
 # --- Синонимы и антонимы ---
-_relations_sem = asyncio.Semaphore(2)
+
 
 def parse_senses_safe(value) -> list[dict]:
     return parse_senses(value)
@@ -2907,31 +2778,6 @@ async def get_examples(word_id: int = Query(...), user_id: int = Depends(require
 LLM_CACHE_TTL_DAYS = 30
 LLM_CACHE_MAX_ROWS = 2000
 
-
-
-
-async def llm_cache_get(key: str):
-    async with runtime.db_pool.acquire() as conn:
-        row = await conn.fetchrow(
-            "SELECT response FROM llm_cache WHERE key=$1 AND created_at >= now() - make_interval(days => $2)",
-            key, LLM_CACHE_TTL_DAYS)
-        if row:
-            await conn.execute("UPDATE llm_cache SET hits = hits + 1 WHERE key=$1", key)
-            return row["response"]
-    return None
-
-
-async def llm_cache_set(key: str, response: str):
-    async with runtime.db_pool.acquire() as conn:
-        await conn.execute(
-            """INSERT INTO llm_cache (key, response) VALUES ($1,$2)
-               ON CONFLICT (key) DO UPDATE SET response=EXCLUDED.response, created_at=now()""",
-            key, response)
-        await conn.execute(
-            "DELETE FROM llm_cache WHERE key NOT IN (SELECT key FROM llm_cache ORDER BY created_at DESC LIMIT $1)",
-            LLM_CACHE_MAX_ROWS)
-
-
 async def cached_chat(messages, cache_parts=None, **kwargs):
     """Обёртка над Groq: при попадании в кэш возвращает ответ без запроса к API."""
     key = llm_cache_key(*cache_parts) if cache_parts is not None else None
@@ -2939,10 +2785,10 @@ async def cached_chat(messages, cache_parts=None, **kwargs):
         hit = await llm_cache_get(key)
         if hit is not None:
             logging.info(f"llm cache hit: {key[:8]}")
-            LLM_CACHE_HITS.inc()
+            metrics.LLM_CACHE_HITS.inc()
             return hit
     if key:
-        LLM_CACHE_MISSES.inc()
+        metrics.LLM_CACHE_MISSES.inc()
     resp = await client.chat.completions.create(model=MODEL_NAME, messages=messages, **kwargs)
     text = (resp.choices[0].message.content or "").strip()
     if key and text:
@@ -3021,7 +2867,7 @@ async def process_and_reply(message: types.Message, user_id: int, prompt_text: s
 
         if voice_text:
             await message.bot.send_chat_action(chat_id=message.chat.id, action="record_voice")
-            audio_file = await generate_voice(voice_text)
+            audio_file = await tts.generate_voice(voice_text)
             await message.answer_voice(voice=FSInputFile(audio_file))
             os.remove(audio_file)
 
@@ -3287,7 +3133,7 @@ async def send_group_question(message: types.Message, cid: int):
     )
     g["question_msg"] = sent.message_id
     try:
-        path = await generate_voice(it["word"])
+        path = await tts.generate_voice(it["word"])
         await message.answer_voice(voice=FSInputFile(path))
         os.remove(path)
     except Exception as e:
@@ -3386,7 +3232,7 @@ async def context_word_handler(message: types.Message, state: FSMContext):
     emoji = CONTEXT_DIGITS[pos - 1] if pos <= 5 else "🔹"
     await message.answer(f"{emoji} <b>{w['word']}</b> — {w['translation']}", parse_mode="HTML")
     try:
-        path = await generate_voice(w["word"])
+        path = await tts.generate_voice(w["word"])
         await message.answer_voice(voice=FSInputFile(path))
         os.remove(path)
     except Exception as e:
@@ -3528,7 +3374,7 @@ async def send_dictation_round(message: types.Message, user_id: int, state: FSMC
     streak = 0 if fresh else data.get("streak", 0)
     await state.set_state(BotStates.waiting_for_dictation)
     await state.update_data(word=word, translation=translation, score=score, streak=streak)
-    audio = await generate_voice(word)
+    audio = await tts.generate_voice(word)
     await message.answer_voice(voice=FSInputFile(audio))
     os.remove(audio)
     await message.answer(
@@ -3632,7 +3478,7 @@ async def audio_menu(message: types.Message, state: FSMContext):
 @dp.message(Command("audio_now"))
 async def audio_now(message: types.Message):
     """Ручной тест: прислать подборку прямо сейчас."""
-    n = await send_audio_repeats_for(message.from_user.id, "morning")
+    n = await jobs.send_audio_repeats_for(message.from_user.id, "morning")
     await message.answer(f"🎧 Отправлено слов: {n}")
 
 async def send_dialog_line(message, sc, kr, ru, corr=""):
@@ -3643,7 +3489,7 @@ async def send_dialog_line(message, sc, kr, ru, corr=""):
         text += f"\n{corr}"
     await message.answer(text, parse_mode="HTML")
     try:
-        path = await generate_voice(kr)
+        path = await tts.generate_voice(kr)
         await message.answer_voice(voice=FSInputFile(path))
         os.remove(path)
     except Exception as e:
@@ -3693,7 +3539,7 @@ async def dialog_hint(message: types.Message, state: FSMContext):
     kr, ru = random.choice(hints)
     await message.answer(f"💡 Попробуй: <b>{kr}</b>\n{ru}", parse_mode="HTML")
     try:
-        path = await generate_voice(kr)
+        path = await tts.generate_voice(kr)
         await message.answer_voice(voice=FSInputFile(path))
         os.remove(path)
     except Exception:
@@ -3813,7 +3659,7 @@ async def listening_menu(message: types.Message, state: FSMContext):
 
 async def send_listening_question(message: types.Message, q: dict, idx: int):
     try:
-        path = await generate_voice(q["kr"])
+        path = await tts.generate_voice(q["kr"])
         await message.answer_voice(
             voice=FSInputFile(path),
             caption=f"👂 Вопрос {idx}/{LISTENING_QUESTIONS}: прослушай и выбери перевод",
@@ -3858,7 +3704,7 @@ async def listening_callback(cb: types.CallbackQuery, state: FSMContext):
         return
     if action == "repeat":
         try:
-            path = await generate_voice(q["kr"])
+            path = await tts.generate_voice(q["kr"])
             await cb.message.answer_voice(voice=FSInputFile(path))
             os.remove(path)
         except Exception as e:
@@ -4029,7 +3875,7 @@ async def wordday_callback(cb: types.CallbackQuery, state: FSMContext):
         async with runtime.db_pool.acquire() as conn:
             day = await db.user_local_day(conn, uid)
         wd = await get_or_create_wordday(uid, day)
-        await send_wordday_message(uid, wd)
+        await jobs.send_wordday_message(uid, wd)
         await cb.answer()
         return
     async with runtime.db_pool.acquire() as conn:
@@ -4329,7 +4175,7 @@ async def send_random_word(message: types.Message, topic=None, level=None):
         lines.append(f"🎚 TOPIK {row['level']}")
     await message.answer("\n".join(lines), parse_mode="HTML")
     try:
-        path = await generate_voice(kr)
+        path = await tts.generate_voice(kr)
         await message.answer_voice(voice=FSInputFile(path))
         os.remove(path)
     except Exception as e:
@@ -4815,7 +4661,7 @@ runtime.LAST_VOICE = {}
 
 async def send_voice_of(message: types.Message, korean: str):
     runtime.LAST_VOICE[message.from_user.id] = korean
-    path = await generate_voice(korean)
+    path = await tts.generate_voice(korean)
     await message.answer_voice(voice=FSInputFile(path))
     os.remove(path)
 
@@ -4839,7 +4685,7 @@ async def voice_command_handler(message: types.Message, state: FSMContext):
         file = await bot.get_file(message.voice.file_id)
         blob = await bot.download_file(file.file_path)
         raw = blob.read() if hasattr(blob, "read") else blob
-        transcript = await transcribe_bytes(raw, "voice.ogg", language=None)
+        transcript = await llm.transcribe_bytes(raw, "voice.ogg", language=None)
     except Exception as e:
         logging.error(f"voice stt: {e}")
         await message.answer("⚠️ Не удалось распознать голосовое.")
@@ -4941,44 +4787,7 @@ async def send_daily_reminders():
 
 
 
-async def send_audio_repeats_for(user_id: int, slot: str) -> int:
-    words = await jobs.pick_audio_words(user_id)
-    if not words:
-        return 0
-    title = "🎧 Утренние аудио-повторы" if slot == "morning" else "🎧 Вечерние аудио-повторы"
-    await bot.send_message(
-        user_id,
-        f"{title}: слушай и повторяй вслух.\nСлов в подборке: {len(words)}"
-    )
-    for w in words:
-        try:
-            path = await generate_voice(w["word"])
-            await bot.send_voice(
-                chat_id=user_id,
-                voice=FSInputFile(path),
-                caption=f"<b>{w['word']}</b> — {w['translation']}",
-                parse_mode="HTML"
-            )
-            os.remove(path)
-        except Exception as e:
-            logging.error(f"audio repeat send: {e}")
-    return len(words)
 
-async def send_wordday_message(uid: int, wd: dict):
-    text = (
-        f"🌅 <b>Слово дня: {wd['word']}</b> — {wd['translation']}\n\n"
-        f"📜 <b>Этимология:</b> {wd['etymology'] or '—'}\n\n"
-        f"🏮 <b>Культурный контекст:</b> {wd['culture'] or '—'}"
-    )
-    if wd.get("example_kr"):
-        text += f"\n\n💬 <b>Пример:</b> {wd['example_kr']}\n{wd['example_ru']}"
-    await bot.send_message(uid, text, parse_mode="HTML")
-    try:
-        path = await generate_voice(wd["word"])
-        await bot.send_voice(chat_id=uid, voice=FSInputFile(path))
-        os.remove(path)
-    except Exception as e:
-        logging.error(f"wordday voice: {e}")
 
 
 async def send_word_of_day():
@@ -4993,7 +4802,7 @@ async def send_word_of_day():
             if local.hour != s["wordday_hour"] or s["last_wordday"] == today:
                 continue
             wd = await get_or_create_wordday(uid, today)
-            await send_wordday_message(uid, wd)
+            await jobs.send_wordday_message(uid, wd)
             async with runtime.db_pool.acquire() as conn:
                 await conn.execute(
                     "UPDATE user_settings SET last_wordday=$1 WHERE user_id=$2", today, uid
@@ -5002,64 +4811,7 @@ async def send_word_of_day():
         except Exception as e:
             logging.error(f"wordday for {uid}: {e}")
 
-async def send_audio_repeats():
-    """Проверяется каждый час; шлёт подборку в личный утренний/вечерний час пользователя."""
-    now_utc = datetime.now(UTC).replace(tzinfo=None)
-    async with runtime.db_pool.acquire() as conn:
-        rows = await conn.fetch("SELECT * FROM user_settings WHERE audio_enabled = TRUE")
-    for s in rows:
-        uid = s["user_id"]
-        try:
-            local = now_utc + timedelta(hours=s["tz_offset"])
-            today = local.date()
-            slot = None
-            if local.hour == s["audio_morning"] and s["last_audio_morning"] != today:
-                slot = "morning"
-            elif local.hour == s["audio_evening"] and s["last_audio_evening"] != today:
-                slot = "evening"
-            if not slot:
-                continue
-            sent = await send_audio_repeats_for(uid, slot)
-            col = "last_audio_morning" if slot == "morning" else "last_audio_evening"
-            async with runtime.db_pool.acquire() as conn:
-                await conn.execute(
-                    f"UPDATE user_settings SET {col}=$1 WHERE user_id=$2", today, uid
-                )
-            if sent:
-                logging.info(f"audio repeats {slot} -> {uid}: {sent} words")
-        except Exception as e:
-            logging.error(f"audio repeats for {uid}: {e}")
 
-async def send_seasonal_push():
-    async with runtime.db_pool.acquire() as conn:
-        users = await conn.fetch("SELECT user_id, tz_offset FROM user_settings WHERE wordday_enabled=TRUE")
-    for u in users:
-        uid = u["user_id"]
-        tz = u["tz_offset"] or 3
-        day = (datetime.now(UTC) + timedelta(hours=tz)).date()
-        hid = holiday_today(day)
-        if not hid:
-            continue
-        h = HOLIDAYS[hid]
-        async with runtime.db_pool.acquire() as conn:
-            if await conn.fetchval(
-                "SELECT 1 FROM season_push WHERE user_id=$1 AND holiday_id=$2 AND year=$3", uid, hid, day.year
-            ):
-                continue
-            await conn.execute(
-                "INSERT INTO season_push (user_id, holiday_id, year) VALUES ($1,$2,$3)", uid, hid, day.year)
-        kr, ru, lv = h["words"][0]
-        try:
-            await bot.send_message(
-                uid,
-                f"{h['emoji']} <b>{h['title']}</b>\n{h['greeting']['kr']} — {h['greeting']['ru']}\n\n"
-                f"Слово праздника: <b>{kr}</b> — {ru}\n{h['traditions'][0]}",
-                parse_mode="HTML")
-            path = await generate_voice(kr)
-            await bot.send_voice(uid, voice=FSInputFile(path))
-            os.remove(path)
-        except Exception as e:
-            logging.error(f"season push {uid}: {e}")
 
 # ============================================
 # SENTRY: интеграции приложения
@@ -5159,10 +4911,10 @@ async def main() -> None:
     """Главная функция запуска."""
     await init_db()
     scheduler.add_job(send_daily_reminders, trigger='cron', minute=0)
-    scheduler.add_job(send_audio_repeats, trigger='cron', minute=0)
+    scheduler.add_job(jobs.send_audio_repeats, trigger='cron', minute=0)
     scheduler.add_job(send_word_of_day, trigger='cron', minute=0)
     scheduler.add_job(jobs.send_weekly_reports, trigger='cron', minute=0)
-    scheduler.add_job(send_seasonal_push, trigger='cron', minute=0)
+    scheduler.add_job(jobs.send_seasonal_push, trigger='cron', minute=0)
     scheduler.add_job(monitor_watchdog, trigger="interval", seconds=60)
     scheduler.add_job(refresh_db_metrics, trigger="interval", minutes=5)
     scheduler.start()
