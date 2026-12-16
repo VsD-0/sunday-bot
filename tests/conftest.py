@@ -207,8 +207,9 @@ class FakeBot:
         self.photos = []
         self.actions = []
         self.get_file = AsyncMock(return_value=SimpleNamespace(file_path="x.ogg"))
+        self.send_message = AsyncMock(side_effect=self._send)
 
-    async def send_message(self, chat_id, text, **kw):
+    async def _send(self, chat_id, text, **kwargs):
         self.sent.append((chat_id, text))
         outer = self
 
