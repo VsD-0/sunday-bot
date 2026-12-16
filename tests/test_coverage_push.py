@@ -28,7 +28,8 @@ def test_weekly_reports_both_modes(conn, tg, monkeypatch):
         def now(cls, tz=None):
             return cls(2026, 12, 6, 18, 0, 0)  # воскресенье
 
-    monkeypatch.setattr(main, "datetime", Frozen)
+    # Патчим datetime в том модуле, где функция реально его использует
+    monkeypatch.setattr(jobs, "datetime", Frozen)
     monkeypatch.setattr(reports, "compute_report", AsyncMock(return_value=REPORT))
     monkeypatch.setattr(reports, "forecast_line", AsyncMock(return_value="прогноз"))
     conn.fetch_result = [{"user_id": 7, "tz_offset": 3, "report_hour": 21,
