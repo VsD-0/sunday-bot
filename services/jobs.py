@@ -3,8 +3,7 @@ import logging
 import random
 from datetime import UTC, datetime, timedelta
 
-from core import runtime
-from core.bot_app import bot
+from core import bot_app, runtime
 from core.calendar import holiday_date, holiday_today, next_holiday  # noqa: F401
 from core.media import (  # noqa: F401
     drama_scene_lookup,
@@ -134,13 +133,13 @@ async def send_weekly_reports():
             first_sunday = local.day <= 7
             if first_sunday and s["last_report_month"] != prev_month:
                 rep = await reports.compute_report(uid, 30)
-                await bot.send_message(uid, reports.build_report_text(rep, "Месячный отчёт") + "\n\n" + await reports.forecast_line(uid), parse_mode="HTML")
+                await bot_app.bot.send_message(uid, reports.build_report_text(rep, "Месячный отчёт") + "\n\n" + await reports.forecast_line(uid), parse_mode="HTML")
                 async with runtime.db_pool.acquire() as conn:
                     await conn.execute(
                         "UPDATE user_settings SET last_report_month=$1 WHERE user_id=$2", prev_month, uid)
             if s["last_report_week"] != week_key:
                 rep = await reports.compute_report(uid, 7)
-                await bot.send_message(uid, reports.build_report_text(rep, "Недельный отчёт") + "\n\n" + await reports.forecast_line(uid), parse_mode="HTML")
+                await bot_app.bot.send_message(uid, reports.build_report_text(rep, "Недельный отчёт") + "\n\n" + await reports.forecast_line(uid), parse_mode="HTML")
                 async with runtime.db_pool.acquire() as conn:
                     await conn.execute(
                         "UPDATE user_settings SET last_report_week=$1 WHERE user_id=$2", week_key, uid)

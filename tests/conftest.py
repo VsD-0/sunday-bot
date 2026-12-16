@@ -206,6 +206,7 @@ class FakeBot:
         self.voices = []
         self.photos = []
         self.actions = []
+        self.edited = []
         self.get_file = AsyncMock(return_value=SimpleNamespace(file_path="x.ogg"))
         self.send_message = AsyncMock(side_effect=self._send)
 
