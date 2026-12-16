@@ -6,7 +6,8 @@ from openai import AsyncOpenAI
 
 from config import settings
 from core import runtime
-from core.api_app import api, is_admin, require_user  # noqa: F401
+from core.api_app import api  # noqa: F401
+from core.auth import is_admin, require_user  # noqa: F401
 from core.calendar import holiday_date, holiday_today, next_holiday  # noqa: F401
 from core.media import (  # noqa: F401
     drama_scene_lookup,

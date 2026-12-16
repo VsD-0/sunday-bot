@@ -8,7 +8,8 @@ from aiogram.types import (
 )
 
 from core import runtime
-from core.api_app import api, is_admin, require_user  # noqa: F401
+from core.api_app import api  # noqa: F401
+from core.auth import is_admin, require_user  # noqa: F401
 from core.bot_app import bot
 from core.calendar import holiday_date, holiday_today, next_holiday  # noqa: F401
 from core.media import (  # noqa: F401

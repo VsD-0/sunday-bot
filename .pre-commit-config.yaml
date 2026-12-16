@@ -14,3 +14,12 @@ repos:
       - id: detect-private-key
       - id: check-added-large-files
         args: ['--maxkb=512']
+
+  - repo: local
+    hooks:
+      - id: pytest-collect
+        name: pytest collect-only (import smoke)
+        entry: python -m pytest --collect-only -q
+        language: system
+        pass_filenames: false
+        always_run: true
