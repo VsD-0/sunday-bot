@@ -2,6 +2,7 @@ import pytest
 
 import main
 from conftest import run
+from services import db
 
 
 @pytest.mark.parametrize("kind,ms,expected", [
@@ -59,11 +60,11 @@ def test_match_quality(ans, target, kind):
 
 def test_update_srs_writes_db(conn):
     conn.fetchrow_result = {"interval": 6, "ef": 2.5, "reps": 2, "mistakes": 0}
-    res = run(main.update_srs(1, 10, 5))
+    res = run(db.update_srs(1, 10, 5))
     assert res["reps"] == 3 and res["mistakes"] == 0
     assert any(k == "execute" and "UPDATE vocabulary" in q for k, q, _ in conn.queries)
 
 
 def test_update_srs_missing_word(conn):
     conn.fetchrow_result = None
-    assert run(main.update_srs(1, 999, 5)) is None
+    assert run(db.update_srs(1, 999, 5)) is None

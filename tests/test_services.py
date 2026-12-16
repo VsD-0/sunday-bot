@@ -7,6 +7,7 @@ import pytest
 import main
 from conftest import UID, FakeConn, FakeMessage, FakePool, run
 from core import bot_app, runtime
+from services import jobs, reports
 
 
 def test_init_db_applies_migrations_and_seed(monkeypatch):
@@ -55,7 +56,7 @@ def test_send_wordday_message(settings, tg):
 def test_pick_audio_words(settings):
     settings.fetch_queue = [[{"word": "물", "translation": "вода"}],
                             [{"word": "밥", "translation": "рис"}]]
-    words = run(main.pick_audio_words(UID))
+    words = run(jobs.pick_audio_words(UID))
     assert [w["word"] for w in words] == ["물", "밥"]
 
 
@@ -69,21 +70,21 @@ def test_build_leaderboard_text(settings):
     settings.fetchrow_queue = [{"title": "Круг"}, {"w": 10, "l": 5}]
     settings.fetch_result = [{"user_id": UID}]
     settings.fetchval_result = 1
-    txt = run(main.build_leaderboard_text(1, UID, "week"))
+    txt = run(reports.build_leaderboard_text(1, UID, "week"))
     assert "Круг" in txt and "← ты" in txt
 
 
 def test_forecast_line_achieved(settings):
     settings.fetchval_queue = [600, 600, 500]
     settings.fetch_result = []
-    txt = run(main.forecast_line(UID))
+    txt = run(reports.forecast_line(UID))
     assert "достигнута" in txt
 
 
 def test_compute_report(settings):
     settings.fetchval_result = 0
     settings.fetch_result = []
-    rep = run(main.compute_report(UID, 7))
+    rep = run(reports.compute_report(UID, 7))
     assert rep["days"] == 7 and rep["weak"] == []
 
 

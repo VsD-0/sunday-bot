@@ -8,6 +8,7 @@ from sqlalchemy import create_engine
 import main
 from core import runtime
 from db_models import Base
+from services import reports
 
 DSN = os.getenv("TEST_DATABASE_URL", "")
 pytestmark = pytest.mark.skipif(not DSN, reason="TEST_DATABASE_URL не задан (нужен локальный Postgres)")
@@ -68,7 +69,7 @@ async def test_import_sql_is_valid(patch_db_pool):
 @pytest.mark.asyncio
 async def test_stats_and_report_on_clean_schema(patch_db_pool):
     stats = await main.get_stats(user_id=UID)
-    rep = await main.compute_report(UID, 7)
+    rep = await reports.compute_report(UID, 7)
     assert stats["total"] >= 0 and rep["days"] == 7
 
 

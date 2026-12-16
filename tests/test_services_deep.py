@@ -7,6 +7,7 @@ import main
 from api_schemas import SetLevelRequest, SetRelationsRequest
 from conftest import UID, FakeInlineQuery, FakeMessage, FakeState, run
 from core import runtime
+from services import reports
 
 
 @pytest.mark.parametrize("dsn,frag", [
@@ -93,27 +94,27 @@ def test_health_degraded_recreates_pool(conn, monkeypatch):
 def test_forecast_line_achieved(conn):
     conn.fetchval_queue = [600, 600, 500]
     conn.fetch_result = []
-    assert "достигнута" in run(main.forecast_line(UID))
+    assert "достигнута" in run(reports.forecast_line(UID))
 
 
 def test_forecast_line_zero_pace(conn):
     conn.fetchval_result = 0
     conn.fetch_result = []
-    assert "Темп пока нулевой" in run(main.forecast_line(UID))
+    assert "Темп пока нулевой" in run(reports.forecast_line(UID))
 
 
 def test_forecast_line_normal(conn):
     conn.fetchval_queue = [10, 100]
     conn.fetch_result = [{"day": date(2026, 1, 1), "mastered": 0}, {"day": date(2026, 1, 11), "mastered": 10}]
     conn.fetchval_result = 500
-    assert "При текущем темпе" in run(main.forecast_line(UID))
+    assert "При текущем темпе" in run(reports.forecast_line(UID))
 
 
 def test_forecast_line_too_far(conn):
     conn.fetchval_queue = [0, 100]
     conn.fetch_result = [{"day": date(2026, 1, 1), "mastered": 0}, {"day": date(2026, 1, 11), "mastered": 1}]
     conn.fetchval_result = 100000
-    assert "десятилетия" in run(main.forecast_line(UID))
+    assert "десятилетия" in run(reports.forecast_line(UID))
 
 
 def test_session_beat_new_and_extend(conn):

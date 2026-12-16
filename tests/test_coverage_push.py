@@ -7,6 +7,7 @@ import pytest
 import main
 from conftest import UID, FakeMessage, FakeState, run
 from core import bot_app, runtime
+from services import db, jobs
 
 
 class FrozenSunday(datetime):
@@ -33,7 +34,7 @@ def test_weekly_reports_both_modes(conn, tg, monkeypatch):
     conn.fetch_result = [{"user_id": 7, "tz_offset": 3, "report_hour": 21,
                           "report_enabled": True, "last_report_week": None,
                           "last_report_month": None}]
-    run(main.send_weekly_reports())
+    run(jobs.send_weekly_reports())
     assert len(tg.sent) == 2  # месячный + недельный
     joined = " ".join(q for _, q, _ in conn.queries)
     assert "last_report_month" in joined and "last_report_week" in joined
@@ -48,7 +49,7 @@ def test_weekly_reports_skips_non_sunday(conn, tg, monkeypatch):
     monkeypatch.setattr(main, "datetime", FrozenMonday)
     conn.fetch_result = [{"user_id": 1, "tz_offset": 3, "report_hour": 21,
                           "report_enabled": True, "last_report_week": None, "last_report_month": None}]
-    run(main.send_weekly_reports())
+    run(jobs.send_weekly_reports())
     assert tg.sent == []
 
 
@@ -159,12 +160,12 @@ def test_voice_translate_and_next(conn, tg, monkeypatch):
 def test_run_migrations_ok_and_fail(monkeypatch):
     ok = SimpleNamespace(returncode=0, communicate=AsyncMock(return_value=(b"[alembic] ok\n", None)))
     monkeypatch.setattr(main.asyncio, "create_subprocess_exec", AsyncMock(return_value=ok))
-    run(main.run_migrations())
+    run(db.run_migrations())
 
     bad = SimpleNamespace(returncode=1, communicate=AsyncMock(return_value=(b"boom", None)))
     monkeypatch.setattr(main.asyncio, "create_subprocess_exec", AsyncMock(return_value=bad))
     with pytest.raises(RuntimeError):
-        run(main.run_migrations())
+        run(db.run_migrations())
 
 
 def test_run_api_port_and_main_branches(monkeypatch):

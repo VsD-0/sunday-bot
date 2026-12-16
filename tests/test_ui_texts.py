@@ -1,4 +1,5 @@
 import main
+from services import reports
 
 SETTINGS = {
     "tz_offset": 3, "reminders_enabled": True, "reminder_hour": 19,
@@ -33,10 +34,10 @@ def test_report_text_renders_weak_topics():
     rep = {"days": 7, "new_words": 5, "mastered": 10, "actions": 40, "time_seconds": 600,
            "streak": 3, "active_days": 4, "avg_per_day": 10.0,
            "weak": [{"topic": "food", "words": 10, "learned": 2, "mistakes": 3}]}
-    txt = main.build_report_text(rep, "Недельный отчёт")
+    txt = reports.build_report_text(rep, "Недельный отчёт")
     assert "Еда" in txt and "Слабые темы" in txt
     rep["weak"] = []
-    assert "ровный прогресс" in main.build_report_text(rep, "x")
+    assert "ровный прогресс" in reports.build_report_text(rep, "x")
 
 
 def test_negative_timezone_sign():
