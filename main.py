@@ -1,4 +1,5 @@
-"""Корейский репетитор — Telegram бот с Mini App
+"""Корейский репетитор — Telegram-бот с Mini App.
+
 Архитектура:
 - Бэкенд: FastAPI + aiogram
 - База данных: Supabase PostgreSQL (asyncpg)
@@ -220,8 +221,10 @@ def is_admin(user_id: int) -> bool:
     return user_id in ADMIN_IDS
 
 def _fix_ssl_env():  # pragma: no cover
-    """Anaconda и перенесённые venv оставляют SSL_CERT_FILE на несуществующий файл —
-    из-за этого падают и httpx (Groq), и транспорт Sentry. Подставляем рабочий бандл.
+    """Подменяет битый SSL_CERT_FILE рабочим бандлом certifi.
+
+    Anaconda и перенесённые venv оставляют SSL_CERT_FILE на несуществующий файл —
+    из-за этого падают и httpx (Groq), и транспорт Sentry.
     """
     candidates = []
     try:
@@ -468,7 +471,7 @@ def sentry_dsn_problem(dsn: str) -> str:
     return ""
 
 def init_sentry():
-    """Инициализирует SDK с интеграциями и выставляет runtime.SENTRY_ENABLED/STAT"""
+    """Инициализирует SDK с интеграциями и выставляет runtime.SENTRY_ENABLED/STATUS."""
     runtime.SENTRY_STATUS = sentry_dsn_problem(SENTRY_DSN)
     if runtime.SENTRY_STATUS:
         # ~359
@@ -2946,6 +2949,7 @@ async def process_and_reply(message: types.Message, user_id: int, prompt_text: s
 # 8. FSM STATES
 # ============================================
 class BotStates(StatesGroup):
+    """FSM-состояния диалогов бота."""
     waiting_for_translation = State()
     waiting_for_quiz_answer = State()
     waiting_for_dictation = State()
