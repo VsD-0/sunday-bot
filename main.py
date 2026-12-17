@@ -142,9 +142,7 @@ from core.scoring import (  # noqa: F401
 from core.srs import (  # noqa: F401
     EF_MAX,
     EF_MIN,
-    FAST_MS,
     INTERVAL_CAP,
-    MID_MS,
     compute_quality,
     is_mistake,
     match_quality,
@@ -164,38 +162,25 @@ from core.text import (  # noqa: F401
 )
 from data.content import (  # noqa: F401
     _TOPIC_SEED_LOOKUP,
-    AUDIO_WORDS_COUNT,
     CHALLENGE_GOAL,
     CHALLENGE_POINTS_PER_TASK,
     CIRCLE_CODE_CHARS,
-    CONTEXT_CUES,
     CULTURE_SEED,
     DIALOG_SCENARIOS,
     DICTATION_POOL,
     DRAMA_PACKS,
-    HOLIDAY_CALENDAR,
-    HOLIDAY_FIXED,
     HOLIDAYS,
     HOMONYMS,
     IMPORT_MAX_WORDS,
     INLINE_SEED,
     LEVEL_SEED,
     LISTENING_PHRASES,
-    ORDINAL_WORDS,
-    PARTICLE_PAIRS,
-    PARTICLE_ROLE_RU,
     PARTICLE_SEED_NOUNS,
-    PARTICLE_TEMPLATES,
     SPEECH_LABELS,
     TOPIC_ALIASES,
-    TOPIC_KEYWORDS,
     TOPICS,
     VIDEO_CHANNELS,
     VIDEO_LESSONS,
-    VOICE_NEXT,
-    VOICE_REPEAT,
-    VOICE_STOP,
-    VOICE_TRANSLATE,
     WORD_PACKS,
 )
 from llm_prompts import (
@@ -2262,18 +2247,6 @@ client = AsyncOpenAI(
 )
 
 # ============================================
-# 4. УТИЛИТЫ ДЛЯ ОБРАБОТКИ ТЕКСТА
-# ============================================
-
-
-
-
-
-
-
-
-
-# ============================================
 # 4b. ДИКТАНТ
 # ============================================
 MENU_LABELS = {
@@ -2403,27 +2376,8 @@ async def ensure_level(word_id: int, word: str, translation: str) -> int | None:
     return lv
 
 # ============================================
-# ПАКЕТЫ СЛОВ «ПОД КЛЮЧ»
-# ============================================
-
-# ============================================
-# 4e. АДАПТИВНЫЙ SRS (SM-2)
-# ============================================
-
-
-
-
-
-
-
-
-
-# ============================================
 # 4f. МИНИ-ДИАЛОГИ (ролевые сцены)
 # ============================================
-
-
-
 def get_dialog_keyboard():
     return ReplyKeyboardMarkup(
         keyboard=[[KeyboardButton(text="💡 Подсказка"), KeyboardButton(text="🛑 Завершить диалог")]],
@@ -2431,17 +2385,9 @@ def get_dialog_keyboard():
     )
 
 # ============================================
-# 4g. ГРАММАТИЧЕСКИЕ УПРАЖНЕНИЯ (частицы)
-# ============================================
-
-# ============================================
 # 4h. АУДИРОВАНИЕ (listening)
 # ============================================
 LISTENING_QUESTIONS = 6
-
-
-
-
 async def build_listening_question(user_id: int) -> dict:
     async with runtime.db_pool.acquire() as conn:
         rows = await conn.fetch(
