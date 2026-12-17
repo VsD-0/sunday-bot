@@ -1795,23 +1795,6 @@ async def learn_pack(req: PackLearnRequest, user_id: int = Depends(require_user)
     await db.bump_activity(user_id, added)
     return {"added": added, "skipped": len(words) - added, "total": len(p["words"])}
 
-@api.get("/health")
-async def health():
-    db_ok = True
-    try:
-        async with runtime.db_pool.acquire() as conn:
-            await asyncio.wait_for(conn.fetchval("SELECT 1"), timeout=3)
-    except Exception:
-        db_ok = False
-    payload = {
-        "status": "ok" if db_ok else "degraded",
-        "db": db_ok,
-        "uptime_s": int(time.time() - START_TIME),
-        "ts": datetime.now(UTC).isoformat(),
-    }
-    return JSONResponse(payload, status_code=200 if db_ok else 503)
-
-
 @api.get("/api/monitor/status")
 async def monitor_status(user_id: int = Depends(require_user)):
     if not is_admin(user_id):
