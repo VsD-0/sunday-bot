@@ -23,7 +23,6 @@ import re
 import tempfile
 import time
 import uuid
-from collections import defaultdict, deque
 from contextlib import contextmanager
 from datetime import UTC, date, datetime, timedelta
 from urllib.parse import parse_qsl, quote, urlparse
@@ -250,9 +249,6 @@ _fix_ssl_env()
 SENTRY_RELEASE = (settings.sentry_release or settings.render_git_commit[:7] or "dev").strip()
 SENTRY_TRACES = settings.sentry_traces_sample_rate
 SENTRY_CLIENT_SAMPLE = settings.sentry_client_sample_rate
-runtime.SENTRY_ENABLED = False
-runtime.SENTRY_STATUS = ""
-
 SENTRY_SCRUB_HEADERS = {"authorization", "cookie", "x-telegram-bot-api-secret-token", "x-api-key"}
 SENTRY_IGNORE = (
     "message is not modified", "message to edit not found", "query is too old",
@@ -261,7 +257,6 @@ SENTRY_IGNORE = (
 
 CLIENT_ERR_LIMIT = 20
 CLIENT_ERR_WINDOW = 300
-runtime._client_err_hits: dict = {}
 
 api.add_middleware(
     CORSMiddleware,
@@ -408,9 +403,6 @@ def _sentry_before_send(event, hint):
     except Exception:
         pass
     return event
-
-runtime._sentry_quota = {"day": "", "count": 0}
-
 
 def sentry_backend_name(dsn: str) -> str:
     try:
@@ -620,9 +612,6 @@ HEAVY_PREFIXES = (
     "/api/tts", "/api/pronunciation", "/api/wordday", "/api/examples",
     "/api/relations", "/api/senses", "/api/dialog",
 )
-runtime._RATE = defaultdict(deque)
-runtime._SESSION_CACHE = {}
-
 
 def cache_session(token: str, uid: int):
     runtime._SESSION_CACHE[token] = (uid, time.monotonic() + 600)
@@ -675,7 +664,6 @@ def prune_rate():
 # МОНИТОРИНГ (UptimeRobot + внутренний watchdog)
 # ============================================
 START_TIME = time.time()
-runtime.MON = {"cons": 0, "incident": False, "db_ok": True, "last_check": None}
 MONITOR_FAIL_THRESHOLD = 2  # ~2 минуты при интервале 60 с
 
 
@@ -715,10 +703,7 @@ async def monitor_watchdog():
 # ============================================
 # PROMETHEUS: метрики приложения
 # ============================================
-
-
 METRICS_TTL = 300
-runtime._metrics_cache = {"ts": 0.0}
 
 HTTP_REQUESTS = Counter("sunday_http_requests_total", "HTTP requests", ["method", "endpoint", "status"])
 HTTP_LATENCY = Histogram(
@@ -779,12 +764,6 @@ async def refresh_db_metrics(force: bool = False):
 # A/B ФЛАГИ: постепенная раскатка фич
 # ============================================
 FLAGS_TTL = 60
-runtime._flags_cache = {"ts": 0.0, "data": {}}
-
-
-
-
-
 
 async def load_flags(force: bool = False) -> dict:
     now = time.time()
@@ -848,16 +827,6 @@ async def get_version():
         "commit": RENDER_COMMIT[:7],
         "started_at": STARTED_AT,
     }
-
-# Глобальный пул подключений к Supabase
-runtime.db_pool = None
-
-
-
-
-
-
-
 
 async def init_db():
     """Пул asyncpg + alembic-миграции + seed."""
@@ -954,9 +923,6 @@ async def auth_telegram(req: AuthRequest):
     token, exp = make_session_token(info["user_id"])
     cache_session(token, info["user_id"])
     return {"token": token, "user_id": info["user_id"], "expires_at": exp}
-
-# --- Health Check ---
-runtime._health_failures = 0
 
 async def _reset_pool_if_needed():
     """Три провала подряд — пересоздаём пул (лечит протухшие соединения после сна Supabase/Render)."""
@@ -2256,10 +2222,6 @@ MENU_LABELS = {
     "👂 Аудирование", "📕 Ошибки", "🌅 Слово дня", "🏅 Рейтинг", "📊 Отчёт",
     "🎓 Экзамен",
 }
-runtime.DICTATION_ROUNDS: dict = {}
-
-
-
 
 def _prune_rounds():
     cutoff = time.time() - 3600
@@ -3193,11 +3155,6 @@ async def exam_answer_handler(message: types.Message, state: FSMContext):
 # ============================================
 # ГРУППОВОЙ РЕЖИМ (викторина в общем чате)
 # ============================================
-runtime.GROUP_QUIZ = {}
-
-
-
-
 def group_leaderboard_lines(scores: dict) -> list:
     items = sorted(scores.items(), key=lambda kv: kv[1]["pts"], reverse=True)
     medals = ["🥇", "🥈", "🥉"]
@@ -4132,9 +4089,6 @@ async def report_callback(cb: types.CallbackQuery, state: FSMContext):
 # ============================================
 # INLINE-РЕЖИМ (@sunday_vsd_bot слово в любом чате)
 # ============================================
-
-
-
 def verify_webhook_secret(header: str) -> bool:
     if not WEBHOOK_SECRET:
         return True
@@ -4146,8 +4100,6 @@ async def _safe_feed(update: types.Update):
     except Exception as e:
         logging.error(f"webhook update error: {e}")
         capture_exception(e, source="webhook")
-runtime.INLINE_CACHE = {}
-
 
 async def llm_inline(text: str, direction: str) -> str:
     prompt = inline_prompt(text, direction)
@@ -4737,11 +4689,6 @@ async def audio_callback(cb: types.CallbackQuery):
 # ============================================
 # ГОЛОСОВЫЕ КОМАНДЫ («повтори», «следующее», «переведи»)
 # ============================================
-runtime.LAST_VOICE = {}
-
-
-
-
 async def send_voice_of(message: types.Message, korean: str):
     runtime.LAST_VOICE[message.from_user.id] = korean
     path = await generate_voice(korean)
