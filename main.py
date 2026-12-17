@@ -1,5 +1,4 @@
-"""
-Корейский репетитор — Telegram бот с Mini App
+"""Корейский репетитор — Telegram бот с Mini App
 Архитектура:
 - Бэкенд: FastAPI + aiogram
 - База данных: Supabase PostgreSQL (asyncpg)
@@ -215,12 +214,15 @@ MODEL_NAME = settings.model_name
 PORT = settings.port
 RENDER_COMMIT = settings.render_git_commit
 
+
 def is_admin(user_id: int) -> bool:
+    """Проверяет, входит ли user_id в ADMIN_IDS."""
     return user_id in ADMIN_IDS
 
 def _fix_ssl_env():  # pragma: no cover
     """Anaconda и перенесённые venv оставляют SSL_CERT_FILE на несуществующий файл —
-    из-за этого падают и httpx (Groq), и транспорт Sentry. Подставляем рабочий бандл."""
+    из-за этого падают и httpx (Groq), и транспорт Sentry. Подставляем рабочий бандл.
+    """
     candidates = []
     try:
         import certifi
@@ -271,6 +273,7 @@ api.add_middleware(GZipMiddleware, minimum_size=500)
 
 @api.middleware("http")
 async def rate_limit_middleware(request: Request, call_next):
+    """Ограничивает частоту запросов по бакетам путей; админов пропускает, при превышении отдаёт 429."""
     path = request.url.path
     if request.method == "OPTIONS" or not path.startswith("/api/") or path in ("/api/health",):
         return await call_next(request)
@@ -308,6 +311,7 @@ async def rate_limit_middleware(request: Request, call_next):
 
 @api.middleware("http")
 async def metrics_middleware(request: Request, call_next):
+    """Считает Prometheus-метрики запросов: количество и латентность по методу и пути."""
     path = request.url.path
     if path == "/metrics":
         return await call_next(request)
@@ -323,6 +327,7 @@ async def metrics_middleware(request: Request, call_next):
 
 @api.middleware("http")
 async def structured_request_log(request: Request, call_next):
+    """Пишет JSON-лог запроса с request_id/user_id и возвращает клиенту X-Request-ID."""
     rid = request.headers.get("X-Request-ID") or uuid.uuid4().hex[:16]
     rid_tok = request_id_var.set(rid)
     auth = request.headers.get("Authorization", "")
@@ -350,6 +355,7 @@ async def structured_request_log(request: Request, call_next):
 
 @api.middleware("http")
 async def sentry_request_context(request: Request, call_next):
+    """Привязывает к Sentry-скоупу теги текущего запроса."""
     if not runtime.SENTRY_ENABLED:
         return await call_next(request)
     import sentry_sdk
@@ -385,6 +391,7 @@ async def require_user(request: Request, user_id: int | None = Query(None)) -> i
     return uid
 
 def _sentry_before_send(event, hint):
+    """Вычищает PII из события и отбрасывает шумные ошибки «message is not modified»."""
     try:
         req = event.get("request") or {}
         headers = req.get("headers") or {}
@@ -405,6 +412,7 @@ def _sentry_before_send(event, hint):
     return event
 
 def sentry_backend_name(dsn: str) -> str:
+    """Определяет бэкенд по DSN: glitchtip, sentry или прочерк."""
     try:
         host = (urlparse(dsn or "").hostname or "").lower()
     except Exception:
@@ -417,6 +425,7 @@ def sentry_backend_name(dsn: str) -> str:
 
 
 def sentry_quota_take(day: str = None) -> bool:
+    """Списывает единицу дневной квоты событий; False при исчерпании."""
     today = day or datetime.now(UTC).date().isoformat()
     if runtime._sentry_quota["day"] != today:
         runtime._sentry_quota["day"] = today
@@ -428,12 +437,14 @@ def sentry_quota_take(day: str = None) -> bool:
 
 
 def sentry_quota_left() -> int:
+    """Возвращает остаток дневной квоты событий."""
     today = datetime.now(UTC).date().isoformat()
     if runtime._sentry_quota["day"] != today:
         return SENTRY_DAILY_CAP
     return max(0, SENTRY_DAILY_CAP - runtime._sentry_quota["count"])
 
 def sentry_dsn_problem(dsn: str) -> str:
+    """Валидирует DSN и возвращает описание проблемы либо пустую строку."""
     dsn = (dsn or "").strip()
     if not dsn:
         return "SENTRY_DSN не задан"
@@ -457,6 +468,7 @@ def sentry_dsn_problem(dsn: str) -> str:
     return ""
 
 def init_sentry():
+    """Инициализирует SDK с интеграциями и выставляет runtime.SENTRY_ENABLED/STAT"""
     runtime.SENTRY_STATUS = sentry_dsn_problem(SENTRY_DSN)
     if runtime.SENTRY_STATUS:
         # ~359
@@ -501,6 +513,7 @@ def _sentry_scope():
         yield scope
 
 def capture_exception(exc, **tags):
+    """Отправляет исключение в Sentry, если он включён."""
     if not runtime.SENTRY_ENABLED or not sentry_quota_take():
         return
     try:
@@ -515,6 +528,7 @@ def capture_exception(exc, **tags):
 
 
 def capture_message(message, level="error", **tags):
+    """Отправляет сообщение в Sentry, если он включён."""
     if not runtime.SENTRY_ENABLED or not sentry_quota_take():
         return
     try:
@@ -529,6 +543,7 @@ def capture_message(message, level="error", **tags):
 
 
 def parse_js_stack(stack: str) -> list:
+    """Разбирает JS-стек в список кадров Sentry."""
     frames = []
     for raw in (stack or "").splitlines():
         line = raw.strip()
@@ -545,6 +560,7 @@ def parse_js_stack(stack: str) -> list:
 
 
 def client_error_allowed(key: str, now: float = None) -> bool:
+    """Ограничивает частоту клиентских ошибок по пользователю или IP."""
     now = time.time() if now is None else now
     hits = [t for t in runtime._client_err_hits.get(key, []) if now - t < CLIENT_ERR_WINDOW]
     if len(hits) >= CLIENT_ERR_LIMIT:
@@ -556,6 +572,7 @@ def client_error_allowed(key: str, now: float = None) -> bool:
 
 
 def build_client_event(payload: dict, user_agent: str = "") -> dict:
+    """Собирает событие Sentry из клиентского payload и User-Agent."""
     name = str(payload.get("name") or "Error")[:120]
     message = str(payload.get("message") or "")[:1000]
     level = payload.get("level")
@@ -614,10 +631,12 @@ HEAVY_PREFIXES = (
 )
 
 def cache_session(token: str, uid: int):
+    """Кэширует сессию в памяти, чтобы не проверять подпись на каждом запросе."""
     runtime._SESSION_CACHE[token] = (uid, time.monotonic() + 600)
 
 
 def session_uid(token: str):
+    """Возвращает user_id из кэша сессий либо None, если записи нет или она истекла."""
     e = runtime._SESSION_CACHE.get(token)
     if not e:
         return None
@@ -629,6 +648,7 @@ def session_uid(token: str):
 
 
 def bucket_for(path: str) -> str:
+    """Сопоставляет путь запроса бакету лимитов."""
     if path.startswith("/api/auth"):
         return "auth"
     if any(path.startswith(p) for p in HEAVY_PREFIXES):
@@ -637,6 +657,7 @@ def bucket_for(path: str) -> str:
 
 
 def rate_check(key: str, bucket: str, limit: int, window: int, now=None):
+    """Проверяет скользящее окно лимита и возвращает (ok, retry_after, remaining)."""
     now = time.monotonic() if now is None else now
     dq = runtime._RATE[(key, bucket)]
     while dq and dq[0] <= now - window:
@@ -649,6 +670,7 @@ def rate_check(key: str, bucket: str, limit: int, window: int, now=None):
 
 
 def prune_rate():
+    """Удаляет устаревшие ключи лимитов, чтобы словарь не рос."""
     now = time.monotonic()
     for k in list(runtime._RATE):
         dq = runtime._RATE[k]
@@ -668,10 +690,12 @@ MONITOR_FAIL_THRESHOLD = 2  # ~2 минуты при интервале 60 с
 
 
 def monitor_should_alert(consecutive: int) -> bool:
+    """Решает, пора ли слать алерт по числу подряд идущих ошибок."""
     return consecutive >= MONITOR_FAIL_THRESHOLD
 
 
 async def notify_admins(text: str):
+    """Рассылает сообщение всем из ADMIN_IDS, глуша ошибки отправки."""
     for uid in ADMIN_IDS:
         try:
             await bot.send_message(uid, text)
@@ -680,6 +704,7 @@ async def notify_admins(text: str):
 
 
 async def monitor_watchdog():
+    """Периодически проверяет БД и шлёт админам алерт при деградации."""
     ok = True
     try:
         async with runtime.db_pool.acquire() as conn:
@@ -727,6 +752,7 @@ STREAK_BUCKETS = (("00", 0, 0), ("01-03", 1, 3), ("04-07", 4, 7), ("08-14", 8, 1
 
 
 def streak_bucket(n: int) -> str:
+    """Сопоставляет длину стрика подписи бакета для метрики."""
     for label, lo, hi in STREAK_BUCKETS:
         if lo <= n <= hi:
             return label
@@ -734,6 +760,7 @@ def streak_bucket(n: int) -> str:
 
 
 async def refresh_db_metrics(force: bool = False):
+    """Обновляет gauge-метрики по БД не чаще заданного интервала."""
     now = time.time()
     if not force and now - runtime._metrics_cache["ts"] < METRICS_TTL:
         return
@@ -766,6 +793,7 @@ async def refresh_db_metrics(force: bool = False):
 FLAGS_TTL = 60
 
 async def load_flags(force: bool = False) -> dict:
+    """Загружает feature-флаги из БД с кэшем; force обновляет немедленно."""
     now = time.time()
     if not force and now - runtime._flags_cache["ts"] < FLAGS_TTL and runtime._flags_cache["data"]:
         return runtime._flags_cache["data"]
@@ -782,6 +810,7 @@ async def load_flags(force: bool = False) -> dict:
 
 
 async def flag_enabled(user_id: int, key: str, default: bool = False) -> bool:
+    """Решает, включён ли флаг для пользователя по rollout и бакету."""
     flags = await load_flags()
     f = flags.get(key)
     variant = default if f is None else flag_decision(f["enabled"], f["rollout"], flag_bucket(user_id, key))
@@ -792,8 +821,8 @@ async def flag_enabled(user_id: int, key: str, default: bool = False) -> bool:
     return variant
 
 class _NoTelemetry:
-    """Заглушка нативной телеметрии FastAPI 0.165.x.
-    Поддерживает и новый API (.enabled()), и старый (async-вызов)."""
+    """Заглушка для встроенной телеметрии FastAPI."""
+
     def enabled(self):
         return False
     async def __call__(self, *args, **kwargs):
@@ -807,6 +836,7 @@ WEBHOOK_ALLOWED_UPDATES = ["message", "callback_query", "inline_query"]
 
 @api.exception_handler(Exception)
 async def unhandled_exception_handler(request: Request, exc: Exception):
+    """Логирует необработанное исключение и отдаёт 500 в JSON."""
     logging.exception("API error on %s", request.url.path)
     resp = JSONResponse(status_code=500, content={"error": "internal", "detail": str(exc)[:300]})
     origin = request.headers.get("origin")
@@ -864,10 +894,12 @@ SESSION_TTL = 30 * 86400       # сессия браузера/PWA — 30 дне
 
 
 def _init_data_secret() -> bytes:
+    """Выводит HMAC-ключ для проверки initData из токена бота."""
     return hmac.new(b"WebAppData", (BOT_TOKEN or "").encode(), hashlib.sha256).digest()
 
 
 def _session_secret() -> bytes:
+    """Выводит HMAC-ключ для подписи сессионных токенов."""
     return hmac.new(b"SundaySession", (BOT_TOKEN or "").encode(), hashlib.sha256).digest()
 
 
@@ -894,6 +926,7 @@ def validate_init_data(init_data: str) -> dict:
 
 
 def make_session_token(user_id: int) -> tuple[str, int]:
+    """Подписывает сессионный токен и возвращает его вместе с временем истечения."""
     exp = int(time.time()) + SESSION_TTL
     payload = f"{user_id}.{exp}"
     sig = hmac.new(_session_secret(), payload.encode(), hashlib.sha256).hexdigest()
@@ -901,6 +934,7 @@ def make_session_token(user_id: int) -> tuple[str, int]:
 
 
 def verify_session_token(token: str) -> int | None:
+    """Проверяет подпись и срок токена; возвращает user_id либо None."""
     try:
         uid_s, exp_s, sig = token.split(".")
         payload = f"{uid_s}.{exp_s}"
@@ -2502,19 +2536,6 @@ async def get_or_create_wordday(user_id: int, day: date) -> dict:
             gen["etymology"], gen["culture"], gen["example_kr"], gen["example_ru"]
         )
     return dict(row)
-
-# ============================================
-# 5. РАБОТА С БАЗОЙ ДАННЫХ (Supabase)
-# ============================================
-
-
-
-
-
-
-
-
-
 
 # ============================================
 # 6. ГЕНЕРАЦИЯ ГОЛОСА
