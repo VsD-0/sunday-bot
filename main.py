@@ -84,7 +84,7 @@ from api_schemas import (
     VideoPinRequest,
 )
 from config import settings
-from core import runtime
+from core import runtime, ssl_fix  # noqa: F401
 from core.api_app import api  # <-- экземпляр FastAPI приходит из core
 from core.bot_app import bot, dp
 from core.calendar import holiday_date, holiday_today, next_holiday  # noqa: F401
@@ -220,41 +220,13 @@ SESSION_CACHE_TTL = 600        # кэш сессии в памяти, секун
 RATE_PRUNE_WINDOW = 120        # окно очистки rate-limit, секунд
 DICTATION_ROUND_TTL = 3600     # раунд диктанта живёт час
 SENTRY_TAG_MAX_LEN = 120       # обрезка тегов/имён в Sentry, символов
+SENTRY_MESSAGE_MAX_LEN = 1000  # обрезка текста сообщения в Sentry, символов
 
 
 def is_admin(user_id: int) -> bool:
     """Проверяет, входит ли user_id в ADMIN_IDS."""
     return user_id in ADMIN_IDS
 
-
-def _fix_ssl_env():  # pragma: no cover
-    """Подменяет битый SSL_CERT_FILE рабочим бандлом certifi.
-
-    Anaconda и перенесённые venv оставляют SSL_CERT_FILE на несуществующий файл —
-    из-за этого падают и httpx (Groq), и транспорт Sentry.
-    """
-    candidates = []
-    try:
-        import certifi
-        candidates.append(certifi.where())
-    except ImportError:
-        # намеренно глушим: certifi может отсутствовать — остаётся системный бандл
-        pass
-    prefix = os.environ.get("CONDA_PREFIX") or os.environ.get("VIRTUAL_ENV") or ""
-    if prefix:
-        candidates.append(os.path.join(prefix, "Library", "ssl", "cacert.pem"))
-        candidates.append(os.path.join(prefix, "ssl", "cacert.pem"))
-    bundle = next((p for p in candidates if p and os.path.isfile(p)), None)
-    if not bundle:
-        return
-    for var in ("SSL_CERT_FILE", "REQUESTS_CA_BUNDLE", "CURL_CA_BUNDLE"):
-        path = os.environ.get(var)
-        if path and not os.path.isfile(path):
-            os.environ[var] = bundle
-            logging.warning(f"{var} указывал на отсутствующий файл — заменён на {bundle}")
-
-
-_fix_ssl_env()
 
 # ============================================
 # 1. SENTRY: централизованный сбор ошибок
@@ -444,7 +416,7 @@ def sentry_backend_name(dsn: str) -> str:
     return host or "—"
 
 
-def sentry_quota_take(day: str = None) -> bool:
+def sentry_quota_take(day: str | None = None) -> bool:
     """Списывает единицу дневной квоты событий; False при исчерпании."""
     today = day or datetime.now(UTC).date().isoformat()
     if runtime._sentry_quota["day"] != today:
@@ -456,7 +428,7 @@ def sentry_quota_take(day: str = None) -> bool:
     return True
 
 
-def sentry_quota_left() -> int:
+def sentry_quota_left(day: str | None = None) -> int:
     """Возвращает остаток дневной квоты событий."""
     today = datetime.now(UTC).date().isoformat()
     if runtime._sentry_quota["day"] != today:
@@ -537,6 +509,12 @@ def _sentry_scope():
         yield scope
 
 
+def _push_tags(scope, tags: dict) -> None:
+    """Ставит теги в scope с обрезкой значений до SENTRY_TAG_MAX_LEN."""
+    for key, value in tags.items():
+        scope.set_tag(key, str(value)[:SENTRY_TAG_MAX_LEN])
+
+
 def capture_exception(exc, **tags):
     """Отправляет исключение в Sentry, если он включён."""
     if not runtime.SENTRY_ENABLED or not sentry_quota_take():
@@ -544,9 +522,7 @@ def capture_exception(exc, **tags):
     try:
         import sentry_sdk
         with _sentry_scope() as scope:
-            for key, value in tags.items():
-                if value is not None:
-                    scope.set_tag(key, str(value)[:SENTRY_TAG_MAX_LEN])
+            _push_tags(scope, tags)
             sentry_sdk.capture_exception(exc)
     except Exception:
         # намеренно глушим: сбой Sentry не должен ронять запрос (без лога — иначе рекурсия)
@@ -560,10 +536,8 @@ def capture_message(message, level="error", **tags):
     try:
         import sentry_sdk
         with _sentry_scope() as scope:
-            for key, value in tags.items():
-                if value is not None:
-                    scope.set_tag(key, str(value)[:SENTRY_TAG_MAX_LEN])
-            sentry_sdk.capture_message(str(message)[:1000], level=level)
+            _push_tags(scope, tags)
+            sentry_sdk.capture_message(str(message)[SENTRY_MESSAGE_MAX_LEN], level=level)
     except Exception:
         # намеренно глушим: сбой Sentry не должен ронять запрос (без лога — иначе рекурсия)
         pass
@@ -658,12 +632,12 @@ HEAVY_PREFIXES = (
 )
 
 
-def cache_session(token: str, uid: int):
+def cache_session(token: str, uid: int) -> None:
     """Кэширует сессию в памяти, чтобы не проверять подпись на каждом запросе."""
     runtime._SESSION_CACHE[token] = (uid, time.monotonic() + SESSION_CACHE_TTL)
 
 
-def session_uid(token: str):
+def session_uid(token: str) -> int | None:
     """Возвращает user_id из кэша сессий либо None, если записи нет или она истекла."""
     e = runtime._SESSION_CACHE.get(token)
     if not e:
@@ -684,20 +658,21 @@ def bucket_for(path: str) -> str:
     return "default"
 
 
-def rate_check(key: str, bucket: str, limit: int, window: int, now=None):
+def rate_check(key: str, bucket: str, limit: int, window: int,
+               now: float | None = None) -> tuple[bool, int, int]:
     """Проверяет скользящее окно лимита и возвращает (ok, retry_after, remaining)."""
     now = time.monotonic() if now is None else now
     dq = runtime._RATE[(key, bucket)]
     while dq and dq[0] <= now - window:
         dq.popleft()
     if len(dq) >= limit:
-        retry = int(dq[0] + window - now) + 1
+        retry = int(dq[0] + window - now) + 1 # округление вверх до целых секунд
         return False, retry, 0
     dq.append(now)
     return True, 0, limit - len(dq)
 
 
-def prune_rate():
+def prune_rate() -> None:
     """Удаляет устаревшие ключи лимитов, чтобы словарь не рос."""
     now = time.monotonic()
     for k in list(runtime._RATE):
