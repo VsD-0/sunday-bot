@@ -756,7 +756,10 @@ STREAK_DIST = Gauge("sunday_streak_users", "Users per streak bucket", ["bucket"]
 UPTIME = Gauge("sunday_uptime_seconds", "Process uptime")
 FLAG_EVALS = Counter("sunday_flag_evaluations_total", "Feature flag evaluations", ["flag", "variant"])
 
-STREAK_BUCKETS = (("00", 0, 0), ("01-03", 1, 3), ("04-07", 4, 7), ("08-14", 8, 14), ("15-30", 15, 30), ("31+", 31, 10**9))
+STREAK_BUCKETS = (
+    ("00", 0, 0), ("01-03", 1, 3), ("04-07", 4, 7),
+    ("08-14", 8, 14), ("15-30", 15, 30), ("31+", 31, 10**9)  # 10**9 = "31 и больше"
+)
 
 
 def streak_bucket(n: int) -> str:
@@ -767,7 +770,7 @@ def streak_bucket(n: int) -> str:
     return "0"
 
 
-async def refresh_db_metrics(force: bool = False):
+async def refresh_db_metrics(force: bool = False) -> None:
     """Обновляет gauge-метрики по БД не чаще заданного интервала."""
     now = time.time()
     if not force and now - runtime._metrics_cache["ts"] < METRICS_TTL:
@@ -781,10 +784,11 @@ async def refresh_db_metrics(force: bool = False):
             learned = await conn.fetchval("SELECT COUNT(*) FROM vocabulary WHERE interval>=4") or 0
             due = await conn.fetchval("SELECT COUNT(*) FROM vocabulary WHERE next_review <= now()") or 0
             uids = [r["user_id"] for r in await conn.fetch("SELECT user_id FROM user_settings")]
-        counts = {label: 0 for label, _, _ in STREAK_BUCKETS}
-        async with runtime.db_pool.acquire() as conn:
+
+            counts = {label: 0 for label, _, _ in STREAK_BUCKETS}
             for uid in uids:
                 counts[streak_bucket(await db._active_streak(conn, uid))] += 1
+
         DB_SIZE_BYTES.set(db_size)
         USERS_TOTAL.set(users)
         WORDS_TOTAL.set(words)
@@ -792,7 +796,7 @@ async def refresh_db_metrics(force: bool = False):
         DUE_TOTAL.set(due)
         for label, _, _ in STREAK_BUCKETS:
             STREAK_DIST.labels(bucket=label).set(counts[label])
-    except Exception as e:  # pragma: no cover
+    except Exception as e:  # намеренно: сбой метрик не должен ронять приложение
         logging.error(f"metrics refresh: {e}")
 
 
