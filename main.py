@@ -537,7 +537,7 @@ def capture_message(message, level="error", **tags):
         import sentry_sdk
         with _sentry_scope() as scope:
             _push_tags(scope, tags)
-            sentry_sdk.capture_message(str(message)[SENTRY_MESSAGE_MAX_LEN], level=level)
+            sentry_sdk.capture_message(str(message)[:SENTRY_MESSAGE_MAX_LEN], level=level)
     except Exception:
         # намеренно глушим: сбой Sentry не должен ронять запрос (без лога — иначе рекурсия)
         pass
@@ -805,6 +805,24 @@ async def refresh_db_metrics(force: bool = False) -> None:
 # ============================================
 FLAGS_TTL = 60
 
+# --- Лимиты API ---
+VOCABULARY_LIMIT = 500
+DUE_WORDS_LIMIT = 20
+CIRCLE_TITLE_MAX = 40
+DISPLAY_NAME_MAX = 30
+CIRCLE_CODE_ATTEMPTS = 10
+GOAL_WORDS_DEFAULT = 500
+GOAL_WORDS_MAX = 100000
+FORECAST_TOO_FAR_DAYS = 1825  # 5 лет
+FORECAST_CALC_DAYS = (365, 180)  # для расчёта требуемого темпа
+
+# --- Таймауты и пороги ---
+HEALTH_DB_TIMEOUT = 10
+POOL_RECREATE_THRESHOLD = 3
+
+WEBHOOK_PATH = "/webhook"
+WEBHOOK_ALLOWED_UPDATES = ["message", "callback_query", "inline_query"]
+
 
 async def load_flags(force: bool = False) -> dict:
     """Загружает feature-флаги из БД с кэшем; force обновляет немедленно."""
@@ -815,7 +833,7 @@ async def load_flags(force: bool = False) -> dict:
         async with runtime.db_pool.acquire() as conn:
             rows = await conn.fetch("SELECT key, description, enabled, rollout FROM feature_flags")
         data = {r["key"]: {"description": r["description"], "enabled": r["enabled"], "rollout": r["rollout"]} for r in rows}
-    except Exception as e:
+    except Exception as e: # cбoй кэша флагов не дοлжен pонять прилoжeние
         logging.error(f"load_flags: {e}")
         return runtime._flags_cache["data"] or {}
     runtime._flags_cache["ts"] = now
@@ -836,9 +854,10 @@ async def flag_enabled(user_id: int, key: str, default: bool = False) -> bool:
     return variant
 
 
+# Отключаем встроенную телеметрию FastAPI (собирает данные о запросах)
+# в пользу наших Prometheus-метрик
 class _NoTelemetry:
     """Заглушка для встроенной телеметрии FastAPI."""
-
     def enabled(self):
         return False
     async def __call__(self, *args, **kwargs):
@@ -847,9 +866,6 @@ class _NoTelemetry:
 
 if hasattr(api, "_native_telemetry"):
     api._native_telemetry = _NoTelemetry()
-
-WEBHOOK_PATH = "/webhook"
-WEBHOOK_ALLOWED_UPDATES = ["message", "callback_query", "inline_query"]
 
 
 @api.exception_handler(Exception)
@@ -879,7 +895,7 @@ async def get_version():
     }
 
 
-async def init_db():
+async def init_db() -> None:
     """Пул asyncpg + alembic-миграции + seed."""
     # 1) Миграции — синхронно, до создания пула
     await db.run_migrations()
@@ -972,7 +988,7 @@ def verify_session_token(token: str) -> int | None:
 
 
 @api.post("/api/auth")
-async def auth_telegram(req: AuthRequest):
+async def auth_telegram(req: AuthRequest) -> dict:
     """Обмен проверенного initData на сессионный токен для браузера/PWA."""
     try:
         info = validate_init_data(req.init_data)
@@ -986,7 +1002,7 @@ async def auth_telegram(req: AuthRequest):
 async def _reset_pool_if_needed():
     """Три провала подряд — пересоздаём пул (лечит протухшие соединения после сна Supabase/Render)."""
     runtime._health_failures += 1
-    if runtime._health_failures < 3:
+    if runtime._health_failures < POOL_RECREATE_THRESHOLD:
         return
     runtime._health_failures = 0
     logging.warning("health: recreating db pool after repeated failures")
@@ -1006,7 +1022,7 @@ async def health_check(response: Response):
     db_ok = False
     err = ""
     try:
-        async with asyncio.timeout(10):
+        async with asyncio.timeout(HEALTH_DB_TIMEOUT):
             async with runtime.db_pool.acquire() as conn:
                 await conn.fetchval("SELECT 1")
         db_ok = True
@@ -1027,7 +1043,7 @@ async def health_check(response: Response):
 
 # --- TTS (озвучка) ---
 @api.get("/api/tts")
-async def text_to_speech(text: str = Query(...), lang: str = Query("ko")):
+async def text_to_speech(text: str = Query(...), lang: str = Query("ko")) -> FileResponse:
     """Генерирует аудио: ko — корейский голос, ru — русский (для перевода в аудио-режиме)."""
     voice = "ru-RU-SvetlanaNeural" if lang == "ru" else "ko-KR-SunHiNeural"
     rate = "+0%" if lang == "ru" else "-20%"
@@ -1056,12 +1072,12 @@ async def get_vocabulary(user_id: int = Depends(require_user), topic: str | None
     async with runtime.db_pool.acquire() as conn:
         if topic:
             rows = await conn.fetch(
-                "SELECT * FROM vocabulary WHERE user_id=$1 AND topic=$2 ORDER BY id DESC LIMIT 500",
+                f"SELECT * FROM vocabulary WHERE user_id=$1 AND topic=$2 ORDER BY id DESC LIMIT {VOCABULARY_LIMIT}",
                 user_id, topic
             )
         else:
             rows = await conn.fetch(
-                "SELECT * FROM vocabulary WHERE user_id=$1 ORDER BY id DESC LIMIT 500", user_id
+                f"SELECT * FROM vocabulary WHERE user_id=$1 ORDER BY id DESC LIMIT {VOCABULARY_LIMIT}", user_id
             )
     out = []
     for r in rows:
@@ -1089,7 +1105,7 @@ async def get_due_words_api(user_id: int = Depends(require_user)):
     async with runtime.db_pool.acquire() as conn:
         rows = await conn.fetch(
             "SELECT * FROM vocabulary WHERE user_id=$1 AND next_review <= now() "
-            "ORDER BY (CASE WHEN mistakes >= 2 THEN 0 ELSE 1 END), next_review ASC LIMIT 20",
+            f"ORDER BY (CASE WHEN mistakes >= 2 THEN 0 ELSE 1 END), next_review ASC LIMIT {DUE_WORDS_LIMIT}",
             user_id
         )
     out = []
@@ -1134,7 +1150,7 @@ async def transcribe_bytes(data: bytes, filename: str, language: str | None = "k
             kwargs["language"] = language
         resp = await client.audio.transcriptions.create(**kwargs)
         return (resp.text or "").strip()
-    except Exception as e:
+    except Exception as e: # cбoй ЅTT нe дoлжен рοнять сравнение
         logging.error(f"stt: {e}")
         return ""
 
@@ -1303,8 +1319,21 @@ ACHIEVEMENTS = {
 }
 
 
+async def _notify_achievement(user_id: int, key: str) -> None:
+    """Отправляет уведомление об одном новом достижении; глушит сбои отправки."""
+    try:
+        m = ACHIEVEMENTS[key]
+        await bot.send_message(
+            user_id,
+            f"{m['emoji']} <b>Достижение открыто: {m['title']}!</b>\n{m['desc']}.",
+            parse_mode="HTML",
+        )
+    except Exception as e:  # намеренно: сбой уведомления не должен ронять оценку
+        logging.error(f"achievement notify: {e}")
+
+
 async def evaluate_achievements(user_id: int) -> list[dict]:
-    """Считает прогресс достижений и открывает новые."""
+    """Считает прогресс достижений, открывает новые и уведомляет о них."""
     async with runtime.db_pool.acquire() as conn:
         owned = {r["key"]: r["unlocked_at"] for r in await conn.fetch(
             "SELECT key, unlocked_at FROM achievements WHERE user_id=$1", user_id)}
@@ -1315,7 +1344,7 @@ async def evaluate_achievements(user_id: int) -> list[dict]:
             if unlocked and key not in owned:
                 await conn.execute(
                     "INSERT INTO achievements (user_id, key) VALUES ($1,$2) ON CONFLICT DO NOTHING",
-                    user_id, key
+                    user_id, key,
                 )
                 owned[key] = datetime.now(UTC)
                 newly.append(key)
@@ -1326,24 +1355,16 @@ async def evaluate_achievements(user_id: int) -> list[dict]:
                 "unlocked_at": owned[key].isoformat() if owned.get(key) else None,
             })
     for key in newly:
-        try:
-            m = ACHIEVEMENTS[key]
-            await bot.send_message(
-                user_id,
-                f"{m['emoji']} <b>Достижение открыто: {m['title']}!</b>\n{m['desc']}.",
-                parse_mode="HTML"
-            )
-        except Exception as e:
-            logging.error(f"achievement notify: {e}")
+        await _notify_achievement(user_id, key)
     return results
 
 
 @api.post("/api/circles/create")
 async def circles_create(req: CircleCreateRequest, user_id: int = Depends(require_user)):
     """Создаёт круг друзей и возвращает код приглашения."""
-    title = (req.title or "").strip()[:40] or "Мой круг"
+    title = (req.title or "").strip()[:CIRCLE_TITLE_MAX] or "Мой круг"
     cid = None
-    for _ in range(10):
+    for _ in range(CIRCLE_CODE_ATTEMPTS):
         code = make_circle_code()
         try:
             async with runtime.db_pool.acquire() as conn:
@@ -1383,7 +1404,7 @@ async def circles_join(req: CircleJoinRequest, user_id: int = Depends(require_us
 @api.post("/api/circles/name")
 async def circles_name(req: CircleNameRequest, user_id: int = Depends(require_user)):
     """Обновляет отображаемое имя пользователя в кругах."""
-    name = (req.name or "").strip()[:30]
+    name = (req.name or "").strip()[:DISPLAY_NAME_MAX]
     if not name:
         raise HTTPException(status_code=400, detail="empty name")
     async with runtime.db_pool.acquire() as conn:
@@ -1422,28 +1443,54 @@ async def circles_leaderboard(
         )
         if not member:
             raise HTTPException(status_code=403, detail="not a member")
-        ids = [r["user_id"] for r in await conn.fetch(
-            "SELECT user_id FROM circle_members WHERE circle_id=$1", circle_id)]
+        rows = await conn.fetch("""
+            SELECT
+                u.user_id,
+                u.display_name,
+                COALESCE(v.w, 0) as words,
+                COALESCE(v.l, 0) as learned,
+                COALESCE(a_week.week_actions, 0) as week,
+                COALESCE(a_total.total_actions, 0) as total,
+                COALESCE(ach.count, 0) as ach,
+                COALESCE(ds.perfect_rounds, 0) as perfect
+            FROM circle_members m
+            LEFT JOIN user_settings u ON u.user_id = m.user_id
+            LEFT JOIN (
+                SELECT user_id,
+                       COUNT(*) as w,
+                       COUNT(*) FILTER (WHERE interval >= 4) as l
+                FROM vocabulary
+                GROUP BY user_id
+            ) v ON v.user_id = m.user_id
+            LEFT JOIN (
+                SELECT user_id, SUM(actions) as week_actions
+                FROM activity
+                WHERE day >= (now() AT TIME ZONE 'UTC')::date - 6
+                GROUP BY user_id
+            ) a_week ON a_week.user_id = m.user_id
+            LEFT JOIN (
+                SELECT user_id, SUM(actions) as total_actions
+                FROM activity
+                GROUP BY user_id
+            ) a_total ON a_total.user_id = m.user_id
+            LEFT JOIN (
+                SELECT user_id, COUNT(*) as count
+                FROM achievements
+                GROUP BY user_id
+            ) ach ON ach.user_id = m.user_id
+            LEFT JOIN dictation_stats ds ON ds.user_id = m.user_id
+            WHERE m.circle_id = $1
+        """, circle_id)
     out = []
-    for uid in ids:
-        async with runtime.db_pool.acquire() as conn:
-            name = await conn.fetchval("SELECT display_name FROM user_settings WHERE user_id=$1", uid)
-            vr = await conn.fetchrow(
-                "SELECT COUNT(*) w, COUNT(*) FILTER (WHERE interval>=4) l FROM vocabulary WHERE user_id=$1", uid)
-            week = await conn.fetchval(
-                "SELECT COALESCE(SUM(actions),0) FROM activity WHERE user_id=$1 AND day >= (now() AT TIME ZONE 'UTC')::date - 6", uid)
-            total = await conn.fetchval(
-                "SELECT COALESCE(SUM(actions),0) FROM activity WHERE user_id=$1", uid)
-            ach = await conn.fetchval("SELECT COUNT(*) FROM achievements WHERE user_id=$1", uid)
-            perf = await conn.fetchval(
-                "SELECT COALESCE(perfect_rounds,0) FROM dictation_stats WHERE user_id=$1", uid)
+    for r in rows:
+        uid = r["user_id"]
         out.append({
             "user_id": uid,
-            "name": name or f"Игрок {uid % 1000}",
-            "words": vr["w"], "learned": vr["l"],
-            "week": week or 0, "total": total or 0,
-            "ach": ach or 0, "perfect": perf or 0,
-            "xp": compute_xp(vr["l"], total or 0, ach or 0, perf or 0),
+            "name": r["display_name"] or f"Игрок {uid % 1000}",
+            "words": r["words"], "learned": r["learned"],
+            "week": r["week"], "total": r["total"],
+            "ach": r["ach"], "perfect": r["perfect"],
+            "xp": compute_xp(r["learned"], r["total"], r["ach"], r["perfect"]),
         })
     out.sort(key=lambda e: e["week"] if period == "week" else e["xp"], reverse=True)
     for i, e in enumerate(out, 1):
@@ -1466,18 +1513,18 @@ async def api_forecast(user_id: int = Depends(require_user)):
     mastered, total = await db.snapshot_today(user_id)
     pace, window, source = await db.mastered_pace(user_id)
     async with runtime.db_pool.acquire() as conn:
-        goal = await conn.fetchval("SELECT goal_words FROM user_settings WHERE user_id=$1", user_id) or 500
+        goal = await conn.fetchval("SELECT goal_words FROM user_settings WHERE user_id=$1", user_id) or GOAL_WORDS_DEFAULT
     days = forecast_days(mastered, goal, pace)
     eta = (datetime.now(UTC).date() + timedelta(days=days)) if days else None
-    too_far = days is not None and days > 1825
+    too_far = days is not None and days > FORECAST_TOO_FAR_DAYS
     return {
         "goal": goal, "mastered": mastered, "total": total,
         "pace": round(pace, 2), "window_days": window, "pace_source": source,
         "days_left": days, "eta_date": eta.isoformat() if eta else None,
         "achieved": mastered >= goal,
         "too_far": too_far,
-        "required_365": round((goal - mastered) / 365, 2),
-        "required_180": round((goal - mastered) / 180, 2),
+        "required_365": round((goal - mastered) / FORECAST_CALC_DAYS[0], 2),
+        "required_180": round((goal - mastered) / FORECAST_CALC_DAYS[1], 2),
     }
 
 
@@ -1485,7 +1532,7 @@ async def api_forecast(user_id: int = Depends(require_user)):
 async def api_forecast_goal(req: ForecastGoalRequest, user_id: int = Depends(require_user)):
     """Сохраняет цель по числу слов."""
     goal = req.goal
-    if goal < 1 or goal > 100000:
+    if goal < 1 or goal > GOAL_WORDS_MAX:
         raise HTTPException(status_code=400, detail="bad goal")
     async with runtime.db_pool.acquire() as conn:
         await conn.execute(
@@ -1527,7 +1574,7 @@ async def api_widget(user_id: int = Depends(require_user)):
         due = await conn.fetchval(
             "SELECT COUNT(*) FROM vocabulary WHERE user_id=$1 AND next_review <= now()", user_id)
         goal = await conn.fetchval(
-            "SELECT goal_words FROM user_settings WHERE user_id=$1", user_id) or 500
+            "SELECT goal_words FROM user_settings WHERE user_id=$1", user_id) or GOAL_WORDS_DEFAULT
     return {
         "word": wd.get("word"), "translation": wd.get("translation"),
         "etymology": wd.get("etymology"), "example_kr": wd.get("example_kr"),

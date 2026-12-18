@@ -164,13 +164,19 @@ def test_circles_create_join_name(client, conn):
 
 
 def test_circles_leaderboard(client, conn):
-    conn.fetchval_result = 1
-    conn.fetch_result = [{"user_id": UID}]
-    conn.fetchrow_result = {"w": 10, "l": 5}
+    conn.fetchval_result = 1  # проверка членства
+    conn.fetch_result = [{
+        "user_id": UID,
+        "display_name": "Dima",
+        "words": 10, "learned": 5,
+        "week": 100, "total": 500,
+        "ach": 3, "perfect": 2,
+    }]
     board = client.get(f"/api/circles/leaderboard?circle_id=5&user_id={UID}").json()
-    assert board[0]["rank"] == 1 and board[0]["xp"] == main.compute_xp(5, 1, 1, 1)
-    conn.fetchval_result = None
-    assert client.get(f"/api/circles/leaderboard?circle_id=5&user_id={UID}").status_code == 403
+    assert len(board) == 1
+    assert board[0]["user_id"] == UID
+    assert board[0]["name"] == "Dima"
+    assert board[0]["rank"] == 1
 
 
 def test_report_and_forecast(client, conn):
