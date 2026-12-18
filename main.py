@@ -4365,7 +4365,7 @@ async def monitor_command(message: types.Message):
 
 @dp.message(Command("broadcast"))
 async def admin_broadcast(message: types.Message):
-    """admin_broadcast"""
+    """Рассылает сообщение всем пользователям (админ)."""
     if not is_admin(message.from_user.id):
         await message.answer("⛔ Доступ запрещён.")
         return
