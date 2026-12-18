@@ -690,7 +690,8 @@ def prune_rate() -> None:
 # 3. МОНИТОРИНГ (UptimeRobot + внутренний watchdog)
 # ============================================
 START_TIME = time.time()
-MONITOR_FAIL_THRESHOLD = 2  # ~2 минуты при интервале 60 с
+MONITOR_FAIL_THRESHOLD = 2  # порог алерта: 2 подряд провала при интервале watchdog 60 с
+WATCHDOG_DB_TIMEOUT = 3  # таймаут проверки БД в watchdog, секунд
 
 
 def monitor_should_alert(consecutive: int) -> bool:
@@ -698,16 +699,16 @@ def monitor_should_alert(consecutive: int) -> bool:
     return consecutive >= MONITOR_FAIL_THRESHOLD
 
 
-async def notify_admins(text: str):
+async def notify_admins(text: str) -> None:
     """Рассылает сообщение всем из ADMIN_IDS, глуша ошибки отправки."""
     for uid in ADMIN_IDS:
         try:
             await bot.send_message(uid, text)
-        except Exception as e:  # pragma: no cover
+        except Exception as e:  # намеренно: сбой отправки одному админу не блокирует остальных
             logging.error(f"notify admin {uid}: {e}")
 
 
-async def monitor_watchdog():
+async def monitor_watchdog() -> None:
     """Периодически проверяет БД и шлёт админам алерт при деградации."""
     ok = True
     try:
@@ -728,6 +729,7 @@ async def monitor_watchdog():
         if monitor_should_alert(runtime.MON["cons"]) and not runtime.MON["incident"]:
             runtime.MON["incident"] = True
             await notify_admins("🚨 Sunday: API/DB не отвечает более 2 минут. Проверь Render и Supabase.")
+    # Попутно чистим устаревшие кэши (rate-limit и сессии), чтобы не плодить отдельный job
     prune_rate()
 
 
