@@ -214,7 +214,11 @@ METRICS_TOKEN = settings.metrics_token
 MODEL_NAME = settings.model_name
 PORT = settings.port
 RENDER_COMMIT = settings.render_git_commit
-
+# --- Временные окна и лимиты ---
+SESSION_CACHE_TTL = 600        # кэш сессии в памяти, секунд
+RATE_PRUNE_WINDOW = 120        # окно очистки rate-limit, секунд
+DICTATION_ROUND_TTL = 3600     # раунд диктанта живёт час
+SENTRY_TAG_MAX_LEN = 120       # обрезка тегов/имён в Sentry, символов
 
 def is_admin(user_id: int) -> bool:
     """Проверяет, входит ли user_id в ADMIN_IDS."""
@@ -366,7 +370,7 @@ async def sentry_request_context(request: Request, call_next):
         uid = request.query_params.get("user_id")
         if uid:
             scope.set_tag("user_id", uid[:64])
-        scope.set_tag("endpoint", request.url.path[:120])
+        scope.set_tag("endpoint", request.url.path[:SENTRY_TAG_MAX_LEN])
         return await call_next(request)
 
 async def require_user(request: Request, user_id: int | None = Query(None)) -> int:
@@ -524,7 +528,7 @@ def capture_exception(exc, **tags):
         with _sentry_scope() as scope:
             for key, value in tags.items():
                 if value is not None:
-                    scope.set_tag(key, str(value)[:120])
+                    scope.set_tag(key, str(value)[:SENTRY_TAG_MAX_LEN])
             sentry_sdk.capture_exception(exc)
     except Exception:
         pass
@@ -539,7 +543,7 @@ def capture_message(message, level="error", **tags):
         with _sentry_scope() as scope:
             for key, value in tags.items():
                 if value is not None:
-                    scope.set_tag(key, str(value)[:120])
+                    scope.set_tag(key, str(value)[:SENTRY_TAG_MAX_LEN])
             sentry_sdk.capture_message(str(message)[:1000], level=level)
     except Exception:
         pass
@@ -576,7 +580,7 @@ def client_error_allowed(key: str, now: float = None) -> bool:
 
 def build_client_event(payload: dict, user_agent: str = "") -> dict:
     """Собирает событие Sentry из клиентского payload и User-Agent."""
-    name = str(payload.get("name") or "Error")[:120]
+    name = str(payload.get("name") or "Error")[:SENTRY_TAG_MAX_LEN]
     message = str(payload.get("message") or "")[:1000]
     level = payload.get("level")
     if level not in ("fatal", "error", "warning", "info", "debug"):
@@ -635,7 +639,7 @@ HEAVY_PREFIXES = (
 
 def cache_session(token: str, uid: int):
     """Кэширует сессию в памяти, чтобы не проверять подпись на каждом запросе."""
-    runtime._SESSION_CACHE[token] = (uid, time.monotonic() + 600)
+    runtime._SESSION_CACHE[token] = (uid, time.monotonic() + SESSION_CACHE_TTL)
 
 
 def session_uid(token: str):
@@ -677,7 +681,7 @@ def prune_rate():
     now = time.monotonic()
     for k in list(runtime._RATE):
         dq = runtime._RATE[k]
-        while dq and dq[0] <= now - 120:
+        while dq and dq[0] <= now - RATE_PRUNE_WINDOW:
             dq.popleft()
         if not dq:
             del runtime._RATE[k]
@@ -978,6 +982,7 @@ async def _reset_pool_if_needed():
 
 @api.get("/health")
 async def health_check(response: Response):
+    """Проверяет доступность БД и отдаёт статус сервиса; при деградации пересоздаёт пул."""
     db_ok = False
     err = ""
     try:
@@ -1027,6 +1032,7 @@ async def text_to_speech(text: str = Query(...), lang: str = Query("ko")):
 # --- Словарь ---
 @api.get("/api/vocabulary")
 async def get_vocabulary(user_id: int = Depends(require_user), topic: str | None = Query(None)):
+    """Возвращает словарь пользователя, опционально по теме."""
     async with runtime.db_pool.acquire() as conn:
         if topic:
             rows = await conn.fetch(
@@ -1059,6 +1065,7 @@ async def get_vocabulary(user_id: int = Depends(require_user), topic: str | None
 # --- Карточки (для Mini App) ---
 @api.get("/api/due-words")
 async def get_due_words_api(user_id: int = Depends(require_user)):
+    """Отдаёт карточки, подлежащие повторению сейчас."""
     async with runtime.db_pool.acquire() as conn:
         rows = await conn.fetch(
             "SELECT * FROM vocabulary WHERE user_id=$1 AND next_review <= now() "
@@ -1080,6 +1087,7 @@ async def get_due_words_api(user_id: int = Depends(require_user)):
 
 @api.get("/api/mistakes")
 async def get_mistakes(user_id: int = Depends(require_user)):
+    """Отдаёт слова с ошибками для разбора."""
     async with runtime.db_pool.acquire() as conn:
         rows = await conn.fetch(
             "SELECT * FROM vocabulary WHERE user_id=$1 AND mistakes >= 2 ORDER BY mistakes DESC, next_review ASC",
@@ -1115,6 +1123,7 @@ async def pronunciation_compare(
     target: str = Form(...),
     file: UploadFile = File(...),
 ):
+    """Сравнивает произношение с эталонным TTS и возвращает оценку."""
     data = await file.read()
     transcript = await transcribe_bytes(data, file.filename or "rec.webm")
     return {
@@ -1192,12 +1201,14 @@ async def session_middleware(handler, event, data):
 
 @api.post("/api/session/beat")
 async def session_beat_api(user_id: int = Depends(require_user), platform: str = Query("app")):
+    """Принимает heartbeat активности из Mini App или бота."""
     await session_beat(user_id, platform if platform in ("app", "bot") else "app")
     return {"ok": True}
 
 
 @api.get("/api/session/stats")
 async def session_stats(user_id: int = Depends(require_user)):
+    """Возвращает статистику времени обучения за сегодня и всего."""
     async with runtime.db_pool.acquire() as conn:
         today = await conn.fetchval(
             "SELECT COALESCE(SUM(seconds),0) FROM sessions WHERE user_id=$1 AND started_at >= date_trunc('day', now() AT TIME ZONE 'UTC')",
@@ -1222,12 +1233,14 @@ async def session_stats(user_id: int = Depends(require_user)):
 
 @api.post("/api/grammar/particles/answer")
 async def particles_answer_api(req: ParticleAnswerRequest, user_id: int = Depends(require_user)):
+    """Засчитывает ответ в упражнении на частицы."""
     await db.bump_skill(user_id, "grammar", correct=req.correct)
     return {"ok": True}
 
 
 @api.post("/api/pronunciation/score")
 async def pronunciation_score_api(req: PronunciationScoreRequest, user_id: int = Depends(require_user)):
+    """Засчитывает оценку произношения в диапазоне 0–100."""
     score = max(0, min(100, req.score))  # кламп сохранён как в старой версии
     await db.bump_skill(user_id, "pronunciation", score=score)
     return {"ok": True}
@@ -1235,6 +1248,7 @@ async def pronunciation_score_api(req: PronunciationScoreRequest, user_id: int =
 
 @api.get("/api/skills")
 async def get_skills(user_id: int = Depends(require_user)):
+    """Возвращает радар навыков с прогрессом по каждому."""
     async with runtime.db_pool.acquire() as conn:
         mastered = await conn.fetchval(
             "SELECT COUNT(*) FROM vocabulary WHERE user_id=$1 AND interval>=4", user_id) or 0
@@ -1252,8 +1266,6 @@ async def get_skills(user_id: int = Depends(require_user)):
     }
 
 # --- Достижения ---
-
-
 async def _val_words(conn, uid: int) -> int:
     return await conn.fetchval("SELECT COUNT(*) FROM vocabulary WHERE user_id=$1", uid) or 0
 
@@ -1330,6 +1342,7 @@ async def evaluate_achievements(user_id: int) -> list[dict]:
 
 @api.post("/api/circles/create")
 async def circles_create(req: CircleCreateRequest, user_id: int = Depends(require_user)):
+    """Создаёт круг друзей и возвращает код приглашения."""
     title = (req.title or "").strip()[:40] or "Мой круг"
     cid = None
     for _ in range(10):
@@ -1355,6 +1368,7 @@ async def circles_create(req: CircleCreateRequest, user_id: int = Depends(requir
 
 @api.post("/api/circles/join")
 async def circles_join(req: CircleJoinRequest, user_id: int = Depends(require_user)):
+    """Присоединяет пользователя к кругу по коду."""
     code = (req.code or "").strip().upper()
     async with runtime.db_pool.acquire() as conn:
         row = await conn.fetchrow("SELECT id, title FROM friend_circles WHERE code=$1", code)
@@ -1369,6 +1383,7 @@ async def circles_join(req: CircleJoinRequest, user_id: int = Depends(require_us
 
 @api.post("/api/circles/name")
 async def circles_name(req: CircleNameRequest, user_id: int = Depends(require_user)):
+    """Обновляет отображаемое имя пользователя в кругах."""
     name = (req.name or "").strip()[:30]
     if not name:
         raise HTTPException(status_code=400, detail="empty name")
@@ -1383,6 +1398,7 @@ async def circles_name(req: CircleNameRequest, user_id: int = Depends(require_us
 
 @api.get("/api/circles/mine")
 async def circles_mine(user_id: int = Depends(require_user)):
+    """Возвращает круги, в которых состоит пользователь."""
     async with runtime.db_pool.acquire() as conn:
         rows = await conn.fetch(
             """SELECT c.id, c.code, c.title, c.owner_id,
@@ -1400,6 +1416,7 @@ async def circles_leaderboard(
     user_id: int = Depends(require_user),
     period: str = Query("week"),
 ):
+    """Строит таблицу лидеров круга за период."""
     async with runtime.db_pool.acquire() as conn:
         member = await conn.fetchval(
             "SELECT 1 FROM circle_members WHERE circle_id=$1 AND user_id=$2", circle_id, user_id
@@ -1436,6 +1453,7 @@ async def circles_leaderboard(
 
 @api.get("/api/report")
 async def api_report(user_id: int = Depends(require_user), period: str = Query("week")):
+    """Отдаёт отчёт за неделю или месяц."""
     days = 30 if period == "month" else 7
     rep = await reports.compute_report(user_id, days)
     rep["label"] = "Месячный отчёт" if days == 30 else "Недельный отчёт"
@@ -1443,6 +1461,7 @@ async def api_report(user_id: int = Depends(require_user), period: str = Query("
 
 @api.get("/api/forecast")
 async def api_forecast(user_id: int = Depends(require_user)):
+    """Считает прогноз достижения цели по текущему темпу."""
     mastered, total = await db.snapshot_today(user_id)
     pace, window, source = await db.mastered_pace(user_id)
     async with runtime.db_pool.acquire() as conn:
@@ -1463,6 +1482,7 @@ async def api_forecast(user_id: int = Depends(require_user)):
 
 @api.post("/api/forecast/goal")
 async def api_forecast_goal(req: ForecastGoalRequest, user_id: int = Depends(require_user)):
+    """Сохраняет цель по числу слов."""
     goal = req.goal
     if goal < 1 or goal > 100000:
         raise HTTPException(status_code=400, detail="bad goal")
@@ -1476,10 +1496,12 @@ async def api_forecast_goal(req: ForecastGoalRequest, user_id: int = Depends(req
 
 @api.get("/api/achievements")
 async def get_achievements(user_id: int = Depends(require_user)):
+    """Возвращает достижения с прогрессом."""
     return await evaluate_achievements(user_id)
 
 @api.get("/api/activity")
 async def get_activity(user_id: int = Depends(require_user), days: int = Query(365)):
+    """Отдаёт активность по дням для heatmap."""
     days = max(7, min(366, days))
     async with runtime.db_pool.acquire() as conn:
         rows = await conn.fetch(
@@ -1491,6 +1513,7 @@ async def get_activity(user_id: int = Depends(require_user), days: int = Query(3
 
 @api.get("/api/widget")
 async def api_widget(user_id: int = Depends(require_user)):
+    """Отдаёт компактную сводку для виджета."""
     async with runtime.db_pool.acquire() as conn:
         day = await db.user_local_day(conn, user_id)
     wd = await get_or_create_wordday(user_id, day)
@@ -1512,6 +1535,7 @@ async def api_widget(user_id: int = Depends(require_user)):
 
 @api.post(WEBHOOK_PATH)
 async def telegram_webhook(request: Request):
+    """Принимает апдейты Telegram по вебхуку с проверкой секрета."""
     if not verify_webhook_secret(request.headers.get("X-Telegram-Bot-Api-Secret-Token", "")):
         raise HTTPException(status_code=403, detail="bad secret")
     try:
@@ -1560,6 +1584,7 @@ async def get_culture(word: str) -> dict:
 
 @api.get("/api/videos")
 async def api_videos(user_id: int = Depends(require_user), level: int = Query(0)):
+    """Отдаёт видео-разборы с закреплёнными ссылками."""
     async with runtime.db_pool.acquire() as conn:
         pins = {r["lesson_id"]: r for r in await conn.fetch("SELECT lesson_id, url, title FROM video_pins")}
     out = []
@@ -1580,6 +1605,7 @@ async def api_videos(user_id: int = Depends(require_user), level: int = Query(0)
 
 @api.post("/api/videos/pin")
 async def api_video_pin(req: VideoPinRequest, user_id: int = Depends(require_user)):
+    """Закрепляет ссылку на видео за уроком (админ)."""
     if not is_admin(user_id):
         raise HTTPException(status_code=403, detail="admin only")
     lid, url, title = req.lesson_id.strip(), req.url.strip(), req.title.strip()
@@ -1596,6 +1622,7 @@ async def api_video_pin(req: VideoPinRequest, user_id: int = Depends(require_use
 
 @api.get("/api/dramas")
 async def list_dramas(user_id: int = Depends(require_user)):
+    """Отдаёт дорамы-паки с прогрессом."""
     async with runtime.db_pool.acquire() as conn:
         rows = await conn.fetch("SELECT word, interval FROM vocabulary WHERE user_id=$1", user_id)
     have = {r["word"]: r["interval"] for r in rows}
@@ -1611,6 +1638,7 @@ async def list_dramas(user_id: int = Depends(require_user)):
 
 @api.get("/api/drama")
 async def drama_detail(drama_id: str = Query(...), user_id: int = Depends(require_user)):
+    """Отдаёт слова и сцены выбранной дорамы."""
     d = DRAMA_PACKS.get(drama_id)
     if not d:
         raise HTTPException(status_code=404, detail="drama not found")
@@ -1629,6 +1657,7 @@ async def drama_detail(drama_id: str = Query(...), user_id: int = Depends(requir
 
 @api.post("/api/dramas/learn")
 async def learn_drama(req: DramaLearnRequest, user_id: int = Depends(require_user)):
+    """Добавляет слова дорамы в словарь и сохраняет сцены."""
     d = DRAMA_PACKS.get(req.drama_id)
     if not d:
         raise HTTPException(status_code=404, detail="drama not found")
@@ -1655,6 +1684,7 @@ async def learn_drama(req: DramaLearnRequest, user_id: int = Depends(require_use
 
 @api.get("/api/drama/scene")
 async def drama_scene(word: str = Query(...), user_id: int = Depends(require_user)):
+    """Возвращает сцену, в которой встречалось слово."""
     async with runtime.db_pool.acquire() as conn:
         row = await conn.fetchrow(
             "SELECT * FROM drama_scenes WHERE user_id=$1 AND word=$2", user_id, word.strip())
@@ -1667,6 +1697,7 @@ async def drama_scene(word: str = Query(...), user_id: int = Depends(require_use
 
 @api.get("/api/season")
 async def api_season(user_id: int = Depends(require_user)):
+    """Отдаёт сезонные темы с прогрессом."""
     async with runtime.db_pool.acquire() as conn:
         rows = await conn.fetch("SELECT word, interval FROM vocabulary WHERE user_id=$1", user_id)
         day = await db.user_local_day(conn, user_id)
@@ -1687,6 +1718,7 @@ async def api_season(user_id: int = Depends(require_user)):
 
 @api.get("/api/season/holiday")
 async def api_season_holiday(holiday_id: str = Query(...), user_id: int = Depends(require_user)):
+    """Отдаёт детали праздника и его слова."""
     h = HOLIDAYS.get(holiday_id)
     if not h:
         raise HTTPException(status_code=404, detail="holiday not found")
@@ -1699,6 +1731,7 @@ async def api_season_holiday(holiday_id: str = Query(...), user_id: int = Depend
 
 @api.post("/api/season/learn")
 async def learn_season(req: SeasonLearnRequest, user_id: int = Depends(require_user)):
+    """Добавляет слова праздника в словарь."""
     h = HOLIDAYS.get(req.holiday_id)
     if not h:
         raise HTTPException(status_code=404, detail="holiday not found")
@@ -1718,37 +1751,14 @@ async def learn_season(req: SeasonLearnRequest, user_id: int = Depends(require_u
 
 @api.get("/api/culture")
 async def api_culture(word: str = Query(...), user_id: int = Depends(require_user)):
+    """Отдаёт культурную справку о слове и уровне речи."""
     d = await get_culture(word)
     d["speech_label"] = SPEECH_LABELS.get(d["speech"], d["speech"])
     return d
 
-# ============================================
-# ВИДЕО-РАЗБОРЫ (курируемая подборка YouTube)
-# ============================================
-
-
-
-
-
-# ============================================
-# ПОДБОРКИ ПО ДОРАМАМ (словарь + контекст сцен)
-# ============================================
-# Реплики — учебные реконструкции по мотивам сцен (не дословные субтитры).
-
-
-
-# ============================================
-# СЕЗОННЫЕ ТЕМЫ (Чусок, Соллаль, День детей)
-# ============================================
-
-
-
-
-
-
-
 @api.get("/api/packs")
 async def list_packs(user_id: int = Depends(require_user)):
+    """Отдаёт тематические пакеты слов с прогрессом."""
     async with runtime.db_pool.acquire() as conn:
         rows = await conn.fetch("SELECT word, interval FROM vocabulary WHERE user_id=$1", user_id)
     have = {r["word"]: r["interval"] for r in rows}
@@ -1766,6 +1776,7 @@ async def list_packs(user_id: int = Depends(require_user)):
 
 @api.post("/api/packs/learn")
 async def learn_pack(req: PackLearnRequest, user_id: int = Depends(require_user)):
+    """Добавляет слова пакета в словарь."""
     p = WORD_PACKS.get(req.pack_id)
     if not p:
         raise HTTPException(status_code=404, detail="pack not found")
@@ -1785,6 +1796,7 @@ async def learn_pack(req: PackLearnRequest, user_id: int = Depends(require_user)
 
 @api.get("/api/monitor/status")
 async def monitor_status(user_id: int = Depends(require_user)):
+    """Отдаёт состояние мониторинга (админ)."""
     if not is_admin(user_id):
         raise HTTPException(status_code=403, detail="admin only")
     return {
@@ -1875,6 +1887,7 @@ async def sentry_test_command(message: types.Message):
 
 @api.get("/metrics")
 async def metrics_endpoint(request: Request):
+    """Отдаёт Prometheus-метрики по токену."""
     auth = request.headers.get("Authorization", "")
     token = request.query_params.get("token", "")
     if METRICS_TOKEN and auth != f"Bearer {METRICS_TOKEN}" and token != METRICS_TOKEN:
@@ -1885,12 +1898,14 @@ async def metrics_endpoint(request: Request):
 
 @api.get("/api/flags/me")
 async def api_flags_me(user_id: int = Depends(require_user)):
+    """Возвращает решения по флагам для текущего пользователя."""
     flags = await load_flags()
     return {k: flag_decision(f["enabled"], f["rollout"], flag_bucket(user_id, k)) for k, f in flags.items()}
 
 
 @api.get("/api/flags")
 async def api_flags_list(user_id: int = Depends(require_user)):
+    """Отдаёт все feature-флаги (админ)."""
     if not is_admin(user_id):
         raise HTTPException(status_code=403, detail="admin only")
     flags = await load_flags(force=True)
@@ -1899,6 +1914,7 @@ async def api_flags_list(user_id: int = Depends(require_user)):
 
 @api.post("/api/flags")
 async def api_flags_set(req: FlagSetRequest, user_id: int = Depends(require_user)):
+    """Создаёт или обновляет feature-флаг (админ)."""
     if not is_admin(user_id):
         raise HTTPException(status_code=403, detail="admin only")
     async with runtime.db_pool.acquire() as conn:
@@ -1913,6 +1929,7 @@ async def api_flags_set(req: FlagSetRequest, user_id: int = Depends(require_user
 
 @api.get("/api/monitor/ratelimit")
 async def monitor_ratelimit(user_id: int = Depends(require_user)):
+    """Отдаёт срез активных лимитов (админ)."""
     if not is_admin(user_id):
         raise HTTPException(status_code=403, detail="admin only")
     top = sorted(((k, len(v)) for k, v in runtime._RATE.items()), key=lambda x: -x[1])[:20]
@@ -1920,6 +1937,7 @@ async def monitor_ratelimit(user_id: int = Depends(require_user)):
 
 @api.get("/api/wordday")
 async def api_wordday(user_id: int = Depends(require_user)):
+    """Возвращает слово дня пользователя."""
     async with runtime.db_pool.acquire() as conn:
         day = await db.user_local_day(conn, user_id)
     wd = await get_or_create_wordday(user_id, day)
@@ -1928,6 +1946,7 @@ async def api_wordday(user_id: int = Depends(require_user)):
 
 @api.post("/api/wordday/learn")
 async def api_wordday_learn(user_id: int = Depends(require_user)):
+    """Добавляет слово дня в словарь."""
     async with runtime.db_pool.acquire() as conn:
         day = await db.user_local_day(conn, user_id)
     wd = await get_or_create_wordday(user_id, day)
@@ -1943,6 +1962,7 @@ async def api_wordday_learn(user_id: int = Depends(require_user)):
 
 @api.post("/api/update-srs")
 async def update_srs_api(req: UpdateSRSRequest, identity: int = Depends(require_user)):
+    """Применяет SM-2 к слову по результату ответа."""
     user_id = identity
     kind = "almost" if req.almost else ("correct" if req.is_correct else "wrong")
     quality = compute_quality(kind, req.response_ms)
@@ -2161,6 +2181,7 @@ async def import_vocabulary(req: ImportRequest, identity: int = Depends(require_
 # --- Диктант (Mini App) ---
 @api.get("/api/dictation/next")
 async def dictation_next(user_id: int = Depends(require_user)):
+    """Выдаёт следующее слово диктанта и создаёт раунд."""
     _prune_rounds()
     word, translation = await jobs.pick_dictation_word(user_id)
     rid = uuid.uuid4().hex
@@ -2170,6 +2191,7 @@ async def dictation_next(user_id: int = Depends(require_user)):
 
 @api.get("/api/dictation/audio")
 async def dictation_audio(round_id: str = Query(...), user_id: int = Depends(require_user)):
+    """Отдаёт аудио слова текущего раунда диктанта."""
     r = runtime.DICTATION_ROUNDS.get(round_id)
     if not r or r["user_id"] != user_id:
         raise HTTPException(status_code=404, detail="round not found")
@@ -2180,6 +2202,7 @@ async def dictation_audio(round_id: str = Query(...), user_id: int = Depends(req
 
 @api.post("/api/dictation/check")
 async def dictation_check(req: DictationCheckRequest, user_id: int = Depends(require_user)):
+    """Проверяет ответ диктанта и продвигает раунд."""
     answer = normalize_hangul(req.answer)
     rnd = runtime.DICTATION_ROUNDS.get(req.round_id)
     if not rnd:
@@ -2210,6 +2233,7 @@ async def dictation_check(req: DictationCheckRequest, user_id: int = Depends(req
 # --- Темы словаря ---
 @api.get("/api/topics")
 async def get_topics(user_id: int = Depends(require_user)):
+    """Отдаёт темы словаря с числом слов."""
     async with runtime.db_pool.acquire() as conn:
         rows = await conn.fetch(
             "SELECT topic, COUNT(*) AS c FROM vocabulary WHERE user_id=$1 GROUP BY topic", user_id
@@ -2226,11 +2250,13 @@ async def get_topics(user_id: int = Depends(require_user)):
 
 @api.post("/api/topics/learn")
 async def learn_topic_api(req: LearnTopicRequest, user_id: int = Depends(require_user)):
+    """Добавляет слова темы в словарь."""
     return await learn_topic(user_id, req.topic)
 
 
 @api.post("/api/vocabulary/topic")
 async def set_word_topic(req: SetTopicRequest, user_id: int = Depends(require_user)):
+    """Меняет тему слова."""
     if req.topic is not None and req.topic not in TOPICS:
         raise HTTPException(status_code=400, detail="unknown topic")
     async with runtime.db_pool.acquire() as conn:
@@ -2261,7 +2287,7 @@ MENU_LABELS = {
 }
 
 def _prune_rounds():
-    cutoff = time.time() - 3600
+    cutoff = time.time() - DICTATION_ROUND_TTL
     for k in [k for k, v in runtime.DICTATION_ROUNDS.items() if v["ts"] < cutoff]:
         runtime.DICTATION_ROUNDS.pop(k, None)
 
@@ -2430,6 +2456,7 @@ async def particle_quiz_items(user_id: int, count: int = 8) -> list[dict]:
 
 @api.get("/api/grammar/particles")
 async def grammar_particles(user_id: int = Depends(require_user), count: int = Query(8)):
+    """Отдаёт набор вопросов на частицы."""
     return await particle_quiz_items(user_id, max(1, min(20, count)))
 
 # ============================================
@@ -2726,6 +2753,7 @@ async def ensure_relations(word_id: int, word: str, translation: str, force: boo
 
 @api.post("/api/vocabulary/level")
 async def set_word_level(req: SetLevelRequest, user_id: int = Depends(require_user)):
+    """Ставит уровень слова вручную или сбрасывает на авто."""
     async with runtime.db_pool.acquire() as conn:
         row = await conn.fetchrow(
             "SELECT word, translation FROM vocabulary WHERE id=$1 AND user_id=$2", req.word_id, user_id
@@ -2746,6 +2774,7 @@ async def set_word_level(req: SetLevelRequest, user_id: int = Depends(require_us
 
 @api.post("/api/vocabulary/fav")
 async def set_word_fav(req: SetFavRequest, user_id: int = Depends(require_user)):
+    """Переключает избранное у слова."""
     async with runtime.db_pool.acquire() as conn:
         res = await conn.execute(
             "UPDATE vocabulary SET fav=$1 WHERE id=$2 AND user_id=$3", req.fav, req.word_id, user_id
@@ -2783,6 +2812,7 @@ async def get_relations(
     user_id: int = Depends(require_user),
     force: bool = Query(False),
 ):
+    """Возвращает синонимы и антонимы, при force перегенерирует."""
     async with runtime.db_pool.acquire() as conn:
         row = await conn.fetchrow(
             "SELECT id, word, translation FROM vocabulary WHERE id=$1 AND user_id=$2", word_id, user_id
@@ -2794,6 +2824,7 @@ async def get_relations(
 
 @api.post("/api/vocabulary/relations")
 async def set_relations(req: SetRelationsRequest, user_id: int = Depends(require_user)):
+    """Сохраняет синонимы и антонимы слова."""
     syn = await resolve_relation_translations(user_id, parse_relations(req.synonyms))
     ant = await resolve_relation_translations(user_id, parse_relations(req.antonyms))
     async with runtime.db_pool.acquire() as conn:
@@ -2807,6 +2838,7 @@ async def set_relations(req: SetRelationsRequest, user_id: int = Depends(require
 
 @api.get("/api/examples")
 async def get_examples(word_id: int = Query(...), user_id: int = Depends(require_user)):
+    """Возвращает примеры употребления слова."""
     async with runtime.db_pool.acquire() as conn:
         row = await conn.fetchrow(
             "SELECT id, word, translation FROM vocabulary WHERE id=$1 AND user_id=$2",
@@ -4997,6 +5029,7 @@ except Exception as e:
 
 @api.get("/api/config")
 async def api_config():
+    """Отдаёт клиенту публичную конфигурацию, включая сбор ошибок."""
     return {
         "error_reporting": runtime.SENTRY_ENABLED,
         "release": SENTRY_RELEASE,
@@ -5011,6 +5044,7 @@ async def api_config():
 
 @api.post("/api/client-error")
 async def api_client_error(req: ClientErrorRequest, request: Request):
+    """Принимает клиентские ошибки и пересылает в Sentry с лимитами."""
     ua = request.headers.get("user-agent", "")
     key = str(req.user_id or (request.client.host if request.client else "anon"))
     if not client_error_allowed(key):
@@ -5029,6 +5063,7 @@ async def api_client_error(req: ClientErrorRequest, request: Request):
 
 @api.get("/api/sentry-probe")
 async def api_sentry_probe(user_id: int = Depends(require_user), mode: str = Query("message")):
+    """Отправляет тестовое событие в Sentry (админ)."""
     if not is_admin(user_id):
         raise HTTPException(status_code=403, detail="admin only")
     if not runtime.SENTRY_ENABLED:
