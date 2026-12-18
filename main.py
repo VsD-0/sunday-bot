@@ -1251,20 +1251,20 @@ async def get_skills(user_id: int = Depends(require_user)):
 
 # --- Достижения ---
 async def _val_words(conn, uid: int) -> int:
+    """Считает число слов в словаре пользователя."""
     return await conn.fetchval("SELECT COUNT(*) FROM vocabulary WHERE user_id=$1", uid) or 0
 
-
 async def _val_topik1(conn, uid: int) -> int:
+    """Считает выученные слова уровня TOPIK 1."""
     return await conn.fetchval(
         "SELECT COUNT(*) FROM vocabulary WHERE user_id=$1 AND level=1 AND interval>=4", uid
     ) or 0
 
-
 async def _val_perfect(conn, uid: int) -> int:
+    """Считает диктанты, пройденные без ошибок."""
     return await conn.fetchval(
         "SELECT perfect_rounds FROM dictation_stats WHERE user_id=$1", uid
     ) or 0
-
 
 ACHIEVEMENTS = {
     "first_word": {"emoji": "🌱", "title": "Первое слово", "desc": "Сохраните первое слово в словарь",
@@ -2265,11 +2265,10 @@ MENU_LABELS = {
 }
 
 def _prune_rounds():
+    """Удаляет раунды диктанта старше DICTATION_ROUND_TTL."""
     cutoff = time.time() - DICTATION_ROUND_TTL
     for k in [k for k, v in runtime.DICTATION_ROUNDS.items() if v["ts"] < cutoff]:
         runtime.DICTATION_ROUNDS.pop(k, None)
-
-
 
 # ============================================
 # 4c. ТЕМЫ СЛОВАРЯ
@@ -2278,9 +2277,6 @@ for _k, _t in TOPICS.items():
     for _kr, _ru in _t["words"]:
         _TOPIC_SEED_LOOKUP[_kr] = _k
         _TOPIC_SEED_LOOKUP[_ru.lower()] = _k
-
-
-
 
 async def learn_topic(user_id: int, topic: str) -> dict:
     """Добавляет слова темы в словарь пользователя."""
@@ -3004,6 +3000,7 @@ CONTEXT_DIGITS = "1️⃣2️⃣3️⃣4️⃣5️⃣"
 EXAM_SIZE = 20
 EXAM_MIN_LEARNED = 10
 def _cert_font(size: int, bold: bool = False):
+    """Подбирает шрифт для сертификата с откатом на встроенный."""
     from PIL import ImageFont
     paths = [
         "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf" if bold else "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
@@ -4143,6 +4140,7 @@ def verify_webhook_secret(header: str) -> bool:
     return hmac.compare_digest(header or "", WEBHOOK_SECRET)
 
 async def _safe_feed(update: types.Update):
+    """Передаёт апдейт диспетчеру, не роняя вебхук при ошибке."""
     try:
         await dp.feed_update(bot, update)
     except Exception as e:
@@ -5020,18 +5018,16 @@ async def sentry_tg_error(event: types.ErrorEvent):
     capture_exception(event.exception, source="aiogram", user_id=uid)
     return True
 
-
 def _sentry_job_error(event):
+    """Отправляет ошибку фоновой задачи в Sentry с тегом job."""
     if getattr(event, "exception", None):
         capture_exception(event.exception, source="scheduler", job=getattr(event, "job_id", None))
-
 
 try:
     from apscheduler.events import EVENT_JOB_ERROR
     scheduler.add_listener(_sentry_job_error, EVENT_JOB_ERROR)
 except Exception as e:
     logging.error(f"sentry scheduler listener: {e}")
-
 
 @api.get("/api/config")
 async def api_config():

@@ -40,6 +40,7 @@ for n in tree.body:
         continue
     for d in n.decorator_list:
         if (isinstance(d, ast.Call) and isinstance(d.func, ast.Attribute)
+                and d.func.attr != "middleware"
                 and isinstance(d.func.value, ast.Name) and d.func.value.id in {"api", "router"}
                 and d.args and isinstance(d.args[0], ast.Constant)):
             routes[(d.func.attr.upper(), d.args[0].value)].append((n.name, n.lineno))
@@ -79,12 +80,31 @@ report("ТОП-10 длинных функций", sorted(
     reverse=True)[:10])
 
 # 7. except без логирования и без re-raise
-silent = [n.lineno for n in ast.walk(tree) if isinstance(n, ast.ExceptHandler)
-          and "logging" not in (ast.get_source_segment(src, n) or "")
-          and "raise" not in (ast.get_source_segment(src, n) or "")]
-report("МОЛЧАЛИВЫЕ except", silent)
+parents = {c: n for n in ast.walk(tree) for c in ast.iter_child_nodes(n)}
+
+
+def owner_func(node):
+    cur = node
+    while cur in parents:
+        cur = parents[cur]
+        if isinstance(cur, FUNCS):
+            return cur.name
+    return "<module>"
+
+
+silent = []
+for n in ast.walk(tree):
+    if not isinstance(n, ast.ExceptHandler):
+        continue
+    body_src = ast.get_source_segment(src, n) or ""
+    if "logging" in body_src or "raise" in body_src:
+        continue
+    kind = ast.unparse(n.type) if n.type else "bare"
+    first = ast.unparse(n.body[0]) if n.body else "pass"
+    silent.append(f"{n.lineno:>5} | {owner_func(n):<26} | except {kind:<18} | {first[:70]}")
+report("МОЛЧАЛИВЫЕ except (детали)", silent)
 
 # 8. повторная инициализация состояния, которым владеет core/runtime
-report("РЕ-ИНИЦИАЛИЗАЦИЯ runtime.* в main", [
+report("РЕ-ИНИЦИАЛИЗАЦИЯ runtime.* на уровне модуля", [
     (i + 1, ln.strip()) for i, ln in enumerate(lines)
-    if re.match(r"\s*runtime\.\w+\s*(:[^=]+)?=", ln)])
+    if re.match(r"^runtime\.\w+\s*(:[^=]+)?=", ln)])
