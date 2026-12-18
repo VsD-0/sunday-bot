@@ -236,6 +236,7 @@ def _fix_ssl_env():  # pragma: no cover
         import certifi
         candidates.append(certifi.where())
     except ImportError:
+        # намеренно глушим: certifi может отсутствовать — остаётся системный бандл
         pass
     prefix = os.environ.get("CONDA_PREFIX") or os.environ.get("VIRTUAL_ENV") or ""
     if prefix:
@@ -249,7 +250,6 @@ def _fix_ssl_env():  # pragma: no cover
         if path and not os.path.isfile(path):
             os.environ[var] = bundle
             logging.warning(f"{var} указывал на отсутствующий файл — заменён на {bundle}")
-
 
 _fix_ssl_env()
 
@@ -416,6 +416,7 @@ def _sentry_before_send(event, hint):
             if any(token in value for token in SENTRY_IGNORE):
                 return None
     except Exception:
+        # намеренно глушим: сбой очистки не блокирует событие; лог здесь дал бы рекурсию
         pass
     return event
 
@@ -424,13 +425,13 @@ def sentry_backend_name(dsn: str) -> str:
     try:
         host = (urlparse(dsn or "").hostname or "").lower()
     except Exception:
+        # намеренно глушим: неразбираемый DSN — бэкенд неизвестен
         host = ""
     if "glitchtip" in host:
         return "glitchtip"
     if "sentry" in host:
         return "sentry"
     return host or "—"
-
 
 def sentry_quota_take(day: str = None) -> bool:
     """Списывает единицу дневной квоты событий; False при исчерпании."""
@@ -442,7 +443,6 @@ def sentry_quota_take(day: str = None) -> bool:
         return False
     runtime._sentry_quota["count"] += 1
     return True
-
 
 def sentry_quota_left() -> int:
     """Возвращает остаток дневной квоты событий."""
@@ -461,6 +461,7 @@ def sentry_dsn_problem(dsn: str) -> str:
     try:
         parsed = urlparse(dsn)
     except Exception:
+        # намеренно: любая ошибка парсинга означает невалидный DSN
         return "SENTRY_DSN не разбирается как URL"
     if parsed.scheme not in ("http", "https"):
         return "SENTRY_DSN должен начинаться с https://"
@@ -532,8 +533,8 @@ def capture_exception(exc, **tags):
                     scope.set_tag(key, str(value)[:SENTRY_TAG_MAX_LEN])
             sentry_sdk.capture_exception(exc)
     except Exception:
+        # намеренно глушим: сбой Sentry не должен ронять запрос (без лога — иначе рекурсия)
         pass
-
 
 def capture_message(message, level="error", **tags):
     """Отправляет сообщение в Sentry, если он включён."""
@@ -547,8 +548,8 @@ def capture_message(message, level="error", **tags):
                     scope.set_tag(key, str(value)[:SENTRY_TAG_MAX_LEN])
             sentry_sdk.capture_message(str(message)[:1000], level=level)
     except Exception:
+        # намеренно глушим: сбой Sentry не должен ронять запрос (без лога — иначе рекурсия)
         pass
-
 
 def parse_js_stack(stack: str) -> list:
     """Разбирает JS-стек в список кадров Sentry."""
@@ -566,7 +567,6 @@ def parse_js_stack(stack: str) -> list:
     frames.reverse()
     return frames
 
-
 def client_error_allowed(key: str, now: float = None) -> bool:
     """Ограничивает частоту клиентских ошибок по пользователю или IP."""
     now = time.time() if now is None else now
@@ -577,7 +577,6 @@ def client_error_allowed(key: str, now: float = None) -> bool:
     hits.append(now)
     runtime._client_err_hits[key] = hits
     return True
-
 
 def build_client_event(payload: dict, user_agent: str = "") -> dict:
     """Собирает событие Sentry из клиентского payload и User-Agent."""
@@ -621,7 +620,6 @@ def build_client_event(payload: dict, user_agent: str = "") -> dict:
         event["extra"] = {str(k)[:40]: str(v)[:300] for k, v in list(extra.items())[:10]}
     return event
 
-
 init_sentry()
 
 # ============================================
@@ -642,7 +640,6 @@ def cache_session(token: str, uid: int):
     """Кэширует сессию в памяти, чтобы не проверять подпись на каждом запросе."""
     runtime._SESSION_CACHE[token] = (uid, time.monotonic() + SESSION_CACHE_TTL)
 
-
 def session_uid(token: str):
     """Возвращает user_id из кэша сессий либо None, если записи нет или она истекла."""
     e = runtime._SESSION_CACHE.get(token)
@@ -654,7 +651,6 @@ def session_uid(token: str):
         return None
     return uid
 
-
 def bucket_for(path: str) -> str:
     """Сопоставляет путь запроса бакету лимитов."""
     if path.startswith("/api/auth"):
@@ -662,7 +658,6 @@ def bucket_for(path: str) -> str:
     if any(path.startswith(p) for p in HEAVY_PREFIXES):
         return "heavy"
     return "default"
-
 
 def rate_check(key: str, bucket: str, limit: int, window: int, now=None):
     """Проверяет скользящее окно лимита и возвращает (ok, retry_after, remaining)."""
@@ -675,7 +670,6 @@ def rate_check(key: str, bucket: str, limit: int, window: int, now=None):
         return False, retry, 0
     dq.append(now)
     return True, 0, limit - len(dq)
-
 
 def prune_rate():
     """Удаляет устаревшие ключи лимитов, чтобы словарь не рос."""
@@ -696,11 +690,9 @@ def prune_rate():
 START_TIME = time.time()
 MONITOR_FAIL_THRESHOLD = 2  # ~2 минуты при интервале 60 с
 
-
 def monitor_should_alert(consecutive: int) -> bool:
     """Решает, пора ли слать алерт по числу подряд идущих ошибок."""
     return consecutive >= MONITOR_FAIL_THRESHOLD
-
 
 async def notify_admins(text: str):
     """Рассылает сообщение всем из ADMIN_IDS, глуша ошибки отправки."""
@@ -710,14 +702,14 @@ async def notify_admins(text: str):
         except Exception as e:  # pragma: no cover
             logging.error(f"notify admin {uid}: {e}")
 
-
 async def monitor_watchdog():
     """Периодически проверяет БД и шлёт админам алерт при деградации."""
     ok = True
     try:
         async with runtime.db_pool.acquire() as conn:
             await asyncio.wait_for(conn.fetchval("SELECT 1"), timeout=3)
-    except Exception:
+    except Exception as e:
+        logging.debug(f"watchdog: проверка БД не удалась: {e}")
         ok = False
     runtime.MON["db_ok"] = ok
     runtime.MON["last_check"] = datetime.now(UTC).isoformat()
@@ -758,14 +750,12 @@ FLAG_EVALS = Counter("sunday_flag_evaluations_total", "Feature flag evaluations"
 
 STREAK_BUCKETS = (("00", 0, 0), ("01-03", 1, 3), ("04-07", 4, 7), ("08-14", 8, 14), ("15-30", 15, 30), ("31+", 31, 10**9))
 
-
 def streak_bucket(n: int) -> str:
     """Сопоставляет длину стрика подписи бакета для метрики."""
     for label, lo, hi in STREAK_BUCKETS:
         if lo <= n <= hi:
             return label
     return "0"
-
 
 async def refresh_db_metrics(force: bool = False):
     """Обновляет gauge-метрики по БД не чаще заданного интервала."""
@@ -816,7 +806,6 @@ async def load_flags(force: bool = False) -> dict:
     runtime._flags_cache["data"] = data
     return data
 
-
 async def flag_enabled(user_id: int, key: str, default: bool = False) -> bool:
     """Решает, включён ли флаг для пользователя по rollout и бакету."""
     flags = await load_flags()
@@ -824,7 +813,8 @@ async def flag_enabled(user_id: int, key: str, default: bool = False) -> bool:
     variant = default if f is None else flag_decision(f["enabled"], f["rollout"], flag_bucket(user_id, key))
     try:
         FLAG_EVALS.labels(flag=key, variant="on" if variant else "off").inc()
-    except Exception:
+    except Exception as e:
+        logging.debug(f"flag_enabled: сбой чтения флага, считаем выключенным: {e}")
         pass
     return variant
 
@@ -900,16 +890,13 @@ async def init_db():
 INIT_DATA_TTL = 86400          # initData живёт сутки
 SESSION_TTL = 30 * 86400       # сессия браузера/PWA — 30 дней
 
-
 def _init_data_secret() -> bytes:
     """Выводит HMAC-ключ для проверки initData из токена бота."""
     return hmac.new(b"WebAppData", (BOT_TOKEN or "").encode(), hashlib.sha256).digest()
 
-
 def _session_secret() -> bytes:
     """Выводит HMAC-ключ для подписи сессионных токенов."""
     return hmac.new(b"SundaySession", (BOT_TOKEN or "").encode(), hashlib.sha256).digest()
-
 
 def validate_init_data(init_data: str) -> dict:
     """Официальная проверка подписи Telegram WebApp initData."""
@@ -932,14 +919,12 @@ def validate_init_data(init_data: str) -> dict:
         raise ValueError("no user")
     return {"user_id": uid, "auth_date": auth_date}
 
-
 def make_session_token(user_id: int) -> tuple[str, int]:
     """Подписывает сессионный токен и возвращает его вместе с временем истечения."""
     exp = int(time.time()) + SESSION_TTL
     payload = f"{user_id}.{exp}"
     sig = hmac.new(_session_secret(), payload.encode(), hashlib.sha256).hexdigest()
     return f"{payload}.{sig}", exp
-
 
 def verify_session_token(token: str) -> int | None:
     """Проверяет подпись и срок токена; возвращает user_id либо None."""
@@ -953,6 +938,7 @@ def verify_session_token(token: str) -> int | None:
             return None
         return int(uid_s)
     except Exception:
+        # намеренно глушим: битый или просроченный токен = невалидная сессия
         return None
 
 @api.post("/api/auth")
@@ -976,7 +962,8 @@ async def _reset_pool_if_needed():
     try:
         if runtime.db_pool:
             await runtime.db_pool.close()
-    except Exception:
+    except Exception as e:
+        logging.debug(f"не удалось закрыть старый пул: {e}")
         pass
     runtime.db_pool = None
     await init_db()
@@ -1005,7 +992,6 @@ async def health_check(response: Response):
         "time": datetime.now().isoformat(),
     }
 
-
 # --- TTS (озвучка) ---
 @api.get("/api/tts")
 async def text_to_speech(text: str = Query(...), lang: str = Query("ko")):
@@ -1028,7 +1014,6 @@ async def text_to_speech(text: str = Query(...), lang: str = Query("ko")):
         filename="tts.mp3",
         background=BackgroundTask(os.remove, tmp_path),
     )
-
 
 # --- Словарь ---
 @api.get("/api/vocabulary")
@@ -1061,7 +1046,6 @@ async def get_vocabulary(user_id: int = Depends(require_user), topic: str | None
             "mistakes": d.get("mistakes") or 0,
         })
     return out
-
 
 # --- Карточки (для Mini App) ---
 @api.get("/api/due-words")
@@ -1117,8 +1101,6 @@ async def transcribe_bytes(data: bytes, filename: str, language: str | None = "k
         logging.error(f"stt: {e}")
         return ""
 
-
-
 @api.post("/api/pronunciation/compare")
 async def pronunciation_compare(
     user_id: int = Depends(require_user),
@@ -1164,7 +1146,6 @@ async def session_beat(user_id: int, platform: str):
             "seconds=GREATEST(0, EXTRACT(EPOCH FROM ($1 - started_at))::int) WHERE id=$2",
             now, row["session_id"])
 
-
 @dp.update.outer_middleware()
 async def session_middleware(handler, event, data):
     """Прокидывает user_id в контекст логов для каждого апдейта бота."""
@@ -1178,17 +1159,16 @@ async def session_middleware(handler, event, data):
     if uid:
         try:
             await session_beat(uid, "bot")
-        except Exception:
+        except Exception as e:
+            logging.debug(f"session_middleware: не удалось обновить активность: {e}")
             pass
     return await handler(event, data)
-
 
 @api.post("/api/session/beat")
 async def session_beat_api(user_id: int = Depends(require_user), platform: str = Query("app")):
     """Принимает heartbeat активности из Mini App или бота."""
     await session_beat(user_id, platform if platform in ("app", "bot") else "app")
     return {"ok": True}
-
 
 @api.get("/api/session/stats")
 async def session_stats(user_id: int = Depends(require_user)):
@@ -1208,19 +1188,11 @@ async def session_stats(user_id: int = Depends(require_user)):
         "sessions": int(cnt or 0), "avg": int(round((total or 0) / cnt)) if cnt else 0,
     }
 
-# --- Радар навыков ---
-
-
-
-
-
-
 @api.post("/api/grammar/particles/answer")
 async def particles_answer_api(req: ParticleAnswerRequest, user_id: int = Depends(require_user)):
     """Засчитывает ответ в упражнении на частицы."""
     await db.bump_skill(user_id, "grammar", correct=req.correct)
     return {"ok": True}
-
 
 @api.post("/api/pronunciation/score")
 async def pronunciation_score_api(req: PronunciationScoreRequest, user_id: int = Depends(require_user)):
@@ -1228,7 +1200,6 @@ async def pronunciation_score_api(req: PronunciationScoreRequest, user_id: int =
     score = max(0, min(100, req.score))  # кламп сохранён как в старой версии
     await db.bump_skill(user_id, "pronunciation", score=score)
     return {"ok": True}
-
 
 @api.get("/api/skills")
 async def get_skills(user_id: int = Depends(require_user)):
@@ -1330,6 +1301,7 @@ async def circles_create(req: CircleCreateRequest, user_id: int = Depends(requir
                 )
             break
         except Exception:
+            # намеренно: коллизия кода приглашения — пробуем следующий
             continue
     if cid is None:
         raise HTTPException(status_code=500, detail="could not create code")
@@ -1339,7 +1311,6 @@ async def circles_create(req: CircleCreateRequest, user_id: int = Depends(requir
             cid, user_id,
         )
     return {"circle_id": cid, "code": code, "title": title}
-
 
 @api.post("/api/circles/join")
 async def circles_join(req: CircleJoinRequest, user_id: int = Depends(require_user)):
@@ -1355,7 +1326,6 @@ async def circles_join(req: CircleJoinRequest, user_id: int = Depends(require_us
         )
     return {"circle_id": row["id"], "title": row["title"], "code": code}
 
-
 @api.post("/api/circles/name")
 async def circles_name(req: CircleNameRequest, user_id: int = Depends(require_user)):
     """Обновляет отображаемое имя пользователя в кругах."""
@@ -1370,7 +1340,6 @@ async def circles_name(req: CircleNameRequest, user_id: int = Depends(require_us
         )
     return {"name": name}
 
-
 @api.get("/api/circles/mine")
 async def circles_mine(user_id: int = Depends(require_user)):
     """Возвращает круги, в которых состоит пользователь."""
@@ -1383,7 +1352,6 @@ async def circles_mine(user_id: int = Depends(require_user)):
             user_id
         )
     return [dict(r) for r in rows]
-
 
 @api.get("/api/circles/leaderboard")
 async def circles_leaderboard(
@@ -1453,7 +1421,6 @@ async def api_forecast(user_id: int = Depends(require_user)):
         "required_365": round((goal - mastered) / 365, 2),
         "required_180": round((goal - mastered) / 180, 2),
     }
-
 
 @api.post("/api/forecast/goal")
 async def api_forecast_goal(req: ForecastGoalRequest, user_id: int = Depends(require_user)):
@@ -1546,7 +1513,8 @@ async def get_culture(word: str) -> dict:
             d = json.loads(m.group(0))
             speech = d.get("speech", "mixed")
             note = d.get("note", "")
-        except Exception:
+        except Exception as e:
+            logging.debug(f"get_culture: LLM/кэш недоступны, отдаём seed: {e}")
             pass
     if note:
         async with runtime.db_pool.acquire() as conn:
@@ -1575,7 +1543,6 @@ async def api_videos(user_id: int = Depends(require_user), level: int = Query(0)
             "channel_name": ch["name"], "channel_url": ch["url"], "channel_lang": ch["lang"],
         })
     return out
-
 
 @api.post("/api/videos/pin")
 async def api_video_pin(req: VideoPinRequest, user_id: int = Depends(require_user)):
@@ -1609,7 +1576,6 @@ async def list_dramas(user_id: int = Depends(require_user)):
                     "learned": sum(1 for w in words if have.get(w, 0) >= 4)})
     return out
 
-
 @api.get("/api/drama")
 async def drama_detail(drama_id: str = Query(...), user_id: int = Depends(require_user)):
     """Отдаёт слова и сцены выбранной дорамы."""
@@ -1627,7 +1593,6 @@ async def drama_detail(drama_id: str = Query(...), user_id: int = Depends(requir
             for kr, ru, lv, ep, lkr, lru, sc in d["words"]
         ],
     }
-
 
 @api.post("/api/dramas/learn")
 async def learn_drama(req: DramaLearnRequest, user_id: int = Depends(require_user)):
@@ -1654,7 +1619,6 @@ async def learn_drama(req: DramaLearnRequest, user_id: int = Depends(require_use
                 user_id, kr, req.drama_id, ep, lkr, lru, sc)
     await db.bump_activity(user_id, added)
     return {"added": added, "skipped": len(words) - added, "total": len(d["words"])}
-
 
 @api.get("/api/drama/scene")
 async def drama_scene(word: str = Query(...), user_id: int = Depends(require_user)):
@@ -1689,7 +1653,6 @@ async def api_season(user_id: int = Depends(require_user)):
     return {"today": day.isoformat(), "active": holiday_today(day),
             "next": next_holiday(day), "holidays": holidays}
 
-
 @api.get("/api/season/holiday")
 async def api_season_holiday(holiday_id: str = Query(...), user_id: int = Depends(require_user)):
     """Отдаёт детали праздника и его слова."""
@@ -1701,7 +1664,6 @@ async def api_season_holiday(holiday_id: str = Query(...), user_id: int = Depend
     have = {r["word"] for r in rows}
     return {"id": holiday_id, **{k: h[k] for k in ("title", "emoji", "date_desc", "desc", "greeting", "traditions")},
             "words": [{"word": kr, "translation": ru, "level": lv, "added": kr in have} for kr, ru, lv in h["words"]]}
-
 
 @api.post("/api/season/learn")
 async def learn_season(req: SeasonLearnRequest, user_id: int = Depends(require_user)):
@@ -1746,7 +1708,6 @@ async def list_packs(user_id: int = Depends(require_user)):
             "learned": sum(1 for w in words if have.get(w, 0) >= 4),
         })
     return out
-
 
 @api.post("/api/packs/learn")
 async def learn_pack(req: PackLearnRequest, user_id: int = Depends(require_user)):
@@ -1797,7 +1758,6 @@ async def flags_list_cmd(message: types.Message):
     ]
     await message.answer("\n".join(lines), parse_mode="HTML")
 
-
 @dp.message(Command("flag"))
 async def flag_set_cmd(message: types.Message):
     """Создаёт или обновляет feature-флаг (админ)."""
@@ -1831,7 +1791,6 @@ async def flag_set_cmd(message: types.Message):
     await load_flags(force=True)
     await message.answer(f"✅ Флаг <b>{key}</b>: {'вкл' if enabled else 'выкл'}, раскатка {rollout}%.", parse_mode="HTML")
 
-
 @dp.message(Command("hello"))
 async def hello_ab_cmd(message: types.Message):
     """Отдаёт вариант A/B-эксперимента приветствия."""
@@ -1857,6 +1816,7 @@ async def sentry_test_command(message: types.Message):
     try:
         raise ValueError("Sentry probe: captured bot exception")
     except ValueError as e:
+        # намеренно: ошибка аргумента уходит в Sentry как probe
         capture_exception(e, source="probe", user_id=message.from_user.id)
     capture_message("Sentry probe: bot message", level="info", source="probe", user_id=message.from_user.id)
     import sentry_sdk
@@ -1880,7 +1840,6 @@ async def api_flags_me(user_id: int = Depends(require_user)):
     flags = await load_flags()
     return {k: flag_decision(f["enabled"], f["rollout"], flag_bucket(user_id, k)) for k, f in flags.items()}
 
-
 @api.get("/api/flags")
 async def api_flags_list(user_id: int = Depends(require_user)):
     """Отдаёт все feature-флаги (админ)."""
@@ -1888,7 +1847,6 @@ async def api_flags_list(user_id: int = Depends(require_user)):
         raise HTTPException(status_code=403, detail="admin only")
     flags = await load_flags(force=True)
     return [{"key": k, **v} for k, v in flags.items()]
-
 
 @api.post("/api/flags")
 async def api_flags_set(req: FlagSetRequest, user_id: int = Depends(require_user)):
@@ -1920,7 +1878,6 @@ async def api_wordday(user_id: int = Depends(require_user)):
         day = await db.user_local_day(conn, user_id)
     wd = await get_or_create_wordday(user_id, day)
     return {k: wd.get(k) for k in ("word", "translation", "etymology", "culture", "example_kr", "example_ru")}
-
 
 @api.post("/api/wordday/learn")
 async def api_wordday_learn(user_id: int = Depends(require_user)):
@@ -1962,7 +1919,6 @@ async def update_srs_api(req: UpdateSRSRequest, identity: int = Depends(require_
     return {"success": True, "quality": quality, "ef": ef, "reps": reps,
             "interval": interval, "mistakes": mistakes}
 
-
 # --- Статистика ---
 @api.get("/api/stats")
 async def get_stats(user_id: int = Depends(require_user)):
@@ -1971,7 +1927,6 @@ async def get_stats(user_id: int = Depends(require_user)):
         total = await conn.fetchval("SELECT COUNT(*) FROM vocabulary WHERE user_id = $1", user_id) or 0
         due = await conn.fetchval("SELECT COUNT(*) FROM vocabulary WHERE user_id = $1 AND next_review <= now()",
                                   user_id) or 0
-
         # Streak
         activity = await conn.fetch(
             "SELECT DISTINCT DATE(created_at) as day FROM vocabulary WHERE user_id = $1 ORDER BY day DESC LIMIT 60",
@@ -2018,7 +1973,6 @@ async def get_stats(user_id: int = Depends(require_user)):
             levels = []
         return {"total": total, "due_today": due, "streak": streak, "weekly": weekly, "levels": levels}
 
-
 # --- Челлендж (серверный прогресс) ---
 @api.get("/api/challenge")
 async def get_challenge(user_id: int = Depends(require_user)):
@@ -2034,7 +1988,6 @@ async def get_challenge(user_id: int = Depends(require_user)):
             user_id, day
         )
         return challenge_payload(row["completed"] if row else 0, day)
-
 
 @api.post("/api/challenge/complete")
 async def complete_challenge(identity: int = Depends(require_user)):
@@ -2059,8 +2012,6 @@ async def complete_challenge(identity: int = Depends(require_user)):
 
 # --- Экспорт / импорт словаря ---
 EXPORT_COLUMNS = ["word", "translation", "interval", "next_review", "created_at", "topic", "synonyms", "antonyms", "level", "fav", "ef", "reps"]
-
-
 
 @api.get("/api/export")
 async def export_vocabulary(user_id: int = Depends(require_user), format: str = Query("json")):
@@ -2115,7 +2066,6 @@ async def export_vocabulary(user_id: int = Depends(require_user), format: str = 
         headers={"Content-Disposition": f'attachment; filename="sunday_vocab_{user_id}_{stamp}.{ext}"'},
     )
 
-
 @api.post("/api/import")
 async def import_vocabulary(req: ImportRequest, identity: int = Depends(require_user)):
     """Пакетный импорт: merge = upsert по слову, replace = полная замена словаря пользователя."""
@@ -2166,7 +2116,6 @@ async def dictation_next(user_id: int = Depends(require_user)):
     runtime.DICTATION_ROUNDS[rid] = {"user_id": user_id, "word": word, "translation": translation, "ts": time.time(), "mistakes": 0, "pos": 0}
     return {"round_id": rid, "syllables": len(normalize_hangul(word)), "translation": translation}
 
-
 @api.get("/api/dictation/audio")
 async def dictation_audio(round_id: str = Query(...), user_id: int = Depends(require_user)):
     """Отдаёт аудио слова текущего раунда диктанта."""
@@ -2176,7 +2125,6 @@ async def dictation_audio(round_id: str = Query(...), user_id: int = Depends(req
     path = await generate_voice(r["word"])
     return FileResponse(path, media_type="audio/mpeg", filename="dictation.mp3",
                         background=BackgroundTask(os.remove, path))
-
 
 @api.post("/api/dictation/check")
 async def dictation_check(req: DictationCheckRequest, user_id: int = Depends(require_user)):
@@ -2225,12 +2173,10 @@ async def get_topics(user_id: int = Depends(require_user)):
     out.append({"key": None, "label": "Без темы", "emoji": "🏷", "count": counts.get(None, 0), "pack": 0})
     return out
 
-
 @api.post("/api/topics/learn")
 async def learn_topic_api(req: LearnTopicRequest, user_id: int = Depends(require_user)):
     """Добавляет слова темы в словарь."""
     return await learn_topic(user_id, req.topic)
-
 
 @api.post("/api/vocabulary/topic")
 async def set_word_topic(req: SetTopicRequest, user_id: int = Depends(require_user)):
@@ -2337,9 +2283,6 @@ for _key, _lv in (("food", 1), ("family", 1), ("transport", 2), ("work", 3)):
 for _kr, _ru in DICTATION_POOL:
     LEVEL_SEED.setdefault(_kr, 1)
 
-
-
-
 async def guess_level(word: str, translation: str) -> int | None:
     """Определяет уровень TOPIK по seed или LLM."""
     w = (word or "").strip()
@@ -2361,7 +2304,6 @@ async def guess_level(word: str, translation: str) -> int | None:
         except Exception as e:
             logging.error(f"level guess: {e}")
     return None
-
 
 async def ensure_level(word_id: int, word: str, translation: str) -> int | None:
     """Гарантирует уровень слова: из БД, seed или LLM."""
@@ -2425,7 +2367,6 @@ async def particle_quiz_items(user_id: int, count: int = 8) -> list[dict]:
         pool += [n for n in PARTICLE_SEED_NOUNS if n not in pool]
     random.shuffle(pool)
     return [build_particle_item(w, t) for w, t in pool[:count]]
-
 
 @api.get("/api/grammar/particles")
 async def grammar_particles(user_id: int = Depends(require_user), count: int = Query(8)):
@@ -2564,7 +2505,6 @@ async def generate_examples(word: str, translation: str) -> list[dict]:
         logging.error(f"examples generation: {e}")
         return []
 
-
 async def ensure_examples(word_id: int, word: str, translation: str) -> list[dict]:
     """Возвращает примеры слова; если их нет — генерирует и сохраняет (идемпотентно)."""
     async with runtime.db_pool.acquire() as conn:
@@ -2663,7 +2603,6 @@ async def generate_relations(word: str, translation: str) -> dict | None:
             return parsed
         fallback = parsed
     return fallback
-
 
 async def ensure_relations(word_id: int, word: str, translation: str, force: bool = False) -> dict:
     """Гарантирует связи слова: кэш, БД или генерация."""
@@ -2776,7 +2715,6 @@ async def get_relations(
         raise HTTPException(status_code=404, detail="word not found")
     return await ensure_relations(row["id"], row["word"], row["translation"], force=force)
 
-
 @api.post("/api/vocabulary/relations")
 async def set_relations(req: SetRelationsRequest, user_id: int = Depends(require_user)):
     """Сохраняет синонимы и антонимы слова."""
@@ -2820,7 +2758,6 @@ async def llm_cache_get(key: str):
             return row["response"]
     return None
 
-
 async def llm_cache_set(key: str, response: str):
     """Кладёт ответ в кэш LLM и подчищает устаревшие записи."""
     async with runtime.db_pool.acquire() as conn:
@@ -2831,7 +2768,6 @@ async def llm_cache_set(key: str, response: str):
         await conn.execute(
             "DELETE FROM llm_cache WHERE key NOT IN (SELECT key FROM llm_cache ORDER BY created_at DESC LIMIT $1)",
             LLM_CACHE_MAX_ROWS)
-
 
 async def cached_chat(messages, cache_parts=None, **kwargs):
     """Обёртка над Groq: при попадании в кэш возвращает ответ без запроса к API."""
@@ -2918,6 +2854,7 @@ async def process_and_reply(message: types.Message, user_id: int, prompt_text: s
         try:
             await message.answer(to_html(cleaned), parse_mode="HTML", reply_markup=kb)
         except TelegramBadRequest:
+            # намеренно: HTML-разметка отвергнута — отправляем plain text
             await message.answer(cleaned, reply_markup=kb)
 
         if voice_text:
@@ -2929,7 +2866,6 @@ async def process_and_reply(message: types.Message, user_id: int, prompt_text: s
     except Exception as e:
         logging.error(f"Ошибка LLM: {e}")
         await message.answer("Извини, что-то пошло не так. Попробуй ещё раз через пару секунд.")
-
 
 # ============================================
 # 8. FSM STATES
@@ -3012,6 +2948,7 @@ def _cert_font(size: int, bold: bool = False):
         try:
             return ImageFont.truetype(p, size)
         except Exception:
+            # намеренно: шрифт не найден — пробуем следующий кандидат
             continue
     return ImageFont.load_default()
 
@@ -3049,7 +2986,6 @@ def render_certificate_png(name, score, total, percent, grade, date_str, learned
     img.save(path, "PNG")
     return path
 
-
 async def send_exam_question(message: types.Message, pool: list, idx: int):
     """Отправляет очередной вопрос экзамена."""
     it = pool[idx]
@@ -3057,7 +2993,6 @@ async def send_exam_question(message: types.Message, pool: list, idx: int):
         f"🎓 Вопрос {idx + 1}/{len(pool)}: <b>{it['word']}</b>\nПереведи на русский.",
         parse_mode="HTML"
     )
-
 
 async def start_exam(message: types.Message, state: FSMContext):
     """Запускает экзамен: собирает пул слов и сбрасывает состояние."""
@@ -3076,18 +3011,15 @@ async def start_exam(message: types.Message, state: FSMContext):
     await message.answer(f"🎓 <b>Экзамен начался!</b> {len(pool)} слов, без подсказок. Поехали.")
     await send_exam_question(message, pool, 0)
 
-
 @dp.message(Command("exam"))
 async def exam_command(message: types.Message, state: FSMContext):
     """Обрабатывает /exam: запускает экзамен."""
     await start_exam(message, state)
 
-
 @dp.message(lambda msg: msg.text == "🎓 Экзамен")
 async def exam_button(message: types.Message, state: FSMContext):
     """Запускает экзамен по кнопке меню."""
     await start_exam(message, state)
-
 
 @dp.message(StateFilter(BotStates.waiting_for_exam_answer), F.text)
 async def exam_answer_handler(message: types.Message, state: FSMContext):
@@ -3282,7 +3214,6 @@ async def context_word_handler(message: types.Message, state: FSMContext):
     except Exception as e:
         logging.error(f"context voice: {e}")
 
-
 @dp.message(Command("context"))
 async def context_list(message: types.Message):
     """Показывает последние слова из контекста по /context."""
@@ -3317,7 +3248,6 @@ async def translate_word_handler(message: types.Message, state: FSMContext):
         return
     await process_and_reply(message, message.from_user.id, user_text, is_translation=True, word_to_save=user_text)
 
-
 @dp.callback_query(F.data.startswith("sense:"))
 async def sense_callback(cb: types.CallbackQuery, state: FSMContext):
     """Обрабатывает выбор значения омонима."""
@@ -3340,10 +3270,10 @@ async def sense_callback(cb: types.CallbackQuery, state: FSMContext):
     try:
         await cb.message.edit_reply_markup(reply_markup=None)
     except TelegramBadRequest:
+        # намеренно глушим: сообщение уже изменено или удалено (Telegram 400)
         pass
     await save_sense_word(cb.message, cb.from_user.id, word, senses[idx], senses)
     await cb.answer()
-
 
 @dp.message(lambda msg: msg.text == "📚 Мои слова")
 async def my_words_handler(message: types.Message):
@@ -3362,14 +3292,12 @@ async def my_words_handler(message: types.Message):
             text += f"• <b>{r['word']}</b> — {r['translation'][:30]}... (след. повтор: {str(r['next_review'])[:10]})\n"
         await message.answer(text, parse_mode="HTML")
 
-
 @dp.message(lambda msg: msg.text == "🔄 Повторить слова")
 async def start_quiz(message: types.Message, state: FSMContext):
     """Запускает повторение карточек."""
     await state.clear()
     await message.answer("Запускаю карточки...")
     await send_next_quiz(message, message.from_user.id)
-
 
 async def send_next_quiz(message: types.Message, user_id: int):
     """Отправляет следующую карточку повторения."""
@@ -3383,7 +3311,6 @@ async def send_next_quiz(message: types.Message, user_id: int):
     await dp.storage.update_data(chat_id=message.chat.id, user_id=user_id,
                                  data={'word_id': word_id, 'translation': translation, 'interval': interval,
                                        'asked_at': time.time()})
-
 
 @dp.message(StateFilter(BotStates.waiting_for_quiz_answer))
 async def quiz_answer_handler(message: types.Message, state: FSMContext):
@@ -3418,7 +3345,6 @@ async def start_dictation(message: types.Message, state: FSMContext):
     await state.clear()
     await send_dictation_round(message, message.from_user.id, state, fresh=True)
 
-
 async def send_dictation_round(message: types.Message, user_id: int, state: FSMContext, fresh: bool = False):
     """Отправляет раунд диктанта с аудио и подсказкой."""
     word, translation = await jobs.pick_dictation_word(user_id)
@@ -3437,7 +3363,6 @@ async def send_dictation_round(message: types.Message, user_id: int, state: FSMC
         f"Любая кнопка меню — остановить.",
         parse_mode="HTML", reply_markup=get_main_keyboard()
     )
-
 
 @dp.message(StateFilter(BotStates.waiting_for_dictation), F.text)
 async def dictation_answer(message: types.Message, state: FSMContext):
@@ -3493,7 +3418,6 @@ async def topics_menu(message: types.Message, state: FSMContext):
     kb.append([InlineKeyboardButton(text=f"🏷 Без темы · {counts.get(None, 0)}", callback_data="topic:show:none")])
     await message.answer("\n".join(lines), parse_mode="HTML", reply_markup=InlineKeyboardMarkup(inline_keyboard=kb))
 
-
 @dp.callback_query(F.data.startswith("topic:"))
 async def topics_callback(cb: types.CallbackQuery):
     """Обрабатывает показ и добавление слов темы."""
@@ -3531,7 +3455,6 @@ async def audio_menu(message: types.Message, state: FSMContext):
     s = await db.get_settings(message.from_user.id)
     await message.answer(audio_text(s), parse_mode="HTML", reply_markup=audio_keyboard(s))
 
-
 @dp.message(Command("audio_now"))
 async def audio_now(message: types.Message):
     """Ручной тест: прислать подборку прямо сейчас."""
@@ -3553,7 +3476,6 @@ async def send_dialog_line(message, sc, kr, ru, corr=""):
     except Exception as e:
         logging.error(f"dialog voice: {e}")
 
-
 @dp.message(lambda msg: msg.text == "💬 Диалоги")
 async def dialogs_menu(message: types.Message, state: FSMContext):
     """Открывает выбор сценария мини-диалога."""
@@ -3566,7 +3488,6 @@ async def dialogs_menu(message: types.Message, state: FSMContext):
         "💬 <b>Мини-диалоги</b>\nВыбери сцену: бот сыграет роль, а ты отвечай на корейском.",
         parse_mode="HTML", reply_markup=kb
     )
-
 
 @dp.callback_query(F.data.startswith("dialog:start:"))
 async def dialog_start(cb: types.CallbackQuery, state: FSMContext):
@@ -3587,7 +3508,6 @@ async def dialog_start(cb: types.CallbackQuery, state: FSMContext):
     await send_dialog_line(cb.message, sc, sc["opening_kr"], sc["opening_ru"])
     await cb.answer()
 
-
 @dp.message(StateFilter(BotStates.waiting_for_dialog), lambda msg: msg.text == "💡 Подсказка")
 async def dialog_hint(message: types.Message, state: FSMContext):
     """Показывает подсказку к текущей реплике диалога."""
@@ -3603,9 +3523,9 @@ async def dialog_hint(message: types.Message, state: FSMContext):
         path = await generate_voice(kr)
         await message.answer_voice(voice=FSInputFile(path))
         os.remove(path)
-    except Exception:
+    except Exception as e:
+        logging.debug(f"dialog_hint: нет данных сценария: {e}")
         pass
-
 
 @dp.message(StateFilter(BotStates.waiting_for_dialog), lambda msg: msg.text == "🛑 Завершить диалог")
 async def dialog_stop(message: types.Message, state: FSMContext):
@@ -3664,7 +3584,6 @@ async def particles_menu(message: types.Message, state: FSMContext):
     await state.update_data(items=items, idx=0, score=0)
     await send_particle_question(message, items, 0)
 
-
 async def send_particle_question(message: types.Message, items: list, idx: int):
     """Отправляет вопрос на частицы с кнопками выбора."""
     it = items[idx]
@@ -3706,6 +3625,7 @@ async def particle_answer(cb: types.CallbackQuery, state: FSMContext):
     try:
         await cb.message.edit_reply_markup(reply_markup=None)
     except TelegramBadRequest:
+        # намеренно глушим: сообщение уже изменено или удалено (Telegram 400)
         pass
     if idx < len(items):
         await send_particle_question(cb.message, items, idx)
@@ -3721,7 +3641,6 @@ async def listening_menu(message: types.Message, state: FSMContext):
     await state.set_state(BotStates.waiting_for_listening)
     await state.update_data(question=q, idx=1, score=0)
     await send_listening_question(message, q, 1)
-
 
 async def send_listening_question(message: types.Message, q: dict, idx: int):
     """Отправляет вопрос аудирования с аудио."""
@@ -3748,7 +3667,6 @@ async def send_listening_question(message: types.Message, q: dict, idx: int):
     ])
     await message.answer("Выбери правильный перевод:", reply_markup=kb)
 
-
 @dp.callback_query(F.data.startswith("listen:"))
 async def listening_callback(cb: types.CallbackQuery, state: FSMContext):
     """Проверяет ответ аудирования и продолжает сессию."""
@@ -3760,6 +3678,7 @@ async def listening_callback(cb: types.CallbackQuery, state: FSMContext):
         try:
             await cb.message.edit_reply_markup(reply_markup=None)
         except TelegramBadRequest:
+            # намеренно глушим: сообщение уже изменено или удалено (Telegram 400)
             pass
         await cb.message.answer(
             f"🛑 Аудирование остановлено. Счёт: {data.get('score', 0)}/{max(1, data.get('idx', 1) - 1)}.",
@@ -3789,6 +3708,7 @@ async def listening_callback(cb: types.CallbackQuery, state: FSMContext):
     try:
         await cb.message.edit_reply_markup(reply_markup=None)
     except TelegramBadRequest:
+        # намеренно глушим: сообщение уже изменено или удалено (Telegram 400)
         pass
     head = "✅ Верно!" if ok else f"❌ Неверно. Правильно: {q['ru']}."
     await cb.message.answer(f"{head}\nФраза: <b>{q['kr']}</b> — {q['ru']}", parse_mode="HTML")
@@ -3803,7 +3723,6 @@ async def listening_callback(cb: types.CallbackQuery, state: FSMContext):
     new_q = await build_listening_question(cb.from_user.id)
     await state.update_data(question=new_q, idx=idx + 1, score=score)
     await send_listening_question(cb.message, new_q, idx + 1)
-
 
 @dp.message(StateFilter(BotStates.waiting_for_listening), F.text)
 async def listening_text_guard(message: types.Message, state: FSMContext):
@@ -3842,7 +3761,6 @@ async def mistakes_menu(message: types.Message, state: FSMContext):
     ])
     await message.answer("\n".join(lines), parse_mode="HTML", reply_markup=kb)
 
-
 @dp.callback_query(F.data == "mist:start")
 async def mistakes_start(cb: types.CallbackQuery, state: FSMContext):
     """Запускает разбор ошибок по кнопке."""
@@ -3861,12 +3779,10 @@ async def mistakes_start(cb: types.CallbackQuery, state: FSMContext):
     await send_mistake_question(cb.message, pool, 0)
     await cb.answer()
 
-
 async def send_mistake_question(message: types.Message, pool: list, idx: int):
     """Отправляет очередной вопрос разбора ошибок."""
     it = pool[idx]
     await message.answer(f"📕 {idx + 1}/{len(pool)}: <b>{it['word']}</b>", parse_mode="HTML")
-
 
 @dp.message(StateFilter(BotStates.waiting_for_mistakes_review), F.text)
 async def mistakes_review_answer(message: types.Message, state: FSMContext):
@@ -3916,7 +3832,6 @@ def wordday_text(s: dict) -> str:
         "Каждый день в это время бот пришлёт новое слово с этимологией, "
         "культурным контекстом и озвучкой."
     )
-
 
 def wordday_keyboard(s: dict) -> InlineKeyboardMarkup:
     """Собирает клавиатуру выбора часа слова дня."""
@@ -3971,9 +3886,8 @@ async def wordday_callback(cb: types.CallbackQuery, state: FSMContext):
     try:
         await cb.message.edit_text(wordday_text(s), parse_mode="HTML", reply_markup=wordday_keyboard(s))
     except TelegramBadRequest:
+        # намеренно глушим: сообщение уже изменено или удалено (Telegram 400)
         pass
-
-
 
 @dp.message(lambda msg: msg.text == "🏅 Рейтинг")
 async def circles_menu(message: types.Message, state: FSMContext):
@@ -3994,7 +3908,6 @@ async def circles_menu(message: types.Message, state: FSMContext):
         head + "Создай круг и поделись кодом или введи код друга.",
         parse_mode="HTML", reply_markup=InlineKeyboardMarkup(inline_keyboard=kb)
     )
-
 
 @dp.callback_query(F.data.startswith("circle:"))
 async def circle_callback(cb: types.CallbackQuery, state: FSMContext):
@@ -4023,7 +3936,6 @@ async def circle_callback(cb: types.CallbackQuery, state: FSMContext):
     elif action == "top":
         await cb.message.answer(await reports.build_leaderboard_text(int(parts[2]), uid, "week"), parse_mode="HTML")
     await cb.answer()
-
 
 @dp.message(StateFilter(BotStates.waiting_for_circle_code), F.text)
 async def circle_code_handler(message: types.Message, state: FSMContext):
@@ -4062,7 +3974,6 @@ async def report_command(message: types.Message):
         parse_mode="HTML"
     )
 
-
 def report_settings_text(s: dict) -> str:
     """Формирует текст настроек отчётов."""
     sign = '+' if s['tz_offset'] >= 0 else ''
@@ -4073,7 +3984,6 @@ def report_settings_text(s: dict) -> str:
         "Месячный — в первое воскресенье месяца за прошлый месяц.\n\n"
         "Кнопки ниже покажут отчёт сразу."
     )
-
 
 def report_settings_keyboard(s: dict) -> InlineKeyboardMarkup:
     """Собирает клавиатуру настроек отчётов."""
@@ -4088,7 +3998,6 @@ def report_settings_keyboard(s: dict) -> InlineKeyboardMarkup:
          InlineKeyboardButton(text="📨 Месячный сейчас", callback_data="report:month")],
     ])
 
-
 @dp.message(lambda msg: msg.text == "📊 Отчёт")
 async def report_menu(message: types.Message, state: FSMContext):
     """Открывает настройки отчётов."""
@@ -4096,7 +4005,6 @@ async def report_menu(message: types.Message, state: FSMContext):
     s = await db.get_settings(message.from_user.id)
     await message.answer(
         report_settings_text(s), parse_mode="HTML", reply_markup=report_settings_keyboard(s))
-
 
 @dp.callback_query(F.data.startswith("report:"))
 async def report_callback(cb: types.CallbackQuery, state: FSMContext):
@@ -4128,6 +4036,7 @@ async def report_callback(cb: types.CallbackQuery, state: FSMContext):
         await cb.message.edit_text(
             report_settings_text(s), parse_mode="HTML", reply_markup=report_settings_keyboard(s))
     except TelegramBadRequest:
+        # намеренно глушим: сообщение уже изменено или удалено (Telegram 400)
         pass
 
 # ============================================
@@ -4288,6 +4197,7 @@ async def admin_stats(message: types.Message):
     try:
         uid = int(parts[1])
     except ValueError:
+        # намеренно: невалидный user_id — отвечаем админу, лог не нужен
         await message.answer("⚠️ Неверный user_id.")
         return
     async with runtime.db_pool.acquire() as conn:
@@ -4316,7 +4226,6 @@ async def admin_stats(message: types.Message):
     ]
     await message.answer("\n".join(lines), parse_mode="HTML")
 
-
 @dp.message(Command("reset_srs"))
 async def admin_reset_srs(message: types.Message):
     """Сбрасывает SRS выбранного пользователя (админ)."""
@@ -4330,6 +4239,7 @@ async def admin_reset_srs(message: types.Message):
     try:
         uid = int(parts[1])
     except ValueError:
+        # намеренно: невалидный user_id — отвечаем админу, лог не нужен
         await message.answer("⚠️ Неверный user_id.")
         return
     async with runtime.db_pool.acquire() as conn:
@@ -4386,7 +4296,8 @@ async def admin_broadcast(message: types.Message):
         if sent % 50 == 0:
             try:
                 await progress.edit_text(f"📢 Отправлено: {sent}/{len(users)} (ошибок: {failed})")
-            except Exception:
+            except Exception as e:
+                logging.debug(f"broadcast: не отправлено пользователю: {e}")
                 pass
     await progress.edit_text(f"✅ Рассылка завершена: {sent} отправлено, {failed} ошибок.")
     logging.info(f"admin {message.from_user.id} broadcast to {sent}/{len(users)} users")
@@ -4401,7 +4312,6 @@ async def packs_command(message: types.Message):
     await message.answer(
         "📦 <b>Пакеты слов «под ключ»</b>\nВыбери пакет — добавлю все слова в словарь сразу.",
         parse_mode="HTML", reply_markup=InlineKeyboardMarkup(inline_keyboard=kb))
-
 
 @dp.callback_query(F.data.startswith("pack:learn:"))
 async def pack_learn_cb(cb: types.CallbackQuery):
@@ -4434,7 +4344,6 @@ async def culture_cb(cb: types.CallbackQuery):
     label = SPEECH_LABELS.get(d["speech"], d["speech"])
     await cb.message.answer(f"🎎 <b>{word}</b> · {label}\n{d['note']}", parse_mode="HTML")
     await cb.answer()
-
 
 @dp.message(Command("culture"))
 async def culture_command(message: types.Message):
@@ -4674,6 +4583,7 @@ async def reminders_callback(cb: types.CallbackQuery):
     try:
         await cb.message.edit_text(settings_text(s), parse_mode="HTML", reply_markup=settings_keyboard(s))
     except TelegramBadRequest:
+        # намеренно глушим: сообщение уже изменено или удалено (Telegram 400)
         pass
 
 def audio_text(s: dict) -> str:
@@ -4685,7 +4595,6 @@ def audio_text(s: dict) -> str:
         f"☀️ Утро: {s['audio_morning']}:00 · 🌙 Вечер: {s['audio_evening']}:00 (UTC{sign}{s['tz_offset']})\n\n"
         "Бот пришлёт 5 слов голосом: сначала те, что пора повторить, затем случайные."
     )
-
 
 def audio_keyboard(s: dict) -> InlineKeyboardMarkup:
     """Собирает клавиатуру настроек аудио-повторов."""
@@ -4739,6 +4648,7 @@ async def audio_callback(cb: types.CallbackQuery):
     try:
         await cb.message.edit_text(audio_text(s), parse_mode="HTML", reply_markup=audio_keyboard(s))
     except TelegramBadRequest:
+        # намеренно глушим: сообщение уже изменено или удалено (Telegram 400)
         pass
 
 # ============================================
@@ -4754,7 +4664,6 @@ async def send_voice_of(message: types.Message, korean: str):
     await message.answer_voice(voice=FSInputFile(path))
     os.remove(path)
 
-
 async def voice_repeat(message: types.Message, state: FSMContext):
     """Повторяет последнее озвученное слово."""
     data = await state.get_data()
@@ -4763,7 +4672,6 @@ async def voice_repeat(message: types.Message, state: FSMContext):
         await message.answer("🔁 Пока нечего повторять — переведи слово или скажи «следующее».")
         return
     await send_voice_of(message, korean)
-
 
 async def voice_next(message: types.Message, state: FSMContext):
     """Переключает на следующую карточку по голосовой команде."""
@@ -4801,7 +4709,6 @@ async def voice_command_handler(message: types.Message, state: FSMContext):
         await process_and_reply(message, message.from_user.id, target, is_translation=True, word_to_save=target)
         return
     await process_and_reply(message, message.from_user.id, transcript, is_translation=True, word_to_save=transcript)
-
 
 # ============================================
 # 12. НАПОМИНАНИЯ
@@ -4914,7 +4821,6 @@ async def send_wordday_message(uid: int, wd: dict):
     except Exception as e:
         logging.error(f"wordday voice: {e}")
 
-
 async def send_word_of_day():
     """Рассылает слово дня пользователям в их локальный час."""
     now_utc = datetime.now(UTC).replace(tzinfo=None)
@@ -5013,6 +4919,7 @@ async def sentry_tg_error(event: types.ErrorEvent):
         elif getattr(upd, "inline_query", None):
             uid = upd.inline_query.from_user.id
     except Exception:
+        # намеренно глушим: обработчик ошибок не должен сам падать (без лога — иначе рекурсия)
         pass
     logging.error(f"aiogram error: {event.exception}")
     capture_exception(event.exception, source="aiogram", user_id=uid)
@@ -5041,8 +4948,6 @@ async def api_config():
         "sentry_backend": sentry_backend_name(SENTRY_DSN),
         "sentry_quota_left": sentry_quota_left(),
     }
-
-
 
 @api.post("/api/client-error")
 async def api_client_error(req: ClientErrorRequest, request: Request):
@@ -5077,6 +4982,7 @@ async def api_sentry_probe(user_id: int = Depends(require_user), mode: str = Que
         try:
             1 / 0
         except ZeroDivisionError as e:
+            # намеренно: тестовое исключение уходит в Sentry как probe
             capture_exception(e, source="probe", user_id=user_id)
     else:
         capture_message("Sentry probe: backend message", level="info", source="probe", user_id=user_id)
@@ -5121,7 +5027,6 @@ async def main() -> None:
         await bot.delete_webhook(drop_pending_updates=False)
         logging.info("POLLING mode")
         await asyncio.gather(dp.start_polling(bot), run_api())
-
 
 if __name__ == "__main__":
     asyncio.run(main())

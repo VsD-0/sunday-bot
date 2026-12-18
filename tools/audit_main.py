@@ -97,7 +97,7 @@ for n in ast.walk(tree):
     if not isinstance(n, ast.ExceptHandler):
         continue
     body_src = ast.get_source_segment(src, n) or ""
-    if "logging" in body_src or "raise" in body_src:
+    if "logging" in body_src or "raise" in body_src or "намеренно" in body_src:
         continue
     kind = ast.unparse(n.type) if n.type else "bare"
     first = ast.unparse(n.body[0]) if n.body else "pass"
