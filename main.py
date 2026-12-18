@@ -214,6 +214,7 @@ METRICS_TOKEN = settings.metrics_token
 MODEL_NAME = settings.model_name
 PORT = settings.port
 RENDER_COMMIT = settings.render_git_commit
+
 # --- Временные окна и лимиты ---
 SESSION_CACHE_TTL = 600        # кэш сессии в памяти, секунд
 RATE_PRUNE_WINDOW = 120        # окно очистки rate-limit, секунд
@@ -1105,6 +1106,7 @@ async def get_mistakes(user_id: int = Depends(require_user)):
 
 # --- Сравнение произношения с носителем ---
 async def transcribe_bytes(data: bytes, filename: str, language: str | None = "ko") -> str:
+    """Распознаёт речь через Groq Whisper; при ошибке возвращает пустую строку."""
     try:
         kwargs = {"model": "whisper-large-v3", "file": (filename, data, "audio/webm")}
         if language:
@@ -1132,30 +1134,11 @@ async def pronunciation_compare(
         "accuracy": syllable_accuracy(target, transcript),
     }
 
-# --- Тепловая карта активности ---
-
-
-# --- Недельный / месячный отчёт ---
-
-
-
-
-
-# --- Прогноз достижения цели ---
-
-
-
-
-
-
-
 # --- Трекинг времени обучения ---
 SESSION_GAP = timedelta(minutes=10)
 
-
-
-
 async def session_beat(user_id: int, platform: str):
+    """Создаёт или продлевает сессию обучения по heartbeat."""
     now = datetime.now(UTC)
     async with runtime.db_pool.acquire() as conn:
         row = await conn.fetchrow(
@@ -1184,6 +1167,7 @@ async def session_beat(user_id: int, platform: str):
 
 @dp.update.outer_middleware()
 async def session_middleware(handler, event, data):
+    """Прокидывает user_id в контекст логов для каждого апдейта бота."""
     uid = getattr(getattr(event, "from_user", None), "id", None)
     if uid:
         user_id_var.set(uid)
@@ -1297,10 +1281,8 @@ ACHIEVEMENTS = {
                         "desc": "Пройдите 10 диктантов на отлично", "target": 10, "compute": _val_perfect},
 }
 
-
-
-
 async def evaluate_achievements(user_id: int) -> list[dict]:
+    """Считает прогресс достижений и открывает новые."""
     async with runtime.db_pool.acquire() as conn:
         owned = {r["key"]: r["unlocked_at"] for r in await conn.fetch(
             "SELECT key, unlocked_at FROM achievements WHERE user_id=$1", user_id)}
@@ -1332,13 +1314,6 @@ async def evaluate_achievements(user_id: int) -> list[dict]:
         except Exception as e:
             logging.error(f"achievement notify: {e}")
     return results
-
-# --- Рейтинг среди друзей ---
-
-
-
-
-
 
 @api.post("/api/circles/create")
 async def circles_create(req: CircleCreateRequest, user_id: int = Depends(require_user)):
@@ -1550,9 +1525,8 @@ async def telegram_webhook(request: Request):
 # ============================================
 # КУЛЬТУРНЫЕ ЗАМЕТКИ (этикет, уровни вежливости)
 # ============================================
-
-
 async def get_culture(word: str) -> dict:
+    """Возвращает культурную справку: seed, кэш или LLM."""
     w = (word or "").strip()
     if w in CULTURE_SEED:
         speech, note = CULTURE_SEED[w]
@@ -2305,6 +2279,7 @@ for _k, _t in TOPICS.items():
 
 
 async def learn_topic(user_id: int, topic: str) -> dict:
+    """Добавляет слова темы в словарь пользователя."""
     if topic not in TOPICS:
         raise HTTPException(status_code=400, detail="unknown topic")
     words = TOPICS[topic]["words"]
@@ -2366,6 +2341,7 @@ for _kr, _ru in DICTATION_POOL:
 
 
 async def guess_level(word: str, translation: str) -> int | None:
+    """Определяет уровень TOPIK по seed или LLM."""
     w = (word or "").strip()
     if w in LEVEL_SEED:
         return LEVEL_SEED[w]
@@ -2388,6 +2364,7 @@ async def guess_level(word: str, translation: str) -> int | None:
 
 
 async def ensure_level(word_id: int, word: str, translation: str) -> int | None:
+    """Гарантирует уровень слова: из БД, seed или LLM."""
     async with runtime.db_pool.acquire() as conn:
         row = await conn.fetchrow("SELECT level FROM vocabulary WHERE id=$1", word_id)
     if not row:
@@ -2404,6 +2381,7 @@ async def ensure_level(word_id: int, word: str, translation: str) -> int | None:
 # 4f. МИНИ-ДИАЛОГИ (ролевые сцены)
 # ============================================
 def get_dialog_keyboard():
+    """Собирает клавиатуру диалога: подсказка и завершение."""
     return ReplyKeyboardMarkup(
         keyboard=[[KeyboardButton(text="💡 Подсказка"), KeyboardButton(text="🛑 Завершить диалог")]],
         resize_keyboard=True
@@ -2414,6 +2392,7 @@ def get_dialog_keyboard():
 # ============================================
 LISTENING_QUESTIONS = 6
 async def build_listening_question(user_id: int) -> dict:
+    """Собирает вопрос аудирования с вариантами ответа."""
     async with runtime.db_pool.acquire() as conn:
         rows = await conn.fetch(
             "SELECT word, translation FROM vocabulary WHERE user_id=$1 ORDER BY random() LIMIT 30",
@@ -2428,20 +2407,14 @@ async def build_listening_question(user_id: int) -> dict:
 
 
 def get_listening_keyboard():
+    """Собирает клавиатуру аудирования: завершение."""
     return ReplyKeyboardMarkup(
         keyboard=[[KeyboardButton(text="🛑 Завершить аудирование")]],
         resize_keyboard=True
     )
 
-
-
-
-
-
-
-
-
 async def particle_quiz_items(user_id: int, count: int = 8) -> list[dict]:
+    """Готовит набор вопросов на частицы."""
     async with runtime.db_pool.acquire() as conn:
         rows = await conn.fetch(
             "SELECT word, translation FROM vocabulary WHERE user_id=$1 ORDER BY random() LIMIT $2",
@@ -2462,16 +2435,12 @@ async def grammar_particles(user_id: int = Depends(require_user), count: int = Q
 # ============================================
 # 4i. ОМОНИМЫ И МНОГОЗНАЧНЫЕ СЛОВА
 # ============================================
-
-
 def needs_sense_clarification(word: str, text: str) -> bool:
     """Слово многозначное и пользователь ещё не указал перевод кириллицей."""
     return bool(word) and word in HOMONYMS and not re.search(r"[а-яё]", (text or "").lower())
 
-
-
-
 async def save_sense_word(message, user_id: int, word: str, sense: dict, senses: list):
+    """Сохраняет слово с выбранным значением омонима."""
     topic = guess_topic(word, sense["ru"])
     seed_level = LEVEL_SEED.get(word)
     wid = await db.save_word(user_id, word, sense["ru"], topic, seed_level)
@@ -2524,10 +2493,8 @@ WORD_OF_DAY_POOL = [
     ("배려", "забота, внимание к другим"),
 ]
 
-
-
-
 async def generate_wordday(word: str, translation: str) -> dict:
+    """Генерирует карточку слова дня через LLM."""
     prompt = wordday_prompt(word, translation)
     try:
         raw = await cached_chat(
@@ -2541,8 +2508,8 @@ async def generate_wordday(word: str, translation: str) -> dict:
         logging.error(f"wordday generation: {e}")
         return parse_wordday_payload("")
 
-
 async def get_or_create_wordday(user_id: int, day: date) -> dict:
+    """Возвращает слово дня за дату, создавая при отсутствии."""
     async with runtime.db_pool.acquire() as conn:
         row = await conn.fetchrow(
             "SELECT * FROM word_of_day WHERE user_id=$1 AND day=$2", user_id, day
@@ -2582,10 +2549,8 @@ async def generate_voice(text: str) -> str:
 # --- Примеры предложений ---
 _examples_sem = asyncio.Semaphore(2)
 
-
-
-
 async def generate_examples(word: str, translation: str) -> list[dict]:
+    """Генерирует примеры употребления через LLM."""
     prompt = examples_prompt(word, translation)
     try:
         raw = await cached_chat(
@@ -2629,19 +2594,8 @@ async def ensure_examples(word_id: int, word: str, translation: str) -> list[dic
 _relations_sem = asyncio.Semaphore(2)
 
 def parse_senses_safe(value) -> list[dict]:
+    """Разбирает значения омонима через parse_senses."""
     return parse_senses(value)
-
-
-
-
-
-
-
-
-
-
-
-
 
 async def resolve_relation_translations(user_id: int, items: list[dict]) -> list[dict]:
     """Подставляет русские переводы: свой словарь → встроенные пакеты → один batch-запрос к LLM."""
@@ -2686,8 +2640,8 @@ async def resolve_relation_translations(user_id: int, items: list[dict]) -> list
             logging.error(f"relation translation: {e}")
     return items
 
-
 async def generate_relations(word: str, translation: str) -> dict | None:
+    """Генерирует синонимы и антонимы через LLM."""
     prompt = relations_prompt(word, translation)
     fallback = None
     for extra in ({"reasoning_effort": "low"}, {}):
@@ -2712,6 +2666,7 @@ async def generate_relations(word: str, translation: str) -> dict | None:
 
 
 async def ensure_relations(word_id: int, word: str, translation: str, force: bool = False) -> dict:
+    """Гарантирует связи слова: кэш, БД или генерация."""
     async with runtime.db_pool.acquire() as conn:
         row = await conn.fetchrow(
             "SELECT user_id, synonyms, antonyms FROM vocabulary WHERE id=$1", word_id
@@ -2854,10 +2809,8 @@ async def get_examples(word_id: int = Query(...), user_id: int = Depends(require
 LLM_CACHE_TTL_DAYS = 30
 LLM_CACHE_MAX_ROWS = 2000
 
-
-
-
 async def llm_cache_get(key: str):
+    """Достаёт ответ из кэша LLM и увеличивает счётчик обращений."""
     async with runtime.db_pool.acquire() as conn:
         row = await conn.fetchrow(
             "SELECT response FROM llm_cache WHERE key=$1 AND created_at >= now() - make_interval(days => $2)",
@@ -2869,6 +2822,7 @@ async def llm_cache_get(key: str):
 
 
 async def llm_cache_set(key: str, response: str):
+    """Кладёт ответ в кэш LLM и подчищает устаревшие записи."""
     async with runtime.db_pool.acquire() as conn:
         await conn.execute(
             """INSERT INTO llm_cache (key, response) VALUES ($1,$2)
@@ -2982,6 +2936,7 @@ async def process_and_reply(message: types.Message, user_id: int, prompt_text: s
 # ============================================
 class BotStates(StatesGroup):
     """FSM-состояния диалогов бота."""
+
     waiting_for_translation = State()
     waiting_for_quiz_answer = State()
     waiting_for_dictation = State()
@@ -2998,6 +2953,7 @@ class BotStates(StatesGroup):
 # 9. КЛАВИАТУРА
 # ============================================
 def get_main_keyboard():
+    """Собирает главную клавиатуру меню."""
     rows = [
         [KeyboardButton(text="📖 Перевод слова"), KeyboardButton(text="🗣 Объясни грамматику")],
         [KeyboardButton(text="💬 Диалоги"), KeyboardButton(text="🎲 Случайное слово")],
@@ -3012,7 +2968,6 @@ def get_main_keyboard():
     if MINI_APP_URL:
         rows.append([KeyboardButton(text="📱 Приложение", web_app=WebAppInfo(url=MINI_APP_URL))])
     return ReplyKeyboardMarkup(keyboard=rows, resize_keyboard=True)
-
 
 # ============================================
 # 10. ОБРАБОТЧИКИ КОМАНД И КНОПОК
@@ -3077,6 +3032,7 @@ def _cert_font(size: int, bold: bool = False):
 
 
 def render_certificate_png(name, score, total, percent, grade, date_str, learned, streak) -> str:
+    """Рисует PNG-сертификат экзамена и возвращает путь к файлу."""
     from PIL import Image, ImageDraw
     W, H = 1200, 850
     BG, GOLD, JADE, VERM, TEXT, HINT = (13, 18, 32), (245, 196, 81), (79, 209, 165), (232, 84, 75), (244, 237, 224), (147, 160, 192)
@@ -3111,6 +3067,7 @@ def render_certificate_png(name, score, total, percent, grade, date_str, learned
 
 
 async def send_exam_question(message: types.Message, pool: list, idx: int):
+    """Отправляет очередной вопрос экзамена."""
     it = pool[idx]
     await message.answer(
         f"🎓 Вопрос {idx + 1}/{len(pool)}: <b>{it['word']}</b>\nПереведи на русский.",
@@ -3119,6 +3076,7 @@ async def send_exam_question(message: types.Message, pool: list, idx: int):
 
 
 async def start_exam(message: types.Message, state: FSMContext):
+    """Запускает экзамен: собирает пул слов и сбрасывает состояние."""
     await state.clear()
     async with runtime.db_pool.acquire() as conn:
         rows = await conn.fetch(
@@ -3213,6 +3171,7 @@ async def exam_answer_handler(message: types.Message, state: FSMContext):
 # ГРУППОВОЙ РЕЖИМ (викторина в общем чате)
 # ============================================
 def group_leaderboard_lines(scores: dict) -> list:
+    """Формирует строки таблицы лидеров групповой викторины."""
     items = sorted(scores.items(), key=lambda kv: kv[1]["pts"], reverse=True)
     medals = ["🥇", "🥈", "🥉"]
     return [
@@ -3222,6 +3181,7 @@ def group_leaderboard_lines(scores: dict) -> list:
 
 
 async def send_group_question(message: types.Message, cid: int):
+    """Отправляет очередной вопрос групповой викторины."""
     g = runtime.GROUP_QUIZ[cid]
     it = g["pool"][g["idx"]]
     sent = await message.answer(
@@ -3238,6 +3198,7 @@ async def send_group_question(message: types.Message, cid: int):
 
 
 async def finish_group_quiz(message: types.Message, cid: int):
+    """Завершает групповую викторину и публикует итоги."""
     g = runtime.GROUP_QUIZ.pop(cid, None)
     if not g:
         return
@@ -3257,7 +3218,6 @@ async def finish_group_quiz(message: types.Message, cid: int):
                 uid, int(s["pts"]), 1 if uid == top_uid else 0
             )
             await db.bump_activity(uid)
-
 
 @dp.message(Command("kviz"))
 async def group_quiz_start(message: types.Message):
@@ -3420,6 +3380,7 @@ async def start_quiz(message: types.Message, state: FSMContext):
 
 
 async def send_next_quiz(message: types.Message, user_id: int):
+    """Отправляет следующую карточку повторения."""
     due_words = await db.get_due_words(user_id)
     if not due_words:
         await message.answer("🎉 На сегодня всё! Все слова повторены.", reply_markup=get_main_keyboard())
@@ -3465,6 +3426,7 @@ async def start_dictation(message: types.Message, state: FSMContext):
 
 
 async def send_dictation_round(message: types.Message, user_id: int, state: FSMContext, fresh: bool = False):
+    """Отправляет раунд диктанта с аудио и подсказкой."""
     word, translation = await jobs.pick_dictation_word(user_id)
     data = await state.get_data()
     score = 0 if fresh else data.get("score", 0)
@@ -3579,6 +3541,7 @@ async def audio_now(message: types.Message):
     await message.answer(f"🎧 Отправлено слов: {n}")
 
 async def send_dialog_line(message, sc, kr, ru, corr=""):
+    """Отправляет реплику диалога с переводом и правкой."""
     text = f"<b>{kr}</b>"
     if ru:
         text += f"\n{ru}"
@@ -3700,6 +3663,7 @@ async def particles_menu(message: types.Message, state: FSMContext):
 
 
 async def send_particle_question(message: types.Message, items: list, idx: int):
+    """Отправляет вопрос на частицы с кнопками выбора."""
     it = items[idx]
     kb = InlineKeyboardMarkup(inline_keyboard=[
         [InlineKeyboardButton(text=o, callback_data=f"particle:ans:{i}")]
@@ -3755,6 +3719,7 @@ async def listening_menu(message: types.Message, state: FSMContext):
 
 
 async def send_listening_question(message: types.Message, q: dict, idx: int):
+    """Отправляет вопрос аудирования с аудио."""
     try:
         path = await generate_voice(q["kr"])
         await message.answer_voice(
@@ -3889,6 +3854,7 @@ async def mistakes_start(cb: types.CallbackQuery, state: FSMContext):
 
 
 async def send_mistake_question(message: types.Message, pool: list, idx: int):
+    """Отправляет очередной вопрос разбора ошибок."""
     it = pool[idx]
     await message.answer(f"📕 {idx + 1}/{len(pool)}: <b>{it['word']}</b>", parse_mode="HTML")
 
@@ -3931,6 +3897,7 @@ async def mistakes_review_answer(message: types.Message, state: FSMContext):
         )
 
 def wordday_text(s: dict) -> str:
+    """Формирует текст настроек слова дня."""
     sign = '+' if s['tz_offset'] >= 0 else ''
     return (
         "🌅 <b>Слово дня</b>\n\n"
@@ -3942,6 +3909,7 @@ def wordday_text(s: dict) -> str:
 
 
 def wordday_keyboard(s: dict) -> InlineKeyboardMarkup:
+    """Собирает клавиатуру выбора часа слова дня."""
     hours = [7, 8, 9, 10, 12, 18, 20, 21]
     return InlineKeyboardMarkup(inline_keyboard=[
         [InlineKeyboardButton(
@@ -3954,7 +3922,6 @@ def wordday_keyboard(s: dict) -> InlineKeyboardMarkup:
         ) for h in hours],
         [InlineKeyboardButton(text="📖 Показать слово дня сейчас", callback_data="wordday:show")],
     ])
-
 
 @dp.message(lambda msg: msg.text == "🌅 Слово дня")
 async def wordday_menu(message: types.Message, state: FSMContext):
@@ -4081,6 +4048,7 @@ async def report_command(message: types.Message):
 
 
 def report_settings_text(s: dict) -> str:
+    """Формирует текст настроек отчётов."""
     sign = '+' if s['tz_offset'] >= 0 else ''
     return (
         "📊 <b>Недельный/месячный отчёт</b>\n\n"
@@ -4092,6 +4060,7 @@ def report_settings_text(s: dict) -> str:
 
 
 def report_settings_keyboard(s: dict) -> InlineKeyboardMarkup:
+    """Собирает клавиатуру настроек отчётов."""
     hours = [9, 12, 18, 20]
     return InlineKeyboardMarkup(inline_keyboard=[
         [InlineKeyboardButton(
@@ -4147,6 +4116,7 @@ async def report_callback(cb: types.CallbackQuery, state: FSMContext):
 # INLINE-РЕЖИМ (@sunday_vsd_bot слово в любом чате)
 # ============================================
 def verify_webhook_secret(header: str) -> bool:
+    """Сверяет секрет вебхука; при пустом секрете пропускает."""
     if not WEBHOOK_SECRET:
         return True
     return hmac.compare_digest(header or "", WEBHOOK_SECRET)
@@ -4159,6 +4129,7 @@ async def _safe_feed(update: types.Update):
         capture_exception(e, source="webhook")
 
 async def llm_inline(text: str, direction: str) -> str:
+    """Переводит текст для inline-режима через LLM."""
     prompt = inline_prompt(text, direction)
     try:
         return await cached_chat(
@@ -4170,8 +4141,8 @@ async def llm_inline(text: str, direction: str) -> str:
         logging.error(f"inline llm: {e}")
         return ""
 
-
 async def inline_translate(query: str):
+    """Переводит inline-запрос: seed, кэш или LLM."""
     q = query.strip()
     if not q:
         return None
@@ -4233,10 +4204,8 @@ for _k, _meta in TOPICS.items():
     TOPIC_ALIASES[_meta["label"].lower()] = _k
 TOPIC_ALIASES.update({"еда": "food", "семья": "family", "транспорт": "transport", "работа": "work"})
 
-
-
-
 async def send_random_word(message: types.Message, topic=None, level=None):
+    """Отправляет случайное слово с учётом фильтров темы и уровня."""
     async with runtime.db_pool.acquire() as conn:
         q = "SELECT word, translation, topic, level FROM vocabulary WHERE user_id=$1"
         args = [message.from_user.id]
@@ -4615,9 +4584,8 @@ async def chat_handler(message: types.Message, state: FSMContext) -> None:
 # ============================================
 # 10b. НАСТРОЙКИ УВЕДОМЛЕНИЙ
 # ============================================
-
-
 def settings_text(s: dict) -> str:
+    """Формирует текст настроек напоминаний."""
     sign = '+' if s['tz_offset'] >= 0 else ''
     return (
         "🔔 <b>Напоминания</b>\n\n"
@@ -4626,8 +4594,8 @@ def settings_text(s: dict) -> str:
         "Бот напишет, если есть слова для повторения или не пройден челлендж."
     )
 
-
 def settings_keyboard(s: dict) -> InlineKeyboardMarkup:
+    """Собирает клавиатуру настроек напоминаний."""
     hours = [9, 12, 15, 19, 21]
     sign = '+' if s['tz_offset'] >= 0 else ''
     return InlineKeyboardMarkup(inline_keyboard=[
@@ -4679,6 +4647,7 @@ async def reminders_callback(cb: types.CallbackQuery):
         pass
 
 def audio_text(s: dict) -> str:
+    """Формирует текст настроек аудио-повторов."""
     sign = '+' if s['tz_offset'] >= 0 else ''
     return (
         "🎧 <b>Аудио-повторы</b>\n\n"
@@ -4689,6 +4658,7 @@ def audio_text(s: dict) -> str:
 
 
 def audio_keyboard(s: dict) -> InlineKeyboardMarkup:
+    """Собирает клавиатуру настроек аудио-повторов."""
     morn = [7, 8, 9, 10]
     even = [18, 20, 21, 22]
     return InlineKeyboardMarkup(inline_keyboard=[
@@ -4747,6 +4717,7 @@ async def audio_callback(cb: types.CallbackQuery):
 # ГОЛОСОВЫЕ КОМАНДЫ («повтори», «следующее», «переведи»)
 # ============================================
 async def send_voice_of(message: types.Message, korean: str):
+    """Озвучивает слово и запоминает его для команды «повтори»."""
     runtime.LAST_VOICE[message.from_user.id] = korean
     path = await generate_voice(korean)
     await message.answer_voice(voice=FSInputFile(path))
@@ -4754,6 +4725,7 @@ async def send_voice_of(message: types.Message, korean: str):
 
 
 async def voice_repeat(message: types.Message, state: FSMContext):
+    """Повторяет последнее озвученное слово."""
     data = await state.get_data()
     korean = data.get("korean") or data.get("word") or runtime.LAST_VOICE.get(message.from_user.id)
     if not korean:
@@ -4763,6 +4735,7 @@ async def voice_repeat(message: types.Message, state: FSMContext):
 
 
 async def voice_next(message: types.Message, state: FSMContext):
+    """Переключает на следующую карточку по голосовой команде."""
     await send_next_quiz(message, message.from_user.id)
 
 @dp.message(F.voice)
@@ -4868,13 +4841,8 @@ async def send_daily_reminders():
 # ============================================
 # 12b. ИНТЕРВАЛЬНЫЕ АУДИО-ПОВТОРЫ
 # ============================================
-
-
-
-
-
-
 async def send_audio_repeats_for(user_id: int, slot: str) -> int:
+    """Отправляет подборку аудио-повторов за слот (утро/вечер)."""
     words = await jobs.pick_audio_words(user_id)
     if not words:
         return 0
@@ -4898,6 +4866,7 @@ async def send_audio_repeats_for(user_id: int, slot: str) -> int:
     return len(words)
 
 async def send_wordday_message(uid: int, wd: dict):
+    """Отправляет карточку слова дня с озвучкой."""
     text = (
         f"🌅 <b>Слово дня: {wd['word']}</b> — {wd['translation']}\n\n"
         f"📜 <b>Этимология:</b> {wd['etymology'] or '—'}\n\n"
@@ -4915,6 +4884,7 @@ async def send_wordday_message(uid: int, wd: dict):
 
 
 async def send_word_of_day():
+    """Рассылает слово дня пользователям в их локальный час."""
     now_utc = datetime.now(UTC).replace(tzinfo=None)
     async with runtime.db_pool.acquire() as conn:
         rows = await conn.fetch("SELECT * FROM user_settings WHERE wordday_enabled = TRUE")
@@ -4964,6 +4934,7 @@ async def send_audio_repeats():
             logging.error(f"audio repeats for {uid}: {e}")
 
 async def send_seasonal_push():
+    """Рассылает сезонное поздравление в праздник."""
     async with runtime.db_pool.acquire() as conn:
         users = await conn.fetch("SELECT user_id, tz_offset FROM user_settings WHERE wordday_enabled=TRUE")
     for u in users:
