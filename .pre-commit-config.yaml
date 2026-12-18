@@ -30,3 +30,10 @@ repos:
         language: system
         pass_filenames: false
         always_run: true
+
+      - id: blank-lines-main
+        name: PEP8 blank lines in main.py
+        entry: python -m ruff check main.py --select E302,E305 --preview
+        language: system
+        pass_filenames: false
+        always_run: true
