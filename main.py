@@ -1783,6 +1783,7 @@ async def monitor_status(user_id: int = Depends(require_user)):
 
 @dp.message(Command("flags"))
 async def flags_list_cmd(message: types.Message):
+    """Показывает список feature-флагов (админ)."""
     if not is_admin(message.from_user.id):
         await message.answer("⛔ Доступ запрещён.")
         return
@@ -1799,6 +1800,7 @@ async def flags_list_cmd(message: types.Message):
 
 @dp.message(Command("flag"))
 async def flag_set_cmd(message: types.Message):
+    """Создаёт или обновляет feature-флаг (админ)."""
     if not is_admin(message.from_user.id):
         await message.answer("⛔ Доступ запрещён.")
         return
@@ -1832,6 +1834,7 @@ async def flag_set_cmd(message: types.Message):
 
 @dp.message(Command("hello"))
 async def hello_ab_cmd(message: types.Message):
+    """Отдаёт вариант A/B-эксперимента приветствия."""
     uid = message.from_user.id
     if await flag_enabled(uid, "experiment_hello"):
         await message.answer("안녕하세요! 🌞 Рад тебя видеть — вариант B.")
@@ -1840,6 +1843,7 @@ async def hello_ab_cmd(message: types.Message):
 
 @dp.message(Command("sentry_test"))
 async def sentry_test_command(message: types.Message):
+    """Отправляет тестовое событие в Sentry (админ)."""
     if not is_admin(message.from_user.id):
         await message.answer("⛔ Доступ запрещён.")
         return
@@ -2948,7 +2952,6 @@ class BotStates(StatesGroup):
     waiting_for_circle_code = State()
     waiting_for_exam_answer = State()
 
-
 # ============================================
 # 9. КЛАВИАТУРА
 # ============================================
@@ -2974,6 +2977,7 @@ def get_main_keyboard():
 # ============================================
 @dp.message(CommandStart())
 async def command_start_handler(message: types.Message, state: FSMContext) -> None:
+    """Обрабатывает /start: сбрасывает состояние и показывает главное меню."""
     await state.clear()
     await db.get_settings(message.from_user.id)
     await message.answer(
@@ -2984,9 +2988,9 @@ async def command_start_handler(message: types.Message, state: FSMContext) -> No
         reply_markup=get_main_keyboard()
     )
 
-
 @dp.message(lambda msg: msg.text == "📖 Перевод слова")
 async def start_translation(message: types.Message, state: FSMContext):
+    """Переводит пользователя в режим ввода слова для перевода."""
     await state.set_state(BotStates.waiting_for_translation)
     await message.answer("Напишите слово (на русском или корейском), которое хотите перевести.")
 
@@ -2994,27 +2998,11 @@ async def start_translation(message: types.Message, state: FSMContext):
 # КОНТЕКСТНЫЙ ПЕРЕВОД (последние 5 слов, «а как будет второе?»)
 # ============================================
 CONTEXT_DIGITS = "1️⃣2️⃣3️⃣4️⃣5️⃣"
-
-
-
-
-
-
-
-
-
-
 # ============================================
 # РЕЖИМ «ЭКЗАМЕН» (20 слов, балл, сертификат)
 # ============================================
 EXAM_SIZE = 20
 EXAM_MIN_LEARNED = 10
-
-
-
-
-
-
 def _cert_font(size: int, bold: bool = False):
     from PIL import ImageFont
     paths = [
@@ -3029,7 +3017,6 @@ def _cert_font(size: int, bold: bool = False):
         except Exception:
             continue
     return ImageFont.load_default()
-
 
 def render_certificate_png(name, score, total, percent, grade, date_str, learned, streak) -> str:
     """Рисует PNG-сертификат экзамена и возвращает путь к файлу."""
@@ -3095,16 +3082,19 @@ async def start_exam(message: types.Message, state: FSMContext):
 
 @dp.message(Command("exam"))
 async def exam_command(message: types.Message, state: FSMContext):
+    """Обрабатывает /exam: запускает экзамен."""
     await start_exam(message, state)
 
 
 @dp.message(lambda msg: msg.text == "🎓 Экзамен")
 async def exam_button(message: types.Message, state: FSMContext):
+    """Запускает экзамен по кнопке меню."""
     await start_exam(message, state)
 
 
 @dp.message(StateFilter(BotStates.waiting_for_exam_answer), F.text)
 async def exam_answer_handler(message: types.Message, state: FSMContext):
+    """Проверяет ответ экзамена и ведёт счёт."""
     text = (message.text or "").strip()
     if text in MENU_LABELS:
         await state.clear()
@@ -3179,7 +3169,6 @@ def group_leaderboard_lines(scores: dict) -> list:
         for i, (_, s) in enumerate(items)
     ]
 
-
 async def send_group_question(message: types.Message, cid: int):
     """Отправляет очередной вопрос групповой викторины."""
     g = runtime.GROUP_QUIZ[cid]
@@ -3195,7 +3184,6 @@ async def send_group_question(message: types.Message, cid: int):
         os.remove(path)
     except Exception as e:
         logging.error(f"group voice: {e}")
-
 
 async def finish_group_quiz(message: types.Message, cid: int):
     """Завершает групповую викторину и публикует итоги."""
@@ -3221,6 +3209,7 @@ async def finish_group_quiz(message: types.Message, cid: int):
 
 @dp.message(Command("kviz"))
 async def group_quiz_start(message: types.Message):
+    """Запускает викторину в групповом чате по /kviz."""
     if message.chat.type not in ("group", "supergroup"):
         await message.answer("👥 Групповой режим работает в групповых чатах: добавь бота в группу и запусти /kviz там.")
         return
@@ -3237,18 +3226,18 @@ async def group_quiz_start(message: types.Message):
     )
     await send_group_question(message, cid)
 
-
 @dp.message(Command("stopquiz"))
 async def group_quiz_stop(message: types.Message):
+    """Останавливает групповую викторину по /stopquiz."""
     cid = message.chat.id
     if runtime.GROUP_QUIZ.pop(cid, None):
         await message.answer("⏹ Викторина остановлена.")
     else:
         await message.answer("Викторина не идёт.")
 
-
 @dp.message(lambda m: m.chat.type in ("group", "supergroup") and m.chat.id in runtime.GROUP_QUIZ, F.text)
 async def group_quiz_answer(message: types.Message):
+    """Засчитывает ответ участника групповой викторины."""
     cid = message.chat.id
     g = runtime.GROUP_QUIZ.get(cid)
     if not g:
@@ -3276,6 +3265,7 @@ async def group_quiz_answer(message: types.Message):
 
 @dp.message(F.text, lambda msg: match_context(msg.text or "") is not None)
 async def context_word_handler(message: types.Message, state: FSMContext):
+    """Повторяет слово из недавнего контекста по запросу."""
     idx = match_context(message.text or "")
     words = await db.get_context_words(message.from_user.id)
     if not words:
@@ -3298,6 +3288,7 @@ async def context_word_handler(message: types.Message, state: FSMContext):
 
 @dp.message(Command("context"))
 async def context_list(message: types.Message):
+    """Показывает последние слова из контекста по /context."""
     words = await db.get_context_words(message.from_user.id)
     if not words:
         await message.answer("🧠 Память контекста пуста.")
@@ -3307,6 +3298,7 @@ async def context_list(message: types.Message):
 
 @dp.message(StateFilter(BotStates.waiting_for_translation), F.text)
 async def translate_word_handler(message: types.Message, state: FSMContext):
+    """Переводит введённое слово и сохраняет его в словарь."""
     data = await state.get_data()
     skip_homonym = bool(data.get("skip_homonym"))
     await state.clear()
@@ -3331,6 +3323,7 @@ async def translate_word_handler(message: types.Message, state: FSMContext):
 
 @dp.callback_query(F.data.startswith("sense:"))
 async def sense_callback(cb: types.CallbackQuery, state: FSMContext):
+    """Обрабатывает выбор значения омонима."""
     parts = cb.data.split(":")
     action = parts[1]
     data = await state.get_data()
@@ -3357,6 +3350,7 @@ async def sense_callback(cb: types.CallbackQuery, state: FSMContext):
 
 @dp.message(lambda msg: msg.text == "📚 Мои слова")
 async def my_words_handler(message: types.Message):
+    """Показывает сводку словаря пользователя."""
     user_id = message.from_user.id
     async with runtime.db_pool.acquire() as conn:
         rows = await conn.fetch(
@@ -3374,6 +3368,7 @@ async def my_words_handler(message: types.Message):
 
 @dp.message(lambda msg: msg.text == "🔄 Повторить слова")
 async def start_quiz(message: types.Message, state: FSMContext):
+    """Запускает повторение карточек."""
     await state.clear()
     await message.answer("Запускаю карточки...")
     await send_next_quiz(message, message.from_user.id)
@@ -3395,6 +3390,7 @@ async def send_next_quiz(message: types.Message, user_id: int):
 
 @dp.message(StateFilter(BotStates.waiting_for_quiz_answer))
 async def quiz_answer_handler(message: types.Message, state: FSMContext):
+    """Проверяет ответ карточки и обновляет SRS."""
     user_answer = (message.text or "").strip()
     data = await state.get_data()
     if not data or 'translation' not in data:
@@ -3421,6 +3417,7 @@ async def quiz_answer_handler(message: types.Message, state: FSMContext):
 
 @dp.message(lambda msg: msg.text == "✍️ Диктант")
 async def start_dictation(message: types.Message, state: FSMContext):
+    """Запускает диктант с нового раунда."""
     await state.clear()
     await send_dictation_round(message, message.from_user.id, state, fresh=True)
 
@@ -3447,6 +3444,7 @@ async def send_dictation_round(message: types.Message, user_id: int, state: FSMC
 
 @dp.message(StateFilter(BotStates.waiting_for_dictation), F.text)
 async def dictation_answer(message: types.Message, state: FSMContext):
+    """Проверяет ответ диктанта и продолжает раунд."""
     text = (message.text or "").strip()
     data = await state.get_data()
     if text in MENU_LABELS:
@@ -3478,6 +3476,7 @@ async def dictation_answer(message: types.Message, state: FSMContext):
 
 @dp.message(lambda msg: msg.text == "🗂 Темы")
 async def topics_menu(message: types.Message, state: FSMContext):
+    """Открывает меню тем словаря."""
     await state.clear()
     async with runtime.db_pool.acquire() as conn:
         rows = await conn.fetch(
@@ -3500,6 +3499,7 @@ async def topics_menu(message: types.Message, state: FSMContext):
 
 @dp.callback_query(F.data.startswith("topic:"))
 async def topics_callback(cb: types.CallbackQuery):
+    """Обрабатывает показ и добавление слов темы."""
     parts = cb.data.split(":")
     action, key = parts[1], parts[2]
     uid = cb.from_user.id
@@ -3529,6 +3529,7 @@ async def topics_callback(cb: types.CallbackQuery):
 
 @dp.message(lambda msg: msg.text == "🎧 Аудио-повторы")
 async def audio_menu(message: types.Message, state: FSMContext):
+    """Открывает настройки аудио-повторов и отправляет пробную подборку."""
     await state.clear()
     s = await db.get_settings(message.from_user.id)
     await message.answer(audio_text(s), parse_mode="HTML", reply_markup=audio_keyboard(s))
@@ -3558,6 +3559,7 @@ async def send_dialog_line(message, sc, kr, ru, corr=""):
 
 @dp.message(lambda msg: msg.text == "💬 Диалоги")
 async def dialogs_menu(message: types.Message, state: FSMContext):
+    """Открывает выбор сценария мини-диалога."""
     await state.clear()
     kb = InlineKeyboardMarkup(inline_keyboard=[
         [InlineKeyboardButton(text=f"{sc['emoji']} {sc['title']}", callback_data=f"dialog:start:{key}")]
@@ -3571,6 +3573,7 @@ async def dialogs_menu(message: types.Message, state: FSMContext):
 
 @dp.callback_query(F.data.startswith("dialog:start:"))
 async def dialog_start(cb: types.CallbackQuery, state: FSMContext):
+    """Начинает диалог по выбранному сценарию."""
     key = cb.data.split(":")[2]
     sc = DIALOG_SCENARIOS.get(key)
     if not sc:
@@ -3590,6 +3593,7 @@ async def dialog_start(cb: types.CallbackQuery, state: FSMContext):
 
 @dp.message(StateFilter(BotStates.waiting_for_dialog), lambda msg: msg.text == "💡 Подсказка")
 async def dialog_hint(message: types.Message, state: FSMContext):
+    """Показывает подсказку к текущей реплике диалога."""
     data = await state.get_data()
     sc = DIALOG_SCENARIOS.get(data.get("scenario"), {})
     hints = sc.get("hints", [])
@@ -3608,6 +3612,7 @@ async def dialog_hint(message: types.Message, state: FSMContext):
 
 @dp.message(StateFilter(BotStates.waiting_for_dialog), lambda msg: msg.text == "🛑 Завершить диалог")
 async def dialog_stop(message: types.Message, state: FSMContext):
+    """Завершает диалог и подводит итог."""
     data = await state.get_data()
     turns = data.get("turns", 0)
     await state.clear()
@@ -3616,9 +3621,9 @@ async def dialog_stop(message: types.Message, state: FSMContext):
         reply_markup=get_main_keyboard()
     )
 
-
 @dp.message(StateFilter(BotStates.waiting_for_dialog), F.text)
 async def dialog_answer(message: types.Message, state: FSMContext):
+    """Обрабатывает реплику пользователя в диалоге."""
     text = (message.text or "").strip()
     if text in MENU_LABELS:
         await state.clear()
@@ -3655,6 +3660,7 @@ async def dialog_answer(message: types.Message, state: FSMContext):
 
 @dp.message(lambda msg: msg.text == "📝 Частицы")
 async def particles_menu(message: types.Message, state: FSMContext):
+    """Запускает упражнение на частицы."""
     await state.clear()
     items = await particle_quiz_items(message.from_user.id, 6)
     await state.set_state(BotStates.waiting_for_particle)
@@ -3677,6 +3683,7 @@ async def send_particle_question(message: types.Message, items: list, idx: int):
 
 @dp.callback_query(F.data.startswith("particle:ans:"))
 async def particle_answer(cb: types.CallbackQuery, state: FSMContext):
+    """Проверяет ответ на частицу и ведёт счёт."""
     data = await state.get_data()
     items = data.get("items") or []
     idx = data.get("idx", 0)
@@ -3711,6 +3718,7 @@ async def particle_answer(cb: types.CallbackQuery, state: FSMContext):
 
 @dp.message(lambda msg: msg.text == "👂 Аудирование")
 async def listening_menu(message: types.Message, state: FSMContext):
+    """Запускает аудирование."""
     await state.clear()
     q = await build_listening_question(message.from_user.id)
     await state.set_state(BotStates.waiting_for_listening)
@@ -3746,6 +3754,7 @@ async def send_listening_question(message: types.Message, q: dict, idx: int):
 
 @dp.callback_query(F.data.startswith("listen:"))
 async def listening_callback(cb: types.CallbackQuery, state: FSMContext):
+    """Проверяет ответ аудирования и продолжает сессию."""
     data = await state.get_data()
     q = data.get("question")
     action = cb.data.split(":")[1]
@@ -3801,6 +3810,7 @@ async def listening_callback(cb: types.CallbackQuery, state: FSMContext):
 
 @dp.message(StateFilter(BotStates.waiting_for_listening), F.text)
 async def listening_text_guard(message: types.Message, state: FSMContext):
+    """Подсказывает отвечать кнопками во время аудирования."""
     text = (message.text or "").strip()
     data = await state.get_data()
     if text == "🛑 Завершить аудирование":
@@ -3817,6 +3827,7 @@ async def listening_text_guard(message: types.Message, state: FSMContext):
 
 @dp.message(lambda msg: msg.text == "📕 Ошибки")
 async def mistakes_menu(message: types.Message, state: FSMContext):
+    """Открывает разбор ошибок."""
     await state.clear()
     async with runtime.db_pool.acquire() as conn:
         rows = await conn.fetch(
@@ -3837,6 +3848,7 @@ async def mistakes_menu(message: types.Message, state: FSMContext):
 
 @dp.callback_query(F.data == "mist:start")
 async def mistakes_start(cb: types.CallbackQuery, state: FSMContext):
+    """Запускает разбор ошибок по кнопке."""
     async with runtime.db_pool.acquire() as conn:
         rows = await conn.fetch(
             "SELECT id, word, translation FROM vocabulary WHERE user_id=$1 AND mistakes>=2 ORDER BY mistakes DESC",
@@ -3861,6 +3873,7 @@ async def send_mistake_question(message: types.Message, pool: list, idx: int):
 
 @dp.message(StateFilter(BotStates.waiting_for_mistakes_review), F.text)
 async def mistakes_review_answer(message: types.Message, state: FSMContext):
+    """Проверяет ответ в разборе ошибок."""
     text = (message.text or "").strip()
     if text in MENU_LABELS:
         await state.clear()
@@ -3925,13 +3938,14 @@ def wordday_keyboard(s: dict) -> InlineKeyboardMarkup:
 
 @dp.message(lambda msg: msg.text == "🌅 Слово дня")
 async def wordday_menu(message: types.Message, state: FSMContext):
+    """Открывает настройки слова дня."""
     await state.clear()
     s = await db.get_settings(message.from_user.id)
     await message.answer(wordday_text(s), parse_mode="HTML", reply_markup=wordday_keyboard(s))
 
-
 @dp.callback_query(F.data.startswith("wordday:"))
 async def wordday_callback(cb: types.CallbackQuery, state: FSMContext):
+    """Обрабатывает настройки и показ слова дня."""
     uid = cb.from_user.id
     parts = cb.data.split(":")
     action = parts[1]
@@ -3966,6 +3980,7 @@ async def wordday_callback(cb: types.CallbackQuery, state: FSMContext):
 
 @dp.message(lambda msg: msg.text == "🏅 Рейтинг")
 async def circles_menu(message: types.Message, state: FSMContext):
+    """Открывает меню кругов друзей."""
     await state.clear()
     async with runtime.db_pool.acquire() as conn:
         rows = await conn.fetch(
@@ -3986,6 +4001,7 @@ async def circles_menu(message: types.Message, state: FSMContext):
 
 @dp.callback_query(F.data.startswith("circle:"))
 async def circle_callback(cb: types.CallbackQuery, state: FSMContext):
+    """Обрабатывает действия в кругах: создание, вход, топ."""
     parts = cb.data.split(":")
     action = parts[1]
     uid = cb.from_user.id
@@ -4014,6 +4030,7 @@ async def circle_callback(cb: types.CallbackQuery, state: FSMContext):
 
 @dp.message(StateFilter(BotStates.waiting_for_circle_code), F.text)
 async def circle_code_handler(message: types.Message, state: FSMContext):
+    """Присоединяет к кругу по введённому коду."""
     code = (message.text or "").strip().upper()
     await state.clear()
     async with runtime.db_pool.acquire() as conn:
@@ -4034,10 +4051,12 @@ async def circle_code_handler(message: types.Message, state: FSMContext):
 
 @dp.message(Command("forecast"))
 async def forecast_command(message: types.Message):
+    """Показывает прогноз достижения цели по /forecast."""
     await message.answer(await reports.forecast_line(message.from_user.id), parse_mode="HTML")
 
 @dp.message(Command("report"))
 async def report_command(message: types.Message):
+    """Показывает отчёт за неделю или месяц по /report."""
     parts = (message.text or "").split()
     days = 30 if (len(parts) > 1 and parts[1].lower().startswith("month")) else 7
     rep = await reports.compute_report(message.from_user.id, days)
@@ -4075,6 +4094,7 @@ def report_settings_keyboard(s: dict) -> InlineKeyboardMarkup:
 
 @dp.message(lambda msg: msg.text == "📊 Отчёт")
 async def report_menu(message: types.Message, state: FSMContext):
+    """Открывает настройки отчётов."""
     await state.clear()
     s = await db.get_settings(message.from_user.id)
     await message.answer(
@@ -4083,6 +4103,7 @@ async def report_menu(message: types.Message, state: FSMContext):
 
 @dp.callback_query(F.data.startswith("report:"))
 async def report_callback(cb: types.CallbackQuery, state: FSMContext):
+    """Обрабатывает показ отчёта и настройки расписания."""
     uid = cb.from_user.id
     parts = cb.data.split(":")
     action = parts[1]
@@ -4163,6 +4184,7 @@ async def inline_translate(query: str):
 
 @dp.inline_query()
 async def inline_handler(inline_query: types.InlineQuery):
+    """Отвечает на inline-запрос переводом в любом чате."""
     q = (inline_query.query or "").strip()
     results = []
     if q:
@@ -4193,8 +4215,6 @@ async def inline_handler(inline_query: types.InlineQuery):
         results, cache_time=300, is_personal=False,
         switch_pm_text="Открыть Sunday", switch_pm_parameter="inline",
     )
-
-
 
 # ============================================
 # /random С ФИЛЬТРОМ (тема=еда уровень=1)
@@ -4242,14 +4262,15 @@ async def send_random_word(message: types.Message, topic=None, level=None):
     except Exception as e:
         logging.error(f"random voice: {e}")
 
-
 @dp.message(Command("random"))
 async def random_command(message: types.Message):
+    """Отправляет случайное слово с фильтрами из /random."""
     topic, level = parse_random_filters(message.text)
     await send_random_word(message, topic, level)
 
 @dp.message(F.text.startswith("🎲"))
 async def random_button(message: types.Message, state: FSMContext):
+    """Отправляет случайное слово по кнопке."""
     await state.clear()
     await send_random_word(message)
 
@@ -4258,6 +4279,7 @@ async def random_button(message: types.Message, state: FSMContext):
 # ============================================
 @dp.message(Command("stats"))
 async def admin_stats(message: types.Message):
+    """Показывает сводную статистику бота (админ)."""
     if not is_admin(message.from_user.id):
         await message.answer("⛔ Доступ запрещён.")
         return
@@ -4299,6 +4321,7 @@ async def admin_stats(message: types.Message):
 
 @dp.message(Command("reset_srs"))
 async def admin_reset_srs(message: types.Message):
+    """Сбрасывает SRS выбранного пользователя (админ)."""
     if not is_admin(message.from_user.id):
         await message.answer("⛔ Доступ запрещён.")
         return
@@ -4326,6 +4349,7 @@ async def admin_reset_srs(message: types.Message):
 
 @dp.message(Command("monitor"))
 async def monitor_command(message: types.Message):
+    """Показывает состояние мониторинга (админ)."""
     if not is_admin(message.from_user.id):
         await message.answer("⛔ Доступ запрещён.")
         return
@@ -4341,6 +4365,7 @@ async def monitor_command(message: types.Message):
 
 @dp.message(Command("broadcast"))
 async def admin_broadcast(message: types.Message):
+    """admin_broadcast"""
     if not is_admin(message.from_user.id):
         await message.answer("⛔ Доступ запрещён.")
         return
@@ -4370,6 +4395,7 @@ async def admin_broadcast(message: types.Message):
 
 @dp.message(Command("packs"))
 async def packs_command(message: types.Message):
+    """Показывает тематические пакеты слов."""
     kb = [
         [InlineKeyboardButton(text=f"{p['emoji']} {p['title']} ({len(p['words'])})", callback_data=f"pack:learn:{pid}")]
         for pid, p in WORD_PACKS.items()
@@ -4381,6 +4407,7 @@ async def packs_command(message: types.Message):
 
 @dp.callback_query(F.data.startswith("pack:learn:"))
 async def pack_learn_cb(cb: types.CallbackQuery):
+    """Добавляет слова выбранного пакета."""
     pid = cb.data.split(":")[2]
     p = WORD_PACKS.get(pid)
     if not p:
@@ -4403,6 +4430,7 @@ async def pack_learn_cb(cb: types.CallbackQuery):
 
 @dp.callback_query(F.data.startswith("culture:"))
 async def culture_cb(cb: types.CallbackQuery):
+    """Показывает культурную справку по кнопке."""
     word = cb.data.split(":", 1)[1]
     d = await get_culture(word)
     label = SPEECH_LABELS.get(d["speech"], d["speech"])
@@ -4412,6 +4440,7 @@ async def culture_cb(cb: types.CallbackQuery):
 
 @dp.message(Command("culture"))
 async def culture_command(message: types.Message):
+    """Показывает культурную справку по /culture."""
     parts = (message.text or "").split(maxsplit=1)
     if len(parts) < 2:
         await message.answer("Использование: /culture <слово или фраза>")
@@ -4422,6 +4451,7 @@ async def culture_command(message: types.Message):
 
 @dp.message(Command("videos"))
 async def videos_command(message: types.Message):
+    """Показывает видео-разборы по /videos."""
     parts = (message.text or "").split()
     lvl = int(parts[1]) if len(parts) > 1 and parts[1].isdigit() else 0
     async with runtime.db_pool.acquire() as conn:
@@ -4436,17 +4466,17 @@ async def videos_command(message: types.Message):
         "🎬 <b>Видео-разборы грамматики</b>\nКурируемая подборка ссылок на официальные каналы авторов. /videos 1 — фильтр по уровню.\n<i>Sunday не связан с каналами; права на видео принадлежат авторам.</i>",
         parse_mode="HTML", reply_markup=InlineKeyboardMarkup(inline_keyboard=kb))
 
-
 @dp.callback_query(F.data == "videos:channels")
 async def videos_channels_cb(cb: types.CallbackQuery):
+    """Показывает проверенные каналы."""
     kb = [[InlineKeyboardButton(text=f"{'🇷🇺' if c['lang'] == 'ru' else '🇺🇸'} {c['name']}", url=c["url"])]
           for c in VIDEO_CHANNELS.values()]
     await cb.message.answer("📺 Проверенные каналы:", reply_markup=InlineKeyboardMarkup(inline_keyboard=kb))
     await cb.answer()
 
-
 @dp.message(Command("addvideo"))
 async def addvideo_command(message: types.Message):
+    """Закрепляет видео за уроком (админ)."""
     if not is_admin(message.from_user.id):
         await message.answer("⛔ Доступ запрещён.")
         return
@@ -4468,6 +4498,7 @@ async def addvideo_command(message: types.Message):
 
 @dp.message(Command("drama"))
 async def drama_command(message: types.Message):
+    """Показывает список дорам-паков."""
     kb = []
     for did, d in DRAMA_PACKS.items():
         kb.append([
@@ -4479,9 +4510,9 @@ async def drama_command(message: types.Message):
         "Реплики — учебные реконструкции по мотивам сцен.",
         parse_mode="HTML", reply_markup=InlineKeyboardMarkup(inline_keyboard=kb))
 
-
 @dp.callback_query(F.data.startswith("drama:"))
 async def drama_callback(cb: types.CallbackQuery):
+    """Обрабатывает показ и добавление слов дорамы."""
     parts = cb.data.split(":")
     action, did = parts[1], parts[2]
     d = DRAMA_PACKS.get(did)
@@ -4517,6 +4548,7 @@ async def drama_callback(cb: types.CallbackQuery):
 
 @dp.message(Command("season"))
 async def season_command(message: types.Message):
+    """Показывает сезонные темы по /season."""
     async with runtime.db_pool.acquire() as conn:
         day = await db.user_local_day(conn, message.from_user.id)
     active = holiday_today(day)
@@ -4533,9 +4565,9 @@ async def season_command(message: types.Message):
         head + "🎑 <b>Сезонные темы</b>\nСлова и традиции к праздникам. Выбери — добавлю слова в словарь.",
         parse_mode="HTML", reply_markup=InlineKeyboardMarkup(inline_keyboard=kb))
 
-
 @dp.callback_query(F.data.startswith("season:learn:"))
 async def season_learn_cb(cb: types.CallbackQuery):
+    """Добавляет слова праздника."""
     hid = cb.data.split(":")[2]
     h = HOLIDAYS.get(hid)
     if not h:
@@ -4556,7 +4588,6 @@ async def season_learn_cb(cb: types.CallbackQuery):
         f"{h['emoji']} «{h['title']}»: добавлено {added} слов.\n"
         f"{h['greeting']['kr']} — {h['greeting']['ru']}\n" + "\n".join("• " + t for t in h["traditions"][:3]))
     await cb.answer()
-
 
 @dp.message(F.text)
 async def chat_handler(message: types.Message, state: FSMContext) -> None:
@@ -4614,6 +4645,7 @@ def settings_keyboard(s: dict) -> InlineKeyboardMarkup:
 
 @dp.callback_query(F.data.startswith("rem:"))
 async def reminders_callback(cb: types.CallbackQuery):
+    """Обрабатывает настройки напоминаний."""
     user_id = cb.from_user.id
     parts = cb.data.split(":")
     action = parts[1]
@@ -4682,6 +4714,7 @@ def audio_keyboard(s: dict) -> InlineKeyboardMarkup:
 
 @dp.callback_query(F.data.startswith("audio:"))
 async def audio_callback(cb: types.CallbackQuery):
+    """Обрабатывает настройки аудио-повторов."""
     uid = cb.from_user.id
     parts = cb.data.split(":")
     action = parts[1]
@@ -4740,6 +4773,7 @@ async def voice_next(message: types.Message, state: FSMContext):
 
 @dp.message(F.voice)
 async def voice_command_handler(message: types.Message, state: FSMContext):
+    """Распознаёт голос: команды или проверка произношения."""
     await bot.send_chat_action(message.chat.id, "typing")
     try:
         file = await bot.get_file(message.voice.file_id)
@@ -4970,6 +5004,7 @@ async def send_seasonal_push():
 # ============================================
 @dp.errors()
 async def sentry_tg_error(event: types.ErrorEvent):
+    """Логирует ошибку хендлера и отправляет её в Sentry."""
     uid = None
     try:
         upd = event.update
