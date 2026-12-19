@@ -216,11 +216,49 @@ PORT = settings.port
 RENDER_COMMIT = settings.render_git_commit
 
 # --- Временные окна и лимиты ---
-SESSION_CACHE_TTL = 600        # кэш сессии в памяти, секунд
-RATE_PRUNE_WINDOW = 120        # окно очистки rate-limit, секунд
-DICTATION_ROUND_TTL = 3600     # раунд диктанта живёт час
-SENTRY_TAG_MAX_LEN = 120       # обрезка тегов/имён в Sentry, символов
-SENTRY_MESSAGE_MAX_LEN = 1000  # обрезка текста сообщения в Sentry, символов
+SESSION_CACHE_TTL = 600
+RATE_PRUNE_WINDOW = 120
+DICTATION_ROUND_TTL = 3600
+SENTRY_TAG_MAX_LEN = 120
+FLAGS_TTL = 60
+INIT_DATA_TTL = 86400
+SESSION_TTL = 30 * 86400
+SESSION_GAP = timedelta(minutes=10)
+HEALTH_DB_TIMEOUT = 10
+
+# --- Лимиты API ---
+VOCABULARY_LIMIT = 500
+DUE_WORDS_LIMIT = 20
+CIRCLE_TITLE_MAX = 40
+CIRCLE_CODE_ATTEMPTS = 10
+DISPLAY_NAME_MAX = 30
+FORECAST_CALC_DAYS = (365, 180)
+
+# --- Пороги и настройки ---
+POOL_RECREATE_THRESHOLD = 3
+MONITOR_FAIL_THRESHOLD = 2
+GOAL_WORDS_DEFAULT = 500
+GOAL_WORDS_MAX = 100000
+FORECAST_TOO_FAR_DAYS = 1825
+SENTRY_MESSAGE_MAX_LEN = 1000
+WEBHOOK_PATH = "/webhook"
+WEBHOOK_ALLOWED_UPDATES = ["message", "callback_query", "inline_query"]
+
+
+# --- Вебхук ---
+@api.post(WEBHOOK_PATH)
+async def telegram_webhook(request: Request):
+    """Принимает апдейты Telegram по вебхуку с проверкой секрета."""
+    if not verify_webhook_secret(request.headers.get("X-Telegram-Bot-Api-Secret-Token", "")):
+        raise HTTPException(status_code=403, detail="bad secret")
+    try:
+        data = await request.json()
+        WEBHOOK_UPDATES.inc()
+        update = types.Update.model_validate(data)
+    except Exception:
+        raise HTTPException(status_code=400, detail="bad update")
+    asyncio.create_task(_safe_feed(update))
+    return {"ok": True}
 
 
 def is_admin(user_id: int) -> bool:
@@ -801,29 +839,10 @@ async def refresh_db_metrics(force: bool = False) -> None:
 
 
 # ============================================
-# 5. A/B ФЛАГИ: постепенная раскатка фич
+# 5. API ENDPOINTS
 # ============================================
-FLAGS_TTL = 60
 
-# --- Лимиты API ---
-VOCABULARY_LIMIT = 500
-DUE_WORDS_LIMIT = 20
-CIRCLE_TITLE_MAX = 40
-DISPLAY_NAME_MAX = 30
-CIRCLE_CODE_ATTEMPTS = 10
-GOAL_WORDS_DEFAULT = 500
-GOAL_WORDS_MAX = 100000
-FORECAST_TOO_FAR_DAYS = 1825  # 5 лет
-FORECAST_CALC_DAYS = (365, 180)  # для расчёта требуемого темпа
-
-# --- Таймауты и пороги ---
-HEALTH_DB_TIMEOUT = 10
-POOL_RECREATE_THRESHOLD = 3
-
-WEBHOOK_PATH = "/webhook"
-WEBHOOK_ALLOWED_UPDATES = ["message", "callback_query", "inline_query"]
-
-
+# --- Feature Flags ---
 async def load_flags(force: bool = False) -> dict:
     """Загружает feature-флаги из БД с кэшем; force обновляет немедленно."""
     now = time.time()
@@ -854,6 +873,7 @@ async def flag_enabled(user_id: int, key: str, default: bool = False) -> bool:
     return variant
 
 
+# --- Инфраструктура API ---
 # Отключаем встроенную телеметрию FastAPI (собирает данные о запросах)
 # в пользу наших Prometheus-метрик
 class _NoTelemetry:
@@ -895,6 +915,7 @@ async def get_version():
     }
 
 
+# --- Инициализация и здоровье ---
 async def init_db() -> None:
     """Пул asyncpg + alembic-миграции + seed."""
     # 1) Миграции — синхронно, до создания пула
@@ -926,9 +947,46 @@ async def init_db() -> None:
     logging.info("Подключение к Supabase установлено (migrations applied).")
 
 
-# --- Авторизация Mini App (initData HMAC + сессионные токены) ---
-INIT_DATA_TTL = 86400          # initData живёт сутки
-SESSION_TTL = 30 * 86400       # сессия браузера/PWA — 30 дней
+async def _reset_pool_if_needed():
+    """Три провала подряд — пересоздаём пул (лечит протухшие соединения после сна Supabase/Render)."""
+    runtime._health_failures += 1
+    if runtime._health_failures < POOL_RECREATE_THRESHOLD:
+        return
+    runtime._health_failures = 0
+    logging.warning("health: recreating db pool after repeated failures")
+    try:
+        if runtime.db_pool:
+            await runtime.db_pool.close()
+    except Exception as e:
+        logging.debug(f"не удалось закрыть старый пул: {e}")
+        pass
+    runtime.db_pool = None
+    await init_db()
+
+
+@api.get("/health")
+async def health_check(response: Response):
+    """Проверяет доступность БД и отдаёт статус сервиса; при деградации пересоздаёт пул."""
+    db_ok = False
+    err = ""
+    try:
+        async with asyncio.timeout(HEALTH_DB_TIMEOUT):
+            async with runtime.db_pool.acquire() as conn:
+                await conn.fetchval("SELECT 1")
+        db_ok = True
+        runtime._health_failures = 0
+    except Exception as e:
+        err = f"{type(e).__name__}: {e}"[:200]
+        logging.error(f"health db error: {err}")
+        await _reset_pool_if_needed()
+    if not db_ok:
+        response.status_code = 503
+    return {
+        "status": "ok" if db_ok else "degraded",
+        "db": db_ok,
+        "error": err,
+        "time": datetime.now().isoformat(),
+    }
 
 
 def _init_data_secret() -> bytes:
@@ -999,49 +1057,20 @@ async def auth_telegram(req: AuthRequest) -> dict:
     return {"token": token, "user_id": info["user_id"], "expires_at": exp}
 
 
-async def _reset_pool_if_needed():
-    """Три провала подряд — пересоздаём пул (лечит протухшие соединения после сна Supabase/Render)."""
-    runtime._health_failures += 1
-    if runtime._health_failures < POOL_RECREATE_THRESHOLD:
-        return
-    runtime._health_failures = 0
-    logging.warning("health: recreating db pool after repeated failures")
-    try:
-        if runtime.db_pool:
-            await runtime.db_pool.close()
-    except Exception as e:
-        logging.debug(f"не удалось закрыть старый пул: {e}")
-        pass
-    runtime.db_pool = None
-    await init_db()
-
-
-@api.get("/health")
-async def health_check(response: Response):
-    """Проверяет доступность БД и отдаёт статус сервиса; при деградации пересоздаёт пул."""
-    db_ok = False
-    err = ""
-    try:
-        async with asyncio.timeout(HEALTH_DB_TIMEOUT):
-            async with runtime.db_pool.acquire() as conn:
-                await conn.fetchval("SELECT 1")
-        db_ok = True
-        runtime._health_failures = 0
-    except Exception as e:
-        err = f"{type(e).__name__}: {e}"[:200]
-        logging.error(f"health db error: {err}")
-        await _reset_pool_if_needed()
-    if not db_ok:
-        response.status_code = 503
-    return {
-        "status": "ok" if db_ok else "degraded",
-        "db": db_ok,
-        "error": err,
-        "time": datetime.now().isoformat(),
-    }
-
-
 # --- TTS (озвучка) ---
+async def transcribe_bytes(data: bytes, filename: str, language: str | None = "ko") -> str:
+    """Распознаёт речь через Groq Whisper; при ошибке возвращает пустую строку."""
+    try:
+        kwargs = {"model": "whisper-large-v3", "file": (filename, data, "audio/webm")}
+        if language:
+            kwargs["language"] = language
+        resp = await client.audio.transcriptions.create(**kwargs)
+        return (resp.text or "").strip()
+    except Exception as e: # cбoй ЅTT нe дoлжен рοнять сравнение
+        logging.error(f"stt: {e}")
+        return ""
+
+
 @api.get("/api/tts")
 async def text_to_speech(text: str = Query(...), lang: str = Query("ko")) -> FileResponse:
     """Генерирует аудио: ko — корейский голос, ru — русский (для перевода в аудио-режиме)."""
@@ -1065,7 +1094,7 @@ async def text_to_speech(text: str = Query(...), lang: str = Query("ko")) -> Fil
     )
 
 
-# --- Словарь ---
+# --- Словарь и карточки ---
 @api.get("/api/vocabulary")
 async def get_vocabulary(user_id: int = Depends(require_user), topic: str | None = Query(None)):
     """Возвращает словарь пользователя, опционально по теме."""
@@ -1098,7 +1127,6 @@ async def get_vocabulary(user_id: int = Depends(require_user), topic: str | None
     return out
 
 
-# --- Карточки (для Mini App) ---
 @api.get("/api/due-words")
 async def get_due_words_api(user_id: int = Depends(require_user)):
     """Отдаёт карточки, подлежащие повторению сейчас."""
@@ -1141,20 +1169,6 @@ async def get_mistakes(user_id: int = Depends(require_user)):
     return out
 
 
-# --- Сравнение произношения с носителем ---
-async def transcribe_bytes(data: bytes, filename: str, language: str | None = "ko") -> str:
-    """Распознаёт речь через Groq Whisper; при ошибке возвращает пустую строку."""
-    try:
-        kwargs = {"model": "whisper-large-v3", "file": (filename, data, "audio/webm")}
-        if language:
-            kwargs["language"] = language
-        resp = await client.audio.transcriptions.create(**kwargs)
-        return (resp.text or "").strip()
-    except Exception as e: # cбoй ЅTT нe дoлжен рοнять сравнение
-        logging.error(f"stt: {e}")
-        return ""
-
-
 @api.post("/api/pronunciation/compare")
 async def pronunciation_compare(
     user_id: int = Depends(require_user),
@@ -1169,10 +1183,6 @@ async def pronunciation_compare(
         "transcript": transcript,
         "accuracy": syllable_accuracy(target, transcript),
     }
-
-
-# --- Трекинг времени обучения ---
-SESSION_GAP = timedelta(minutes=10)
 
 
 async def session_beat(user_id: int, platform: str):
@@ -1248,6 +1258,7 @@ async def session_stats(user_id: int = Depends(require_user)):
     }
 
 
+# --- Упражнения и навыки ---
 @api.post("/api/grammar/particles/answer")
 async def particles_answer_api(req: ParticleAnswerRequest, user_id: int = Depends(require_user)):
     """Засчитывает ответ в упражнении на частицы."""
@@ -1359,6 +1370,7 @@ async def evaluate_achievements(user_id: int) -> list[dict]:
     return results
 
 
+# --- Круги ---
 @api.post("/api/circles/create")
 async def circles_create(req: CircleCreateRequest, user_id: int = Depends(require_user)):
     """Создаёт круг друзей и возвращает код приглашения."""
@@ -1498,6 +1510,7 @@ async def circles_leaderboard(
     return out
 
 
+# --- Отчёты и аналитика ---
 @api.get("/api/report")
 async def api_report(user_id: int = Depends(require_user), period: str = Query("week")):
     """Отдаёт отчёт за неделю или месяц."""
@@ -1583,21 +1596,6 @@ async def api_widget(user_id: int = Depends(require_user)):
         "mastered": mastered, "total": total, "goal": goal,
         "day": day.isoformat(),
     }
-
-
-@api.post(WEBHOOK_PATH)
-async def telegram_webhook(request: Request):
-    """Принимает апдейты Telegram по вебхуку с проверкой секрета."""
-    if not verify_webhook_secret(request.headers.get("X-Telegram-Bot-Api-Secret-Token", "")):
-        raise HTTPException(status_code=403, detail="bad secret")
-    try:
-        data = await request.json()
-        WEBHOOK_UPDATES.inc()
-        update = types.Update.model_validate(data)
-    except Exception:
-        raise HTTPException(status_code=400, detail="bad update")
-    asyncio.create_task(_safe_feed(update))
-    return {"ok": True}
 
 
 # ============================================
