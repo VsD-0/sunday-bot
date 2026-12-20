@@ -1,45 +1,52 @@
-# Виртуальное окружение
+# Virtual environments
 .venv/
 venv/
 env/
 
-# IDE
+# Environment variables
+.env
+.env.*
+!.env.example
+
+# IDE and editor files
 .idea/
 .vscode/
 *.swp
 
-# База данных (создастся на сервере автоматически)
+# Runtime database
 bot_database.db
 
-# Переменные окружения (ключи!)
-.env
-
-# Сгенерированные аудио
+# Generated audio
 voice_*.ogg
 voice_*.mp3
 *.mp3
 
 # Python
 __pycache__/
-*.pyc
-*.pyo
-*.pyd
+*.py[cod]
+*$py.class
+*.egg-info/
 
-# OS
-.DS_Store
-Thumbs.db
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.hypothesis/
 
-.env.docker
-monitoring/prom-data/
-monitoring/grafana/data/
-
-node_modules/
-test-results/
-playwright-report/
-
+# Coverage
 .coverage
 .coverage.*
 coverage.xml
 htmlcov/
 
-.hypothesis/
+# Node.js and browser tests
+node_modules/
+test-results/
+playwright-report/
+
+# Monitoring data
+monitoring/prom-data/
+monitoring/grafana/data/
+
+# Operating systems
+.DS_Store
+Thumbs.db
