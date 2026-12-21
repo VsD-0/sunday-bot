@@ -246,6 +246,9 @@ WEBHOOK_PATH = "/webhook"
 WEBHOOK_ALLOWED_UPDATES = ["message", "callback_query", "inline_query"]
 
 
+CONTEXT_DIGITS = "1️⃣2️⃣3️⃣4️⃣5️⃣"
+
+
 # --- Вебхук ---
 @api.post(WEBHOOK_PATH)
 async def telegram_webhook(request: Request):
@@ -2844,11 +2847,6 @@ async def resolve_relation_translations(user_id: int, items: list[dict]) -> list
     return items
 
 
-def parse_senses_safe(value) -> list[dict]:
-    """Разбирает значения омонима через parse_senses."""
-    return parse_senses(value)
-
-
 async def ensure_examples(word_id: int, word: str, translation: str) -> list[dict]:
     """Возвращает примеры слова; если их нет — генерирует и сохраняет (идемпотентно)."""
     async with runtime.db_pool.acquire() as conn:
@@ -2972,18 +2970,23 @@ async def process_and_reply(message: types.Message, user_id: int, prompt_text: s
 # 14. FSM STATES
 # ============================================
 class BotStates(StatesGroup):
-    """FSM-состояния диалогов бота."""
+    """FSM-состояния для различных режимов обучения."""
 
+    # Базовые режимы
     waiting_for_translation = State()
-    waiting_for_quiz_answer = State()
-    waiting_for_dictation = State()
     waiting_for_dialog = State()
+
+    # Упражнения
+    waiting_for_dictation = State()
     waiting_for_particle = State()
     waiting_for_listening = State()
+    waiting_for_quiz_answer = State()
+    waiting_for_exam_answer = State()
+
+    # Специальные режимы
     waiting_for_sense = State()
     waiting_for_mistakes_review = State()
     waiting_for_circle_code = State()
-    waiting_for_exam_answer = State()
 
 
 # ============================================
@@ -3043,10 +3046,6 @@ async def start_translation(message: types.Message, state: FSMContext):
     await message.answer("Напишите слово (на русском или корейском), которое хотите перевести.")
 
 
-# ============================================
-# КОНТЕКСТНЫЙ ПЕРЕВОД (последние 5 слов, «а как будет второе?»)
-# ============================================
-CONTEXT_DIGITS = "1️⃣2️⃣3️⃣4️⃣5️⃣"
 # ============================================
 # РЕЖИМ «ЭКЗАМЕН» (20 слов, балл, сертификат)
 # ============================================
