@@ -247,6 +247,11 @@ WEBHOOK_ALLOWED_UPDATES = ["message", "callback_query", "inline_query"]
 
 
 CONTEXT_DIGITS = "1️⃣2️⃣3️⃣4️⃣5️⃣"
+WELCOME_TEXT = (
+    "Привет, {name}! 👋\n"
+    "Я понимаю твою речь 🎤, веду словарь 📚 и напоминаю о повторении 🔔\n"
+    "Настрой время напоминаний кнопкой «🔔 Напоминания»."
+)
 
 
 # --- Вебхук ---
@@ -3029,11 +3034,9 @@ MENU_LABELS = {b.text for row in get_main_keyboard().keyboard for b in row if ge
 async def command_start_handler(message: types.Message, state: FSMContext) -> None:
     """Обрабатывает /start: сбрасывает состояние и показывает главное меню."""
     await state.clear()
-    await db.get_settings(message.from_user.id)
+    await db.get_settings(message.from_user.id) # создаёт user_settings при первом запуске
     await message.answer(
-        f"Привет, {message.from_user.full_name}! 👋\n"
-        "Я понимаю твою речь 🎤, веду словарь 📚 и напоминаю о повторении 🔔\n"
-        "Настрой время напоминаний кнопкой «🔔 Напоминания».",
+        WELCOME_TEXT.format(name=message.from_user.full_name),
         parse_mode="HTML",
         reply_markup=get_main_keyboard()
     )
