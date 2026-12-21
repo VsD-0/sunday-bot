@@ -1,4 +1,4 @@
-from datetime import time
+import time
 from unittest.mock import AsyncMock
 
 import main

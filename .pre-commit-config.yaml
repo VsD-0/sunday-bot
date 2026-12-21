@@ -37,3 +37,11 @@ repos:
         language: system
         pass_filenames: false
         always_run: true
+
+      - id: pytest-full
+        name: pytest (full suite before push)
+        entry: python -m pytest -q
+        language: system
+        pass_filenames: false
+        always_run: true
+        stages: [ pre-push ]

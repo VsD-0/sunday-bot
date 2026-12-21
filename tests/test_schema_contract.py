@@ -1,6 +1,7 @@
 import re
 from pathlib import Path
 
+import main
 from db_models import Base
 
 USED = {
@@ -14,9 +15,9 @@ def test_columns_referenced_in_sql_exist_in_models():
 
 
 def test_export_select_covers_all_accessed_keys():
+    """Все читаемые в export колонки входят в EXPORT_COLUMNS."""
     src = Path("main.py").read_text(encoding="utf-8")
     block = src.split("async def export_vocabulary")[1].split("@api.post")[0]
-    selected = set(re.findall(r"\b(word|translation|interval|next_review|created_at|topic|synonyms|antonyms|level|fav|ef|reps)\b",
-                              block.split("rows = await conn.fetch")[1].split("stamp =")[0]))
     accessed = set(re.findall(r'r\["(\w+)"\]', block))
-    assert accessed <= selected, f"читаются не-SELECT-нутые колонки: {accessed - selected}"
+    allowed = set(main.EXPORT_COLUMNS)
+    assert accessed <= allowed, f"читаются колонки вне EXPORT_COLUMNS: {accessed - allowed}"
