@@ -1065,6 +1065,118 @@ async def auth_telegram(req: AuthRequest) -> dict:
 
 
 # --- TTS (озвучка) ---
+@api.post("/api/vocabulary/level")
+async def set_word_level(req: SetLevelRequest, user_id: int = Depends(require_user)):
+    """Ставит уровень слова вручную или сбрасывает на авто."""
+    async with runtime.db_pool.acquire() as conn:
+        row = await conn.fetchrow(
+            "SELECT word, translation FROM vocabulary WHERE id=$1 AND user_id=$2", req.word_id, user_id
+        )
+    if not row:
+        raise HTTPException(status_code=404, detail="word not found")
+    if req.auto:
+        async with runtime.db_pool.acquire() as conn:
+            await conn.execute("UPDATE vocabulary SET level=NULL WHERE id=$1", req.word_id)
+        lv = await ensure_level(req.word_id, row["word"], row["translation"])
+    else:
+        lv = clamp_level(req.level)
+        async with runtime.db_pool.acquire() as conn:
+            await conn.execute(
+                "UPDATE vocabulary SET level=$1 WHERE id=$2 AND user_id=$3", lv, req.word_id, user_id
+            )
+    return {"level": lv}
+
+
+@api.post("/api/vocabulary/fav")
+async def set_word_fav(req: SetFavRequest, user_id: int = Depends(require_user)):
+    """Переключает избранное у слова."""
+    async with runtime.db_pool.acquire() as conn:
+        res = await conn.execute(
+            "UPDATE vocabulary SET fav=$1 WHERE id=$2 AND user_id=$3", req.fav, req.word_id, user_id
+        )
+    if res == "UPDATE 0":
+        raise HTTPException(status_code=404, detail="word not found")
+    return {"fav": req.fav}
+
+
+@api.post("/api/levels/backfill")
+async def backfill_levels(user_id: int = Depends(require_user)):
+    """Присваивает уровни всем словам пользователя без уровня (seed → LLM)."""
+    async with runtime.db_pool.acquire() as conn:
+        rows = await conn.fetch(
+            "SELECT id, word, translation FROM vocabulary WHERE user_id=$1 AND level IS NULL",
+            user_id
+        )
+    assigned = 0
+    sem = asyncio.Semaphore(3)
+
+    async def one(r):
+        nonlocal assigned
+        async with sem:
+            lv = await guess_level(r["word"], r["translation"])
+        if lv is not None:
+            async with runtime.db_pool.acquire() as conn:
+                await conn.execute("UPDATE vocabulary SET level=$1 WHERE id=$2", lv, r["id"])
+            assigned += 1
+
+    await asyncio.gather(*(one(r) for r in rows))
+    return {"assigned": assigned, "remaining": len(rows) - assigned}
+
+
+@api.get("/api/relations")
+async def get_relations(
+    word_id: int = Query(...),
+    user_id: int = Depends(require_user),
+    force: bool = Query(False),
+):
+    """Возвращает синонимы и антонимы, при force перегенерирует."""
+    async with runtime.db_pool.acquire() as conn:
+        row = await conn.fetchrow(
+            "SELECT id, word, translation FROM vocabulary WHERE id=$1 AND user_id=$2", word_id, user_id
+        )
+    if not row:
+        raise HTTPException(status_code=404, detail="word not found")
+    return await ensure_relations(row["id"], row["word"], row["translation"], force=force)
+
+
+@api.post("/api/vocabulary/relations")
+async def set_relations(req: SetRelationsRequest, user_id: int = Depends(require_user)):
+    """Сохраняет синонимы и антонимы слова."""
+    syn = await resolve_relation_translations(user_id, parse_relations(req.synonyms))
+    ant = await resolve_relation_translations(user_id, parse_relations(req.antonyms))
+    async with runtime.db_pool.acquire() as conn:
+        res = await conn.execute(
+            "UPDATE vocabulary SET synonyms=$1, antonyms=$2 WHERE id=$3 AND user_id=$4",
+            format_relations(syn), format_relations(ant), req.word_id, user_id,
+        )
+    if res == "UPDATE 0":
+        raise HTTPException(status_code=404, detail="word not found")
+    return {"synonyms": syn, "antonyms": ant}
+
+
+@api.get("/api/examples")
+async def get_examples(word_id: int = Query(...), user_id: int = Depends(require_user)):
+    """Возвращает примеры употребления слова."""
+    async with runtime.db_pool.acquire() as conn:
+        row = await conn.fetchrow(
+            "SELECT id, word, translation FROM vocabulary WHERE id=$1 AND user_id=$2",
+            word_id, user_id
+        )
+    if not row:
+        raise HTTPException(status_code=404, detail="word not found")
+    return await ensure_examples(row["id"], row["word"], row["translation"])
+
+
+async def generate_voice(text: str) -> str:
+    """Генерирует аудиофайл через edge_tts."""
+    voice = "ko-KR-SunHiNeural"
+    filename = f"voice_{uuid.uuid4().hex}.mp3"
+    communicate = edge_tts.Communicate(text, voice, rate="-20%")
+    await communicate.save(filename)
+    TTS_GENERATED.inc()
+    return filename
+
+
 async def transcribe_bytes(data: bytes, filename: str, language: str | None = "ko") -> str:
     """Распознаёт речь через Groq Whisper; при ошибке возвращает пустую строку."""
     try:
@@ -2612,71 +2724,80 @@ async def get_or_create_wordday(user_id: int, day: date) -> dict:
 
 
 # ============================================
-# 13. ГЕНЕРАЦИЯ ГОЛОСА
+# 13. ОБРАБОТКА СООБЩЕНИЙ (LLM)
 # ============================================
-async def generate_voice(text: str) -> str:
-    """Генерирует аудиофайл через edge_tts."""
-    voice = "ko-KR-SunHiNeural"
-    filename = f"voice_{uuid.uuid4().hex}.mp3"
-    communicate = edge_tts.Communicate(text, voice, rate="-20%")
-    await communicate.save(filename)
-    TTS_GENERATED.inc()
-    return filename
-
-
 # --- Примеры предложений ---
 _examples_sem = asyncio.Semaphore(2)
 
 
-async def generate_examples(word: str, translation: str) -> list[dict]:
-    """Генерирует примеры употребления через LLM."""
-    prompt = examples_prompt(word, translation)
-    try:
-        raw = await cached_chat(
-            [{"role": "user", "content": prompt}],
-            cache_parts=(word, "examples"),
-            temperature=0.7,
-            max_tokens=400,
-        )
-        return parse_examples_payload(raw)
-    except Exception as e:
-        logging.error(f"examples generation: {e}")
-        return []
-
-
-async def ensure_examples(word_id: int, word: str, translation: str) -> list[dict]:
-    """Возвращает примеры слова; если их нет — генерирует и сохраняет (идемпотентно)."""
-    async with runtime.db_pool.acquire() as conn:
-        rows = await conn.fetch(
-            "SELECT kr, ru FROM examples WHERE word_id=$1 ORDER BY id", word_id
-        )
-    if rows:
-        return [{"kr": r["kr"], "ru": r["ru"]} for r in rows]
-    async with _examples_sem:
-        async with runtime.db_pool.acquire() as conn:
-            rows = await conn.fetch(
-                "SELECT kr, ru FROM examples WHERE word_id=$1 ORDER BY id", word_id
-            )
-        if rows:
-            return [{"kr": r["kr"], "ru": r["ru"]} for r in rows]
-        items = await generate_examples(word, translation)
-        if items:
-            async with runtime.db_pool.acquire() as conn:
-                await conn.executemany(
-                    "INSERT INTO examples (word_id, kr, ru) VALUES ($1,$2,$3) "
-                    "ON CONFLICT (word_id, kr) DO NOTHING",
-                    [(word_id, i["kr"], i["ru"]) for i in items]
-                )
-        return items
-
-
-# --- Синонимы и антонимы ---
 _relations_sem = asyncio.Semaphore(2)
 
 
-def parse_senses_safe(value) -> list[dict]:
-    """Разбирает значения омонима через parse_senses."""
-    return parse_senses(value)
+async def ensure_relations(word_id: int, word: str, translation: str, force: bool = False) -> dict:
+    """Гарантирует связи слова: кэш, БД или генерация."""
+    async with runtime.db_pool.acquire() as conn:
+        row = await conn.fetchrow(
+            "SELECT user_id, synonyms, antonyms FROM vocabulary WHERE id=$1", word_id
+        )
+    if not row:
+        return {"synonyms": [], "antonyms": [], "status": "error"}
+    uid = row["user_id"]
+    if not force and (row["synonyms"] is not None or row["antonyms"] is not None):
+        syn = await resolve_relation_translations(uid, parse_relations(row["synonyms"]))
+        ant = await resolve_relation_translations(uid, parse_relations(row["antonyms"]))
+        if format_relations(syn) != (row["synonyms"] or "") or format_relations(ant) != (row["antonyms"] or ""):
+            async with runtime.db_pool.acquire() as conn:
+                await conn.execute(
+                    "UPDATE vocabulary SET synonyms=$1, antonyms=$2 WHERE id=$3",
+                    format_relations(syn), format_relations(ant), word_id
+                )
+        return {"synonyms": syn, "antonyms": ant, "status": "ok" if (syn or ant) else "empty"}
+    async with _relations_sem:
+        if not force:
+            async with runtime.db_pool.acquire() as conn:
+                row = await conn.fetchrow(
+                    "SELECT synonyms, antonyms FROM vocabulary WHERE id=$1", word_id
+                )
+            if row and (row["synonyms"] is not None or row["antonyms"] is not None):
+                syn = parse_relations(row["synonyms"])
+                ant = parse_relations(row["antonyms"])
+                return {"synonyms": syn, "antonyms": ant, "status": "ok" if (syn or ant) else "empty"}
+        rel = await generate_relations(word, translation)
+        if rel is None:
+            return {"synonyms": [], "antonyms": [], "status": "error"}
+        syn = await resolve_relation_translations(uid, rel["synonyms"])
+        ant = await resolve_relation_translations(uid, rel["antonyms"])
+        async with runtime.db_pool.acquire() as conn:
+            await conn.execute(
+                "UPDATE vocabulary SET synonyms=$1, antonyms=$2 WHERE id=$3",
+                format_relations(syn), format_relations(ant), word_id
+            )
+        return {"synonyms": syn, "antonyms": ant, "status": "ok" if (syn or ant) else "empty"}
+
+
+async def generate_relations(word: str, translation: str) -> dict | None:
+    """Генерирует синонимы и антонимы через LLM."""
+    prompt = relations_prompt(word, translation)
+    fallback = None
+    for extra in ({"reasoning_effort": "low"}, {}):
+        try:
+            raw = await cached_chat(
+                [{"role": "user", "content": prompt}],  # <-- было batch_translate_prompt(still)
+                cache_parts=(word, "relations"),         # <-- было ("batch-rel", ...)
+                temperature=0.4,
+                max_tokens=1200,
+                extra_body=extra,
+            )
+            parsed = parse_relations_payload(raw)
+        except Exception as e:
+            logging.error(f"relations generation: {e}")
+            continue
+        if parsed is None:
+            continue
+        if parsed["synonyms"] or parsed["antonyms"]:
+            return parsed
+        fallback = parsed
+    return fallback
 
 
 async def resolve_relation_translations(user_id: int, items: list[dict]) -> list[dict]:
@@ -2723,178 +2844,54 @@ async def resolve_relation_translations(user_id: int, items: list[dict]) -> list
     return items
 
 
-async def generate_relations(word: str, translation: str) -> dict | None:
-    """Генерирует синонимы и антонимы через LLM."""
-    prompt = relations_prompt(word, translation)
-    fallback = None
-    for extra in ({"reasoning_effort": "low"}, {}):
-        try:
-            raw = await cached_chat(
-                [{"role": "user", "content": prompt}],  # <-- было batch_translate_prompt(still)
-                cache_parts=(word, "relations"),         # <-- было ("batch-rel", ...)
-                temperature=0.4,
-                max_tokens=1200,
-                extra_body=extra,
-            )
-            parsed = parse_relations_payload(raw)
-        except Exception as e:
-            logging.error(f"relations generation: {e}")
-            continue
-        if parsed is None:
-            continue
-        if parsed["synonyms"] or parsed["antonyms"]:
-            return parsed
-        fallback = parsed
-    return fallback
+def parse_senses_safe(value) -> list[dict]:
+    """Разбирает значения омонима через parse_senses."""
+    return parse_senses(value)
 
 
-async def ensure_relations(word_id: int, word: str, translation: str, force: bool = False) -> dict:
-    """Гарантирует связи слова: кэш, БД или генерация."""
-    async with runtime.db_pool.acquire() as conn:
-        row = await conn.fetchrow(
-            "SELECT user_id, synonyms, antonyms FROM vocabulary WHERE id=$1", word_id
-        )
-    if not row:
-        return {"synonyms": [], "antonyms": [], "status": "error"}
-    uid = row["user_id"]
-    if not force and (row["synonyms"] is not None or row["antonyms"] is not None):
-        syn = await resolve_relation_translations(uid, parse_relations(row["synonyms"]))
-        ant = await resolve_relation_translations(uid, parse_relations(row["antonyms"]))
-        if format_relations(syn) != (row["synonyms"] or "") or format_relations(ant) != (row["antonyms"] or ""):
-            async with runtime.db_pool.acquire() as conn:
-                await conn.execute(
-                    "UPDATE vocabulary SET synonyms=$1, antonyms=$2 WHERE id=$3",
-                    format_relations(syn), format_relations(ant), word_id
-                )
-        return {"synonyms": syn, "antonyms": ant, "status": "ok" if (syn or ant) else "empty"}
-    async with _relations_sem:
-        if not force:
-            async with runtime.db_pool.acquire() as conn:
-                row = await conn.fetchrow(
-                    "SELECT synonyms, antonyms FROM vocabulary WHERE id=$1", word_id
-                )
-            if row and (row["synonyms"] is not None or row["antonyms"] is not None):
-                syn = parse_relations(row["synonyms"])
-                ant = parse_relations(row["antonyms"])
-                return {"synonyms": syn, "antonyms": ant, "status": "ok" if (syn or ant) else "empty"}
-        rel = await generate_relations(word, translation)
-        if rel is None:
-            return {"synonyms": [], "antonyms": [], "status": "error"}
-        syn = await resolve_relation_translations(uid, rel["synonyms"])
-        ant = await resolve_relation_translations(uid, rel["antonyms"])
-        async with runtime.db_pool.acquire() as conn:
-            await conn.execute(
-                "UPDATE vocabulary SET synonyms=$1, antonyms=$2 WHERE id=$3",
-                format_relations(syn), format_relations(ant), word_id
-            )
-        return {"synonyms": syn, "antonyms": ant, "status": "ok" if (syn or ant) else "empty"}
-
-
-@api.post("/api/vocabulary/level")
-async def set_word_level(req: SetLevelRequest, user_id: int = Depends(require_user)):
-    """Ставит уровень слова вручную или сбрасывает на авто."""
-    async with runtime.db_pool.acquire() as conn:
-        row = await conn.fetchrow(
-            "SELECT word, translation FROM vocabulary WHERE id=$1 AND user_id=$2", req.word_id, user_id
-        )
-    if not row:
-        raise HTTPException(status_code=404, detail="word not found")
-    if req.auto:
-        async with runtime.db_pool.acquire() as conn:
-            await conn.execute("UPDATE vocabulary SET level=NULL WHERE id=$1", req.word_id)
-        lv = await ensure_level(req.word_id, row["word"], row["translation"])
-    else:
-        lv = clamp_level(req.level)
-        async with runtime.db_pool.acquire() as conn:
-            await conn.execute(
-                "UPDATE vocabulary SET level=$1 WHERE id=$2 AND user_id=$3", lv, req.word_id, user_id
-            )
-    return {"level": lv}
-
-
-@api.post("/api/vocabulary/fav")
-async def set_word_fav(req: SetFavRequest, user_id: int = Depends(require_user)):
-    """Переключает избранное у слова."""
-    async with runtime.db_pool.acquire() as conn:
-        res = await conn.execute(
-            "UPDATE vocabulary SET fav=$1 WHERE id=$2 AND user_id=$3", req.fav, req.word_id, user_id
-        )
-    if res == "UPDATE 0":
-        raise HTTPException(status_code=404, detail="word not found")
-    return {"fav": req.fav}
-
-
-@api.post("/api/levels/backfill")
-async def backfill_levels(user_id: int = Depends(require_user)):
-    """Присваивает уровни всем словам пользователя без уровня (seed → LLM)."""
+async def ensure_examples(word_id: int, word: str, translation: str) -> list[dict]:
+    """Возвращает примеры слова; если их нет — генерирует и сохраняет (идемпотентно)."""
     async with runtime.db_pool.acquire() as conn:
         rows = await conn.fetch(
-            "SELECT id, word, translation FROM vocabulary WHERE user_id=$1 AND level IS NULL",
-            user_id
+            "SELECT kr, ru FROM examples WHERE word_id=$1 ORDER BY id", word_id
         )
-    assigned = 0
-    sem = asyncio.Semaphore(3)
-
-    async def one(r):
-        nonlocal assigned
-        async with sem:
-            lv = await guess_level(r["word"], r["translation"])
-        if lv is not None:
+    if rows:
+        return [{"kr": r["kr"], "ru": r["ru"]} for r in rows]
+    async with _examples_sem:
+        async with runtime.db_pool.acquire() as conn:
+            rows = await conn.fetch(
+                "SELECT kr, ru FROM examples WHERE word_id=$1 ORDER BY id", word_id
+            )
+        if rows:
+            return [{"kr": r["kr"], "ru": r["ru"]} for r in rows]
+        items = await generate_examples(word, translation)
+        if items:
             async with runtime.db_pool.acquire() as conn:
-                await conn.execute("UPDATE vocabulary SET level=$1 WHERE id=$2", lv, r["id"])
-            assigned += 1
+                await conn.executemany(
+                    "INSERT INTO examples (word_id, kr, ru) VALUES ($1,$2,$3) "
+                    "ON CONFLICT (word_id, kr) DO NOTHING",
+                    [(word_id, i["kr"], i["ru"]) for i in items]
+                )
+        return items
 
-    await asyncio.gather(*(one(r) for r in rows))
-    return {"assigned": assigned, "remaining": len(rows) - assigned}
 
-
-@api.get("/api/relations")
-async def get_relations(
-    word_id: int = Query(...),
-    user_id: int = Depends(require_user),
-    force: bool = Query(False),
-):
-    """Возвращает синонимы и антонимы, при force перегенерирует."""
-    async with runtime.db_pool.acquire() as conn:
-        row = await conn.fetchrow(
-            "SELECT id, word, translation FROM vocabulary WHERE id=$1 AND user_id=$2", word_id, user_id
+# --- Синонимы и антонимы ---
+async def generate_examples(word: str, translation: str) -> list[dict]:
+    """Генерирует примеры употребления через LLM."""
+    prompt = examples_prompt(word, translation)
+    try:
+        raw = await cached_chat(
+            [{"role": "user", "content": prompt}],
+            cache_parts=(word, "examples"),
+            temperature=0.7,
+            max_tokens=400,
         )
-    if not row:
-        raise HTTPException(status_code=404, detail="word not found")
-    return await ensure_relations(row["id"], row["word"], row["translation"], force=force)
+        return parse_examples_payload(raw)
+    except Exception as e:
+        logging.error(f"examples generation: {e}")
+        return []
 
 
-@api.post("/api/vocabulary/relations")
-async def set_relations(req: SetRelationsRequest, user_id: int = Depends(require_user)):
-    """Сохраняет синонимы и антонимы слова."""
-    syn = await resolve_relation_translations(user_id, parse_relations(req.synonyms))
-    ant = await resolve_relation_translations(user_id, parse_relations(req.antonyms))
-    async with runtime.db_pool.acquire() as conn:
-        res = await conn.execute(
-            "UPDATE vocabulary SET synonyms=$1, antonyms=$2 WHERE id=$3 AND user_id=$4",
-            format_relations(syn), format_relations(ant), req.word_id, user_id,
-        )
-    if res == "UPDATE 0":
-        raise HTTPException(status_code=404, detail="word not found")
-    return {"synonyms": syn, "antonyms": ant}
-
-
-@api.get("/api/examples")
-async def get_examples(word_id: int = Query(...), user_id: int = Depends(require_user)):
-    """Возвращает примеры употребления слова."""
-    async with runtime.db_pool.acquire() as conn:
-        row = await conn.fetchrow(
-            "SELECT id, word, translation FROM vocabulary WHERE id=$1 AND user_id=$2",
-            word_id, user_id
-        )
-    if not row:
-        raise HTTPException(status_code=404, detail="word not found")
-    return await ensure_examples(row["id"], row["word"], row["translation"])
-
-
-# ============================================
-# 14. ОБРАБОТКА СООБЩЕНИЙ (LLM)
-# ============================================
 async def process_and_reply(message: types.Message, user_id: int, prompt_text: str, is_translation: bool = False,
                             word_to_save: str | None = None):
     """Отправляет запрос к LLM и обрабатывает ответ."""
@@ -2972,7 +2969,7 @@ async def process_and_reply(message: types.Message, user_id: int, prompt_text: s
 
 
 # ============================================
-# 15. FSM STATES
+# 14. FSM STATES
 # ============================================
 class BotStates(StatesGroup):
     """FSM-состояния диалогов бота."""
@@ -2990,7 +2987,7 @@ class BotStates(StatesGroup):
 
 
 # ============================================
-# 16. КЛАВИАТУРА
+# 15. КЛАВИАТУРА
 # ============================================
 def get_main_keyboard():
     """Собирает главную клавиатуру меню."""
@@ -3023,7 +3020,7 @@ MENU_LABELS = {b.text for row in get_main_keyboard().keyboard for b in row if ge
 
 
 # ============================================
-# 17. ОБРАБОТЧИКИ КОМАНД И КНОПОК
+# 16. ОБРАБОТЧИКИ КОМАНД И КНОПОК
 # ============================================
 @dp.message(CommandStart())
 async def command_start_handler(message: types.Message, state: FSMContext) -> None:
@@ -4723,7 +4720,7 @@ async def chat_handler(message: types.Message, state: FSMContext) -> None:
 
 
 # ============================================
-# 18. НАСТРОЙКИ УВЕДОМЛЕНИЙ
+# 17. НАСТРОЙКИ УВЕДОМЛЕНИЙ
 # ============================================
 def settings_text(s: dict) -> str:
     """Формирует текст настроек напоминаний."""
@@ -4921,7 +4918,7 @@ async def voice_command_handler(message: types.Message, state: FSMContext):
 
 
 # ============================================
-# 19. НАПОМИНАНИЯ
+# 18. НАПОМИНАНИЯ
 # ============================================
 async def send_daily_reminders():
     """Проверяется каждый час; отправляет в личный час пользователя."""
@@ -4989,7 +4986,7 @@ async def send_daily_reminders():
 
 
 # ============================================
-# 20. ИНТЕРВАЛЬНЫЕ АУДИО-ПОВТОРЫ
+# 19. ИНТЕРВАЛЬНЫЕ АУДИО-ПОВТОРЫ
 # ============================================
 async def send_audio_repeats_for(user_id: int, slot: str) -> int:
     """Отправляет подборку аудио-повторов за слот (утро/вечер)."""
@@ -5120,7 +5117,7 @@ async def send_seasonal_push():
 
 
 # ============================================
-# 21. SENTRY: интеграции приложения
+# 20. SENTRY: интеграции приложения
 # ============================================
 @dp.errors()
 async def sentry_tg_error(event: types.ErrorEvent):
@@ -5212,7 +5209,7 @@ async def api_sentry_probe(user_id: int = Depends(require_user), mode: str = Que
 
 
 # ============================================
-# 22. ЗАПУСК
+# 21. ЗАПУСК
 # ============================================
 async def run_api():
     """Запускает FastAPI сервер."""
