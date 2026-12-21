@@ -2477,18 +2477,7 @@ async def ensure_level(word_id: int, word: str, translation: str) -> int | None:
 
 
 # ============================================
-# 10. МИНИ-ДИАЛОГИ (ролевые сцены)
-# ============================================
-def get_dialog_keyboard():
-    """Собирает клавиатуру диалога: подсказка и завершение."""
-    return ReplyKeyboardMarkup(
-        keyboard=[[KeyboardButton(text="💡 Подсказка"), KeyboardButton(text="🛑 Завершить диалог")]],
-        resize_keyboard=True
-    )
-
-
-# ============================================
-# 11. АУДИРОВАНИЕ (listening)
+# 10. АУДИРОВАНИЕ (listening)
 # ============================================
 LISTENING_QUESTIONS = 6
 
@@ -2537,7 +2526,7 @@ async def grammar_particles(user_id: int = Depends(require_user), count: int = Q
 
 
 # ============================================
-# 12. ОМОНИМЫ И МНОГОЗНАЧНЫЕ СЛОВА
+# 11. ОМОНИМЫ И МНОГОЗНАЧНЫЕ СЛОВА
 # ============================================
 def needs_sense_clarification(word: str, text: str) -> bool:
     """Слово многозначное и пользователь ещё не указал перевод кириллицей."""
@@ -2575,7 +2564,7 @@ async def save_sense_word(message, user_id: int, word: str, sense: dict, senses:
 
 
 # ============================================
-# 13. СЛОВО ДНЯ
+# 12. СЛОВО ДНЯ
 # ============================================
 WORD_OF_DAY_POOL = [
     ("정", "привязанность/душевная связь"),
@@ -2644,7 +2633,7 @@ async def get_or_create_wordday(user_id: int, day: date) -> dict:
 
 
 # ============================================
-# 14. ГЕНЕРАЦИЯ ГОЛОСА
+# 13. ГЕНЕРАЦИЯ ГОЛОСА
 # ============================================
 async def generate_voice(text: str) -> str:
     """Генерирует аудиофайл через edge_tts."""
@@ -2925,7 +2914,7 @@ async def get_examples(word_id: int = Query(...), user_id: int = Depends(require
 
 
 # ============================================
-# 15. ОБРАБОТКА СООБЩЕНИЙ (LLM)
+# 14. ОБРАБОТКА СООБЩЕНИЙ (LLM)
 # ============================================
 async def process_and_reply(message: types.Message, user_id: int, prompt_text: str, is_translation: bool = False,
                             word_to_save: str | None = None):
@@ -3007,7 +2996,7 @@ async def process_and_reply(message: types.Message, user_id: int, prompt_text: s
 
 
 # ============================================
-# 16. FSM STATES
+# 15. FSM STATES
 # ============================================
 class BotStates(StatesGroup):
     """FSM-состояния диалогов бота."""
@@ -3025,7 +3014,7 @@ class BotStates(StatesGroup):
 
 
 # ============================================
-# 17. КЛАВИАТУРА
+# 16. КЛАВИАТУРА
 # ============================================
 def get_main_keyboard():
     """Собирает главную клавиатуру меню."""
@@ -3045,12 +3034,20 @@ def get_main_keyboard():
     return ReplyKeyboardMarkup(keyboard=rows, resize_keyboard=True)
 
 
+def get_dialog_keyboard():
+    """Собирает клавиатуру диалога: подсказка и завершение."""
+    return ReplyKeyboardMarkup(
+        keyboard=[[KeyboardButton(text="💡 Подсказка"), KeyboardButton(text="🛑 Завершить диалог")]],
+        resize_keyboard=True
+    )
+
+
 # Подписи главного меню: единый источник — сама клавиатура.
 MENU_LABELS = {b.text for row in get_main_keyboard().keyboard for b in row if getattr(b, "text", None)}
 
 
 # ============================================
-# 18. ОБРАБОТЧИКИ КОМАНД И КНОПОК
+# 17. ОБРАБОТЧИКИ КОМАНД И КНОПОК
 # ============================================
 @dp.message(CommandStart())
 async def command_start_handler(message: types.Message, state: FSMContext) -> None:
@@ -4750,7 +4747,7 @@ async def chat_handler(message: types.Message, state: FSMContext) -> None:
 
 
 # ============================================
-# 19. НАСТРОЙКИ УВЕДОМЛЕНИЙ
+# 18. НАСТРОЙКИ УВЕДОМЛЕНИЙ
 # ============================================
 def settings_text(s: dict) -> str:
     """Формирует текст настроек напоминаний."""
@@ -4948,7 +4945,7 @@ async def voice_command_handler(message: types.Message, state: FSMContext):
 
 
 # ============================================
-# 20. НАПОМИНАНИЯ
+# 19. НАПОМИНАНИЯ
 # ============================================
 async def send_daily_reminders():
     """Проверяется каждый час; отправляет в личный час пользователя."""
@@ -5016,7 +5013,7 @@ async def send_daily_reminders():
 
 
 # ============================================
-# 21. ИНТЕРВАЛЬНЫЕ АУДИО-ПОВТОРЫ
+# 20. ИНТЕРВАЛЬНЫЕ АУДИО-ПОВТОРЫ
 # ============================================
 async def send_audio_repeats_for(user_id: int, slot: str) -> int:
     """Отправляет подборку аудио-повторов за слот (утро/вечер)."""
@@ -5147,7 +5144,7 @@ async def send_seasonal_push():
 
 
 # ============================================
-# 22. SENTRY: интеграции приложения
+# 21. SENTRY: интеграции приложения
 # ============================================
 @dp.errors()
 async def sentry_tg_error(event: types.ErrorEvent):
@@ -5239,7 +5236,7 @@ async def api_sentry_probe(user_id: int = Depends(require_user), mode: str = Que
 
 
 # ============================================
-# 23. ЗАПУСК
+# 22. ЗАПУСК
 # ============================================
 async def run_api():
     """Запускает FastAPI сервер."""
