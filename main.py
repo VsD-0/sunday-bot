@@ -2332,11 +2332,52 @@ async def set_word_topic(req: SetTopicRequest, user_id: int = Depends(require_us
 
 
 # ============================================
-# 7. LLM: КЛИЕНТ GROQ
+# 7. LLM: КЛИЕНТ И КЭШ GROQ
 # ============================================
-async def cached_chat(messages, cache_parts=None, **kwargs):
+GROQ_BASE_URL = "https://api.groq.com/openai/v1"
+LLM_TIMEOUT = 60.0     # секунд на запрос; дефолт SDK 600 с — слишком долго для бота
+LLM_MAX_RETRIES = 2    # повторы при 429/5xx; SDK сам уважает Retry-After
+STT_MODEL = "whisper-large-v3"  # распознавание речи идёт через тот же клиент
+LLM_CACHE_TTL_DAYS = 30    # ответ живёт месяц
+LLM_CACHE_MAX_ROWS = 2000  # сверх лимита вытесняется по created_at
+
+
+# Модель чата задаётся MODEL_NAME (Settings), ключ — GROQ_API_KEY.
+client = AsyncOpenAI(
+    base_url=GROQ_BASE_URL,
+    api_key=GROQ_API_KEY,
+    timeout=LLM_TIMEOUT,
+    max_retries=LLM_MAX_RETRIES,
+)
+
+
+async def llm_cache_get(key: str) -> str | None:
+    """Достаёт ответ из кэша LLM и увеличивает счётчик обращений."""
+    async with runtime.db_pool.acquire() as conn:
+        row = await conn.fetchrow(
+            "SELECT response FROM llm_cache WHERE key=$1 AND created_at >= now() - make_interval(days => $2)",
+            key, LLM_CACHE_TTL_DAYS)
+        if row:
+            await conn.execute("UPDATE llm_cache SET hits = hits + 1 WHERE key=$1", key)
+            return row["response"]
+    return None
+
+
+async def llm_cache_set(key: str, response: str) -> None:
+    """Кладёт ответ в кэш LLM и подчищает устаревшие записи."""
+    async with runtime.db_pool.acquire() as conn:
+        await conn.execute(
+            """INSERT INTO llm_cache (key, response) VALUES ($1,$2)
+               ON CONFLICT (key) DO UPDATE SET response=EXCLUDED.response, created_at=now()""",
+            key, response)
+        await conn.execute(
+            "DELETE FROM llm_cache WHERE key NOT IN (SELECT key FROM llm_cache ORDER BY created_at DESC LIMIT $1)",
+            LLM_CACHE_MAX_ROWS)
+
+
+async def cached_chat(messages: list[dict], cache_parts: tuple | None = None, **kwargs) -> str:
     """Обёртка над Groq: при попадании в кэш возвращает ответ без запроса к API."""
-    key = llm_cache_key(*cache_parts) if cache_parts is not None else None
+    key = llm_cache_key(MODEL_NAME, *cache_parts) if cache_parts is not None else None
     if key:
         hit = await llm_cache_get(key)
         if hit is not None:
@@ -2351,43 +2392,6 @@ async def cached_chat(messages, cache_parts=None, **kwargs):
         await llm_cache_set(key, text)
     return text
 
-
-async def llm_cache_set(key: str, response: str):
-    """Кладёт ответ в кэш LLM и подчищает устаревшие записи."""
-    async with runtime.db_pool.acquire() as conn:
-        await conn.execute(
-            """INSERT INTO llm_cache (key, response) VALUES ($1,$2)
-               ON CONFLICT (key) DO UPDATE SET response=EXCLUDED.response, created_at=now()""",
-            key, response)
-        await conn.execute(
-            "DELETE FROM llm_cache WHERE key NOT IN (SELECT key FROM llm_cache ORDER BY created_at DESC LIMIT $1)",
-            LLM_CACHE_MAX_ROWS)
-
-
-async def llm_cache_get(key: str):
-    """Достаёт ответ из кэша LLM и увеличивает счётчик обращений."""
-    async with runtime.db_pool.acquire() as conn:
-        row = await conn.fetchrow(
-            "SELECT response FROM llm_cache WHERE key=$1 AND created_at >= now() - make_interval(days => $2)",
-            key, LLM_CACHE_TTL_DAYS)
-        if row:
-            await conn.execute("UPDATE llm_cache SET hits = hits + 1 WHERE key=$1", key)
-            return row["response"]
-    return None
-
-
-GROQ_BASE_URL = "https://api.groq.com/openai/v1"
-LLM_TIMEOUT = 60.0     # секунд на запрос; дефолт SDK 600 с — слишком долго для бота
-LLM_MAX_RETRIES = 2    # повторы при 429/5xx; SDK сам уважает Retry-After
-STT_MODEL = "whisper-large-v3"  # распознавание речи идёт через тот же клиент
-
-# Модель чата задаётся MODEL_NAME (Settings), ключ — GROQ_API_KEY.
-client = AsyncOpenAI(
-    base_url=GROQ_BASE_URL,
-    api_key=GROQ_API_KEY,
-    timeout=LLM_TIMEOUT,
-    max_retries=LLM_MAX_RETRIES,
-)
 
 # ============================================
 # 8. ДИКТАНТ
@@ -2965,14 +2969,7 @@ async def get_examples(word_id: int = Query(...), user_id: int = Depends(require
 
 
 # ============================================
-# 16. КЭШ LLM-ОТВЕТОВ (одинаковые запросы не тратят токены)
-# ============================================
-LLM_CACHE_TTL_DAYS = 30
-LLM_CACHE_MAX_ROWS = 2000
-
-
-# ============================================
-# 17. ОБРАБОТКА СООБЩЕНИЙ (LLM)
+# 16. ОБРАБОТКА СООБЩЕНИЙ (LLM)
 # ============================================
 async def process_and_reply(message: types.Message, user_id: int, prompt_text: str, is_translation: bool = False,
                             word_to_save: str | None = None):
@@ -3054,7 +3051,7 @@ async def process_and_reply(message: types.Message, user_id: int, prompt_text: s
 
 
 # ============================================
-# 18. FSM STATES
+# 17. FSM STATES
 # ============================================
 class BotStates(StatesGroup):
     """FSM-состояния диалогов бота."""
@@ -3072,7 +3069,7 @@ class BotStates(StatesGroup):
 
 
 # ============================================
-# 19. КЛАВИАТУРА
+# 18. КЛАВИАТУРА
 # ============================================
 def get_main_keyboard():
     """Собирает главную клавиатуру меню."""
@@ -3093,7 +3090,7 @@ def get_main_keyboard():
 
 
 # ============================================
-# 20. ОБРАБОТЧИКИ КОМАНД И КНОПОК
+# 19. ОБРАБОТЧИКИ КОМАНД И КНОПОК
 # ============================================
 @dp.message(CommandStart())
 async def command_start_handler(message: types.Message, state: FSMContext) -> None:
@@ -4793,7 +4790,7 @@ async def chat_handler(message: types.Message, state: FSMContext) -> None:
 
 
 # ============================================
-# 21. НАСТРОЙКИ УВЕДОМЛЕНИЙ
+# 20. НАСТРОЙКИ УВЕДОМЛЕНИЙ
 # ============================================
 def settings_text(s: dict) -> str:
     """Формирует текст настроек напоминаний."""
@@ -4991,7 +4988,7 @@ async def voice_command_handler(message: types.Message, state: FSMContext):
 
 
 # ============================================
-# 22. НАПОМИНАНИЯ
+# 21. НАПОМИНАНИЯ
 # ============================================
 async def send_daily_reminders():
     """Проверяется каждый час; отправляет в личный час пользователя."""
@@ -5059,7 +5056,7 @@ async def send_daily_reminders():
 
 
 # ============================================
-# 23. ИНТЕРВАЛЬНЫЕ АУДИО-ПОВТОРЫ
+# 22. ИНТЕРВАЛЬНЫЕ АУДИО-ПОВТОРЫ
 # ============================================
 async def send_audio_repeats_for(user_id: int, slot: str) -> int:
     """Отправляет подборку аудио-повторов за слот (утро/вечер)."""
@@ -5190,7 +5187,7 @@ async def send_seasonal_push():
 
 
 # ============================================
-# 24. SENTRY: интеграции приложения
+# 23. SENTRY: интеграции приложения
 # ============================================
 @dp.errors()
 async def sentry_tg_error(event: types.ErrorEvent):
@@ -5282,7 +5279,7 @@ async def api_sentry_probe(user_id: int = Depends(require_user), mode: str = Que
 
 
 # ============================================
-# 25. ЗАПУСК
+# 24. ЗАПУСК
 # ============================================
 async def run_api():
     """Запускает FastAPI сервер."""
