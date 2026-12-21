@@ -257,13 +257,20 @@ async def telegram_webhook(request: Request):
         update = types.Update.model_validate(data)
     except Exception:
         raise HTTPException(status_code=400, detail="bad update")
-    asyncio.create_task(_safe_feed(update))
+    _spawn(_safe_feed(update))
     return {"ok": True}
 
 
 def is_admin(user_id: int) -> bool:
     """Проверяет, входит ли user_id в ADMIN_IDS."""
     return user_id in ADMIN_IDS
+
+
+def _spawn(coro) -> None:
+    """Запускает фоновую задачу, удерживая ссылку до её завершения."""
+    task = asyncio.create_task(coro)
+    runtime.BG_TASKS.add(task)
+    task.add_done_callback(runtime.BG_TASKS.discard)
 
 
 # ============================================
@@ -1856,7 +1863,7 @@ async def learn_pack(req: PackLearnRequest, user_id: int = Depends(require_user)
     p = WORD_PACKS.get(req.pack_id)
     if not p:
         raise HTTPException(status_code=404, detail="pack not found")
-    words = p["words"][:req.limit] if req.limit else p["words"]  # или h["words"]
+    words = p["words"][:req.limit] if req.limit else p["words"]
     async with runtime.db_pool.acquire() as conn:
         added = await _add_pack_words(conn, user_id, words)
     await db.bump_activity(user_id, added)
@@ -2023,10 +2030,10 @@ async def api_wordday_learn(user_id: int = Depends(require_user)):
     seed_level = LEVEL_SEED.get(wd["word"])
     wid = await db.save_word(user_id, wd["word"], wd["translation"], topic, seed_level)
     if wid:
-        asyncio.create_task(ensure_examples(wid, wd["word"], wd["translation"]))
-        asyncio.create_task(ensure_relations(wid, wd["word"], wd["translation"]))
+        _spawn(ensure_examples(wid, wd["word"], wd["translation"]))
+        _spawn(ensure_relations(wid, wd["word"], wd["translation"]))
         if seed_level is None:
-            asyncio.create_task(ensure_level(wid, wd["word"], wd["translation"]))
+            _spawn(ensure_level(wid, wd["word"], wd["translation"]))
     return {"success": True, "word": wd["word"]}
 
 
@@ -2379,9 +2386,9 @@ async def learn_topic(user_id: int, topic: str) -> dict:
             user_id, [kr for kr, _ in words]
         )
     for r in rows:
-        asyncio.create_task(ensure_examples(r["id"], r["word"], r["translation"]))
-        asyncio.create_task(ensure_relations(r["id"], r["word"], r["translation"]))
-        asyncio.create_task(ensure_level(r["id"], r["word"], r["translation"]))
+        _spawn(ensure_examples(r["id"], r["word"], r["translation"]))
+        _spawn(ensure_relations(r["id"], r["word"], r["translation"]))
+        _spawn(ensure_level(r["id"], r["word"], r["translation"]))
     return {"added": after - before, "total": after, "topic": topic}
 
 
@@ -2538,10 +2545,10 @@ async def save_sense_word(message, user_id: int, word: str, sense: dict, senses:
                 "UPDATE vocabulary SET senses=$1 WHERE id=$2",
                 json.dumps(senses, ensure_ascii=False), wid
             )
-        asyncio.create_task(ensure_examples(wid, word, sense["ru"]))
-        asyncio.create_task(ensure_relations(wid, word, sense["ru"]))
+        _spawn(ensure_examples(wid, word, sense["ru"]))
+        _spawn(ensure_relations(wid, word, sense["ru"]))
         if seed_level is None:
-            asyncio.create_task(ensure_level(wid, word, sense["ru"]))
+            _spawn(ensure_level(wid, word, sense["ru"]))
     lines = [f"✅ Сохранено: <b>{word}</b> — {sense['ru']} ({sense['ctx']})"]
     if topic:
         lines.append(f"🏷 Тема: {TOPICS[topic]['emoji']} {TOPICS[topic]['label']}")
@@ -3007,10 +3014,10 @@ async def process_and_reply(message: types.Message, user_id: int, prompt_text: s
             wid = await db.save_word(user_id, korean, translation[:100], topic, seed_level)
             await db.push_context_word(user_id, korean, translation)
             if wid:
-                asyncio.create_task(ensure_examples(wid, korean, translation[:100]))
-                asyncio.create_task(ensure_relations(wid, korean, translation[:100]))
+                _spawn(ensure_examples(wid, korean, translation[:100]))
+                _spawn(ensure_relations(wid, korean, translation[:100]))
                 if seed_level is None:
-                    asyncio.create_task(ensure_level(wid, korean, translation[:100]))
+                    _spawn(ensure_level(wid, korean, translation[:100]))
             if seed_level:
                 cleaned += f"\n🎚 Уровень: TOPIK {seed_level}"
             if topic:
