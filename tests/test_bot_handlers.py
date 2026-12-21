@@ -361,3 +361,10 @@ def test_dialogs_menu(tg):
     m = msg("💬 Диалоги")
     run(main.dialogs_menu(m, FakeState()))
     assert "Мини-диалоги" in m.answers[0]
+
+
+def test_menu_labels_match_keyboard():
+    """MENU_LABELS не расходится с подписями главного меню."""
+    kb = main.get_main_keyboard()
+    labels = {b.text for row in kb.keyboard for b in row if getattr(b, "text", None)}
+    assert main.MENU_LABELS == labels
