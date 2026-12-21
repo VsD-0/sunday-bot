@@ -776,6 +776,7 @@ async def monitor_watchdog() -> None:
             await notify_admins("🚨 Sunday: API/DB не отвечает более 2 минут. Проверь Render и Supabase.")
     # Попутно чистим устаревшие кэши (rate-limit и сессии), чтобы не плодить отдельный job
     prune_rate()
+    _prune_rounds()
 
 
 # ============================================
@@ -2394,18 +2395,9 @@ async def cached_chat(messages: list[dict], cache_parts: tuple | None = None, **
 
 
 # ============================================
-# 8. ДИКТАНТ
+# 8. ДИКТАНТ: ΡАУΗДЫ
 # ============================================
-MENU_LABELS = {
-    "📖 Перевод слова", "🗣 Объясни грамматику", "💬 Диалоги",
-    "🎲 Случайное слово", "📚 Мои слова", "🔄 Повторить слова",
-    "🔔 Напоминания", "📱 Приложение", "🗂 Темы", "🎧 Аудио-повторы",
-    "👂 Аудирование", "📕 Ошибки", "🌅 Слово дня", "🏅 Рейтинг", "📊 Отчёт",
-    "🎓 Экзамен",
-}
-
-
-def _prune_rounds():
+def _prune_rounds() -> None:
     """Удаляет раунды диктанта старше DICTATION_ROUND_TTL."""
     cutoff = time.time() - DICTATION_ROUND_TTL
     for k in [k for k, v in runtime.DICTATION_ROUNDS.items() if v["ts"] < cutoff]:
@@ -3087,6 +3079,10 @@ def get_main_keyboard():
     if MINI_APP_URL:
         rows.append([KeyboardButton(text="📱 Приложение", web_app=WebAppInfo(url=MINI_APP_URL))])
     return ReplyKeyboardMarkup(keyboard=rows, resize_keyboard=True)
+
+
+# Подписи главного меню: единый источник — сама клавиатура.
+MENU_LABELS = {b.text for row in get_main_keyboard().keyboard for b in row if getattr(b, "text", None)}
 
 
 # ============================================
