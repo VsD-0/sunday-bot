@@ -27,3 +27,5 @@ INLINE_CACHE: dict = {}
 MON: dict = {"cons": 0, "incident": False, "db_ok": True, "last_check": None}
 SENTRY_ENABLED: bool = False
 SENTRY_STATUS: str = ""
+
+BG_TASKS: set = set()
