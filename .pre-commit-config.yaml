@@ -30,6 +30,7 @@ repos:
         language: system
         pass_filenames: false
         always_run: true
+        stages: [pre-commit]
 
       - id: blank-lines-main
         name: PEP8 blank lines in main.py
@@ -37,6 +38,7 @@ repos:
         language: system
         pass_filenames: false
         always_run: true
+        stages: [pre-commit]
 
       - id: pytest-full
         name: pytest (full suite before push)

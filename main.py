@@ -1598,6 +1598,35 @@ async def api_widget(user_id: int = Depends(require_user)):
 # ============================================
 # 6. КОНТЕНТ, ОБУЧЕНИЕ И АДМИН-API
 # ============================================
+# --- Хелперы пакетов ---
+def _pack_progress(words: list[str], have: dict) -> dict:
+    """Считает total/added/learned для набора слов по словарю пользователя."""
+    return {
+        "total": len(words),
+        "added": sum(1 for w in words if w in have),
+        "learned": sum(1 for w in words if have.get(w, 0) >= 4),
+    }
+
+
+async def _add_pack_words(conn, user_id: int, words: list[tuple]) -> int:
+    """Добавляет отсутствующие слова (kr, ru, level); возвращает число добавленных."""
+    if not words:
+        return 0
+    existing = {r.get("word") for r in await conn.fetch(
+        "SELECT word FROM vocabulary WHERE user_id=$1 AND word = ANY($2::text[])",
+        user_id, [w[0] for w in words])}
+    fresh, seen = [], set()
+    for kr, ru, lv in words:
+        if kr not in existing and kr not in seen:
+            seen.add(kr)
+            fresh.append((user_id, kr, ru, guess_topic(kr, ru), lv))
+    if fresh:
+        await conn.executemany(
+            "INSERT INTO vocabulary (user_id, word, translation, topic, level, next_review) "
+            "VALUES ($1,$2,$3,$4,$5, now())", fresh)
+    return len(fresh)
+
+
 # --- Видео-разборы ---
 @api.get("/api/videos")
 async def api_videos(user_id: int = Depends(require_user), level: int = Query(0)):
@@ -1651,7 +1680,8 @@ async def list_dramas(user_id: int = Depends(require_user)):
         out.append({"id": did, "title": d["title"], "emoji": d["emoji"], "desc": d["desc"],
                     "total": len(words),
                     "added": sum(1 for w in words if w in have),
-                    "learned": sum(1 for w in words if have.get(w, 0) >= 4)})
+                    "learned": sum(1 for w in words if have.get(w, 0) >= 4),
+                    **_pack_progress(words, have)})
     return out
 
 
@@ -1683,20 +1713,15 @@ async def learn_drama(req: DramaLearnRequest, user_id: int = Depends(require_use
     words = d["words"][:req.limit] if req.limit else d["words"]
     added = 0
     async with runtime.db_pool.acquire() as conn:
-        for kr, ru, lv, ep, lkr, lru, sc in words:
-            if not await conn.fetchval("SELECT 1 FROM vocabulary WHERE user_id=$1 AND word=$2", user_id, kr):
-                await conn.execute(
-                    "INSERT INTO vocabulary (user_id, word, translation, topic, level, next_review) "
-                    "VALUES ($1,$2,$3,$4,$5, now())",
-                    user_id, kr, ru, guess_topic(kr, ru), lv)
-                added += 1
-            await conn.execute(
-                """INSERT INTO drama_scenes (user_id, word, drama_id, episode, line_kr, line_ru, scene)
-                   VALUES ($1,$2,$3,$4,$5,$6,$7)
-                   ON CONFLICT (user_id, word) DO UPDATE SET
-                     drama_id=EXCLUDED.drama_id, episode=EXCLUDED.episode,
-                     line_kr=EXCLUDED.line_kr, line_ru=EXCLUDED.line_ru, scene=EXCLUDED.scene""",
-                user_id, kr, req.drama_id, ep, lkr, lru, sc)
+        added = await _add_pack_words(conn, user_id, [(w[0], w[1], w[2]) for w in words])
+        await conn.executemany(
+            """INSERT INTO drama_scenes (user_id, word, drama_id, episode, line_kr, line_ru, scene)
+               VALUES ($1,$2,$3,$4,$5,$6,$7)
+               ON CONFLICT (user_id, word) DO UPDATE SET
+                 drama_id=EXCLUDED.drama_id, episode=EXCLUDED.episode,
+                 line_kr=EXCLUDED.line_kr, line_ru=EXCLUDED.line_ru, scene=EXCLUDED.scene""",
+            [(user_id, kr, req.drama_id, ep, lkr, lru, sc) for kr, ru, lv, ep, lkr, lru, sc in words],
+        )
     await db.bump_activity(user_id, added)
     return {"added": added, "skipped": len(words) - added, "total": len(d["words"])}
 
@@ -1732,6 +1757,7 @@ async def api_season(user_id: int = Depends(require_user)):
             "total": len(words),
             "added": sum(1 for w in words if w in have),
             "learned": sum(1 for w in words if have.get(w, 0) >= 4),
+            **_pack_progress(words, have)
         })
     return {"today": day.isoformat(), "active": holiday_today(day),
             "next": next_holiday(day), "holidays": holidays}
@@ -1757,16 +1783,8 @@ async def learn_season(req: SeasonLearnRequest, user_id: int = Depends(require_u
     if not h:
         raise HTTPException(status_code=404, detail="holiday not found")
     words = h["words"][:req.limit] if req.limit else h["words"]
-    added = 0
     async with runtime.db_pool.acquire() as conn:
-        for kr, ru, lv in words:
-            if await conn.fetchval("SELECT 1 FROM vocabulary WHERE user_id=$1 AND word=$2", user_id, kr):
-                continue
-            await conn.execute(
-                "INSERT INTO vocabulary (user_id, word, translation, topic, level, next_review) "
-                "VALUES ($1,$2,$3,$4,$5, now())",
-                user_id, kr, ru, guess_topic(kr, ru), lv)
-            added += 1
+        added = await _add_pack_words(conn, user_id, words)
     await db.bump_activity(user_id, added)
     return {"added": added, "skipped": len(words) - added, "total": len(h["words"])}
 
@@ -1827,6 +1845,7 @@ async def list_packs(user_id: int = Depends(require_user)):
             "total": len(words),
             "added": sum(1 for w in words if w in have),
             "learned": sum(1 for w in words if have.get(w, 0) >= 4),
+            **_pack_progress(words, have)
         })
     return out
 
@@ -1837,17 +1856,9 @@ async def learn_pack(req: PackLearnRequest, user_id: int = Depends(require_user)
     p = WORD_PACKS.get(req.pack_id)
     if not p:
         raise HTTPException(status_code=404, detail="pack not found")
-    words = p["words"][:req.limit] if req.limit else p["words"]
-    added = 0
+    words = p["words"][:req.limit] if req.limit else p["words"]  # или h["words"]
     async with runtime.db_pool.acquire() as conn:
-        for kr, ru, lvl in words:
-            if await conn.fetchval("SELECT 1 FROM vocabulary WHERE user_id=$1 AND word=$2", user_id, kr):
-                continue
-            await conn.execute(
-                "INSERT INTO vocabulary (user_id, word, translation, topic, level, next_review) "
-                "VALUES ($1,$2,$3,$4,$5, now())",
-                user_id, kr, ru, guess_topic(kr, ru), lvl)
-            added += 1
+        added = await _add_pack_words(conn, user_id, words)
     await db.bump_activity(user_id, added)
     return {"added": added, "skipped": len(words) - added, "total": len(p["words"])}
 
