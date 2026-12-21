@@ -2242,6 +2242,13 @@ async def import_vocabulary(req: ImportRequest, identity: int = Depends(require_
 
 
 # --- Диктант (Mini App) ---
+def _prune_rounds() -> None:
+    """Удаляет раунды диктанта старше DICTATION_ROUND_TTL."""
+    cutoff = time.time() - DICTATION_ROUND_TTL
+    for k in [k for k, v in runtime.DICTATION_ROUNDS.items() if v["ts"] < cutoff]:
+        runtime.DICTATION_ROUNDS.pop(k, None)
+
+
 @api.get("/api/dictation/next")
 async def dictation_next(user_id: int = Depends(require_user)):
     """Выдаёт следующее слово диктанта и создаёт раунд."""
@@ -2395,17 +2402,7 @@ async def cached_chat(messages: list[dict], cache_parts: tuple | None = None, **
 
 
 # ============================================
-# 8. ДИКТАНТ: ΡАУΗДЫ
-# ============================================
-def _prune_rounds() -> None:
-    """Удаляет раунды диктанта старше DICTATION_ROUND_TTL."""
-    cutoff = time.time() - DICTATION_ROUND_TTL
-    for k in [k for k, v in runtime.DICTATION_ROUNDS.items() if v["ts"] < cutoff]:
-        runtime.DICTATION_ROUNDS.pop(k, None)
-
-
-# ============================================
-# 9. ТЕМЫ СЛОВАРЯ
+# 8. ТЕМЫ СЛОВАРЯ
 # ============================================
 for _k, _t in TOPICS.items():
     for _kr, _ru in _t["words"]:
@@ -2439,7 +2436,7 @@ async def learn_topic(user_id: int, topic: str) -> dict:
 
 
 # ============================================
-# 10. УРОВНИ СЛОЖНОСТИ (TOPIK 1-6)
+# 9. УРОВНИ СЛОЖНОСТИ (TOPIK 1-6)
 # ============================================
 _LEVEL_PACKS = {
     1: ["물", "밥", "빵", "집", "개", "고양이", "사과", "우유", "차", "커피", "가족", "아버지", "어머니",
@@ -2513,7 +2510,7 @@ async def ensure_level(word_id: int, word: str, translation: str) -> int | None:
 
 
 # ============================================
-# 11. МИНИ-ДИАЛОГИ (ролевые сцены)
+# 10. МИНИ-ДИАЛОГИ (ролевые сцены)
 # ============================================
 def get_dialog_keyboard():
     """Собирает клавиатуру диалога: подсказка и завершение."""
@@ -2524,7 +2521,7 @@ def get_dialog_keyboard():
 
 
 # ============================================
-# 12. АУДИРОВАНИЕ (listening)
+# 11. АУДИРОВАНИЕ (listening)
 # ============================================
 LISTENING_QUESTIONS = 6
 
@@ -2573,7 +2570,7 @@ async def grammar_particles(user_id: int = Depends(require_user), count: int = Q
 
 
 # ============================================
-# 13. ОМОНИМЫ И МНОГОЗНАЧНЫЕ СЛОВА
+# 12. ОМОНИМЫ И МНОГОЗНАЧНЫЕ СЛОВА
 # ============================================
 def needs_sense_clarification(word: str, text: str) -> bool:
     """Слово многозначное и пользователь ещё не указал перевод кириллицей."""
@@ -2611,7 +2608,7 @@ async def save_sense_word(message, user_id: int, word: str, sense: dict, senses:
 
 
 # ============================================
-# 14. СЛОВО ДНЯ
+# 13. СЛОВО ДНЯ
 # ============================================
 WORD_OF_DAY_POOL = [
     ("정", "привязанность/душевная связь"),
@@ -2680,7 +2677,7 @@ async def get_or_create_wordday(user_id: int, day: date) -> dict:
 
 
 # ============================================
-# 15. ГЕНЕРАЦИЯ ГОЛОСА
+# 14. ГЕНЕРАЦИЯ ГОЛОСА
 # ============================================
 async def generate_voice(text: str) -> str:
     """Генерирует аудиофайл через edge_tts."""
@@ -2961,7 +2958,7 @@ async def get_examples(word_id: int = Query(...), user_id: int = Depends(require
 
 
 # ============================================
-# 16. ОБРАБОТКА СООБЩЕНИЙ (LLM)
+# 15. ОБРАБОТКА СООБЩЕНИЙ (LLM)
 # ============================================
 async def process_and_reply(message: types.Message, user_id: int, prompt_text: str, is_translation: bool = False,
                             word_to_save: str | None = None):
@@ -3043,7 +3040,7 @@ async def process_and_reply(message: types.Message, user_id: int, prompt_text: s
 
 
 # ============================================
-# 17. FSM STATES
+# 16. FSM STATES
 # ============================================
 class BotStates(StatesGroup):
     """FSM-состояния диалогов бота."""
@@ -3061,7 +3058,7 @@ class BotStates(StatesGroup):
 
 
 # ============================================
-# 18. КЛАВИАТУРА
+# 17. КЛАВИАТУРА
 # ============================================
 def get_main_keyboard():
     """Собирает главную клавиатуру меню."""
@@ -3086,7 +3083,7 @@ MENU_LABELS = {b.text for row in get_main_keyboard().keyboard for b in row if ge
 
 
 # ============================================
-# 19. ОБРАБОТЧИКИ КОМАНД И КНОПОК
+# 18. ОБРАБОТЧИКИ КОМАНД И КНОПОК
 # ============================================
 @dp.message(CommandStart())
 async def command_start_handler(message: types.Message, state: FSMContext) -> None:
@@ -4786,7 +4783,7 @@ async def chat_handler(message: types.Message, state: FSMContext) -> None:
 
 
 # ============================================
-# 20. НАСТРОЙКИ УВЕДОМЛЕНИЙ
+# 19. НАСТРОЙКИ УВЕДОМЛЕНИЙ
 # ============================================
 def settings_text(s: dict) -> str:
     """Формирует текст настроек напоминаний."""
@@ -4984,7 +4981,7 @@ async def voice_command_handler(message: types.Message, state: FSMContext):
 
 
 # ============================================
-# 21. НАПОМИНАНИЯ
+# 20. НАПОМИНАНИЯ
 # ============================================
 async def send_daily_reminders():
     """Проверяется каждый час; отправляет в личный час пользователя."""
@@ -5052,7 +5049,7 @@ async def send_daily_reminders():
 
 
 # ============================================
-# 22. ИНТЕРВАЛЬНЫЕ АУДИО-ПОВТОРЫ
+# 21. ИНТЕРВАЛЬНЫЕ АУДИО-ПОВТОРЫ
 # ============================================
 async def send_audio_repeats_for(user_id: int, slot: str) -> int:
     """Отправляет подборку аудио-повторов за слот (утро/вечер)."""
@@ -5183,7 +5180,7 @@ async def send_seasonal_push():
 
 
 # ============================================
-# 23. SENTRY: интеграции приложения
+# 22. SENTRY: интеграции приложения
 # ============================================
 @dp.errors()
 async def sentry_tg_error(event: types.ErrorEvent):
@@ -5275,7 +5272,7 @@ async def api_sentry_probe(user_id: int = Depends(require_user), mode: str = Que
 
 
 # ============================================
-# 24. ЗАПУСК
+# 23. ЗАПУСК
 # ============================================
 async def run_api():
     """Запускает FastAPI сервер."""
