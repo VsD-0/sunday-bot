@@ -2992,7 +2992,7 @@ class BotStates(StatesGroup):
 # ============================================
 # 15. КЛАВИАТУРА
 # ============================================
-def get_main_keyboard():
+def get_main_keyboard() -> ReplyKeyboardMarkup:
     """Собирает главную клавиатуру меню."""
     rows = [
         [KeyboardButton(text="📖 Перевод слова"), KeyboardButton(text="🗣 Объясни грамматику")],
@@ -3002,7 +3002,7 @@ def get_main_keyboard():
         [KeyboardButton(text="🗂 Темы"), KeyboardButton(text="🎧 Аудио-повторы")],
         [KeyboardButton(text="📝 Частицы"), KeyboardButton(text="👂 Аудирование")],
         [KeyboardButton(text="📕 Ошибки"), KeyboardButton(text="🌅 Слово дня")],
-        [KeyboardButton(text="🏅 Рейтинг")], [KeyboardButton(text="📊 Отчёт")],
+        [KeyboardButton(text="🏅 Рейтинг"), KeyboardButton(text="📊 Отчёт")],
         [KeyboardButton(text="🎓 Экзамен")],
     ]
     if MINI_APP_URL:
@@ -3010,7 +3010,7 @@ def get_main_keyboard():
     return ReplyKeyboardMarkup(keyboard=rows, resize_keyboard=True)
 
 
-def get_dialog_keyboard():
+def get_dialog_keyboard() -> ReplyKeyboardMarkup:
     """Собирает клавиатуру диалога: подсказка и завершение."""
     return ReplyKeyboardMarkup(
         keyboard=[[KeyboardButton(text="💡 Подсказка"), KeyboardButton(text="🛑 Завершить диалог")]],
