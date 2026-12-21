@@ -1,3 +1,4 @@
+from datetime import time
 from unittest.mock import AsyncMock
 
 import main
@@ -68,3 +69,24 @@ def test_export_csv_and_import_replace(client, conn):
     r = client.post("/api/import", json={"words": [{"word": "물", "translation": "вода"}], "mode": "replace"}).json()
     assert r["imported"] == 1
     assert any("DELETE FROM vocabulary" in q for _, q, _ in conn.queries)
+
+
+def test_dictation_next_then_check(client, monkeypatch):
+    async def fake_pick(user_id):
+        return ("물", "вода")
+
+    monkeypatch.setattr(main.jobs, "pick_dictation_word", fake_pick)
+    nxt = client.get("/api/dictation/next").json()
+    res = client.post("/api/dictation/check",
+                      json={"round_id": nxt["round_id"], "answer": "물"}).json()
+    assert res["correct"] is True
+    assert res["done"] is True
+
+
+def test_dictation_check_rejects_foreign_round(client):
+    runtime.DICTATION_ROUNDS["foreign"] = {
+        "user_id": UID + 1, "word": "물", "translation": "вода",
+        "ts": time.time(), "mistakes": 0, "pos": 0,
+    }
+    r = client.post("/api/dictation/check", json={"round_id": "foreign", "answer": "물"})
+    assert r.status_code == 404

@@ -2044,12 +2044,11 @@ async def update_srs_api(req: UpdateSRSRequest, identity: int = Depends(require_
             "SELECT interval, ef, reps, mistakes FROM vocabulary WHERE id=$1 AND user_id=$2",
             req.word_id, user_id,
         )
-    if not row:
-        raise HTTPException(status_code=404, detail="Word not found")
-    ef, reps, interval = sm2_next(row["ef"] or 2.5, row["reps"] or 0, row["interval"] or 1, quality)
-    mistakes = (row["mistakes"] or 0) + (1 if is_mistake(quality) else 0)
-    next_review = datetime.now() + timedelta(days=interval)
-    async with runtime.db_pool.acquire() as conn:
+        if not row:
+            raise HTTPException(status_code=404, detail="Word not found")
+        ef, reps, interval = sm2_next(row["ef"] or 2.5, row["reps"] or 0, row["interval"] or 1, quality)
+        mistakes = (row["mistakes"] or 0) + (1 if is_mistake(quality) else 0)
+        next_review = datetime.now() + timedelta(days=interval)
         await conn.execute(
             "UPDATE vocabulary SET interval=$1, next_review=$2, ef=$3, reps=$4, mistakes=$5 WHERE id=$6 AND user_id=$7",
             interval, next_review, ef, reps, mistakes, req.word_id, user_id,
@@ -2163,8 +2162,7 @@ async def export_vocabulary(user_id: int = Depends(require_user), format: str = 
         raise HTTPException(status_code=400, detail="format must be csv or json")
     async with runtime.db_pool.acquire() as conn:
         rows = await conn.fetch(
-            "SELECT word, translation, interval, next_review, created_at, topic, synonyms, antonyms, level, fav, ef, reps "
-            "FROM vocabulary WHERE user_id = $1 ORDER BY id ",
+            f"SELECT {', '.join(EXPORT_COLUMNS)} FROM vocabulary WHERE user_id = $1 ORDER BY id",
             user_id
         )
     stamp = date.today().isoformat()
@@ -2280,8 +2278,8 @@ async def dictation_check(req: DictationCheckRequest, user_id: int = Depends(req
     rnd = runtime.DICTATION_ROUNDS.get(req.round_id)
     if not rnd or rnd["user_id"] != user_id:
         raise HTTPException(status_code=404, detail="round not found")
-    words = rnd.get("words") or []
-    if not words:
+    words = rnd.get("words") or [{"kr": rnd.get("word", ""), "ru": rnd.get("translation", "")}]
+    if not any(w.get("kr") for w in words):
         raise HTTPException(status_code=400, detail="empty round")
     idx = req.index if req.index is not None else int(rnd.get("pos", 0))
     idx = max(0, min(len(words) - 1, idx))
