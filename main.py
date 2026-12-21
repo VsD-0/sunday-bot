@@ -1802,7 +1802,7 @@ async def get_culture(word: str) -> dict:
             speech = d.get("speech", "mixed")
             note = d.get("note", "")
         except Exception as e:
-            logging.debug(f"get_culture: LLM/кэш недоступны, отдаём seed: {e}")
+            logging.debug(f"get_culture: не разобрали ответ LLM, отдаём заглушку: {e}")
     if note:
         async with runtime.db_pool.acquire() as conn:
             await conn.execute(
@@ -1906,14 +1906,7 @@ async def flag_set_cmd(message: types.Message):
     else:
         await message.answer("⚠️ value: on | off | число 0-100.")
         return
-    async with runtime.db_pool.acquire() as conn:
-        await conn.execute(
-            """INSERT INTO feature_flags (key, description, enabled, rollout) VALUES ($1,$2,$3,$4)
-               ON CONFLICT (key) DO UPDATE SET
-                 enabled = EXCLUDED.enabled, rollout = EXCLUDED.rollout,
-                 description = COALESCE(NULLIF(EXCLUDED.description, ''), feature_flags.description),
-                 updated_at = now()""",
-            key, desc, enabled, rollout)
+    await db.set_flag(key, desc, enabled, rollout)
     await load_flags(force=True)
     await message.answer(f"✅ Флаг <b>{key}</b>: {'вкл' if enabled else 'выкл'}, раскатка {rollout}%.", parse_mode="HTML")
 
@@ -1985,13 +1978,7 @@ async def api_flags_set(req: FlagSetRequest, user_id: int = Depends(require_user
     """Создаёт или обновляет feature-флаг (админ)."""
     if not is_admin(user_id):
         raise HTTPException(status_code=403, detail="admin only")
-    async with runtime.db_pool.acquire() as conn:
-        await conn.execute(
-            """INSERT INTO feature_flags (key, description, enabled, rollout) VALUES ($1,$2,$3,$4)
-               ON CONFLICT (key) DO UPDATE SET
-                 description = COALESCE(NULLIF(EXCLUDED.description, ''), feature_flags.description),
-                 enabled = EXCLUDED.enabled, rollout = EXCLUDED.rollout, updated_at = now()""",
-            req.key, req.description, req.enabled, req.rollout)
+    await db.set_flag(req.key, req.description, req.enabled, req.rollout)
     await load_flags(force=True)
     return {"ok": True, "key": req.key, "enabled": req.enabled, "rollout": req.rollout}
 
@@ -2048,7 +2035,7 @@ async def update_srs_api(req: UpdateSRSRequest, identity: int = Depends(require_
             raise HTTPException(status_code=404, detail="Word not found")
         ef, reps, interval = sm2_next(row["ef"] or 2.5, row["reps"] or 0, row["interval"] or 1, quality)
         mistakes = (row["mistakes"] or 0) + (1 if is_mistake(quality) else 0)
-        next_review = datetime.now() + timedelta(days=interval)
+        next_review = datetime.now(UTC) + timedelta(days=interval)
         await conn.execute(
             "UPDATE vocabulary SET interval=$1, next_review=$2, ef=$3, reps=$4, mistakes=$5 WHERE id=$6 AND user_id=$7",
             interval, next_review, ef, reps, mistakes, req.word_id, user_id,
@@ -2066,22 +2053,8 @@ async def get_stats(user_id: int = Depends(require_user)):
         due = await conn.fetchval("SELECT COUNT(*) FROM vocabulary WHERE user_id = $1 AND next_review <= now()",
                                   user_id) or 0
         # Streak
-        activity = await conn.fetch(
-            "SELECT DISTINCT DATE(created_at) as day FROM vocabulary WHERE user_id = $1 ORDER BY day DESC LIMIT 60",
-            user_id
-        )
-        today = date.today()
-        streak = 0
-        if activity:
-            last_day = activity[0]['day']
-            if last_day == today or last_day == today - timedelta(days=1):
-                streak = 1
-                for i in range(1, len(activity)):
-                    expected = last_day - timedelta(days=i)
-                    if activity[i]['day'] == expected:
-                        streak += 1
-                    else:
-                        break
+        streak = await db._active_streak(conn, user_id)
+        today = datetime.now(UTC).date()
 
         # Прогресс за неделю
         week_data = await conn.fetch(
@@ -2165,7 +2138,7 @@ async def export_vocabulary(user_id: int = Depends(require_user), format: str = 
             f"SELECT {', '.join(EXPORT_COLUMNS)} FROM vocabulary WHERE user_id = $1 ORDER BY id",
             user_id
         )
-    stamp = date.today().isoformat()
+    stamp = datetime.now(UTC).date().isoformat()
     if format == "csv":
         buf = io.StringIO()
         writer = csv.writer(buf)

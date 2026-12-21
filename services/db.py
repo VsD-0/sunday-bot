@@ -340,3 +340,15 @@ async def get_settings(user_id: int) -> dict:
         )
         row = await conn.fetchrow("SELECT * FROM user_settings WHERE user_id = $1", user_id)
         return dict(row)
+
+
+async def set_flag(key: str, description: str, enabled: bool, rollout: int) -> None:
+    """Создаёт или обновляет feature-флаг (единый UPSERT для бота и API)."""
+    async with runtime.db_pool.acquire() as conn:
+        await conn.execute(
+            """INSERT INTO feature_flags (key, description, enabled, rollout) VALUES ($1,$2,$3,$4)
+               ON CONFLICT (key) DO UPDATE SET
+                 enabled = EXCLUDED.enabled, rollout = EXCLUDED.rollout,
+                 description = COALESCE(NULLIF(EXCLUDED.description, ''), feature_flags.description),
+                 updated_at = now()""",
+            key, description, enabled, rollout)
