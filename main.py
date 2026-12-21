@@ -2031,10 +2031,7 @@ async def api_wordday_learn(user_id: int = Depends(require_user)):
     seed_level = LEVEL_SEED.get(wd["word"])
     wid = await db.save_word(user_id, wd["word"], wd["translation"], topic, seed_level)
     if wid:
-        _spawn(ensure_examples(wid, wd["word"], wd["translation"]))
-        _spawn(ensure_relations(wid, wd["word"], wd["translation"]))
-        if seed_level is None:
-            _spawn(ensure_level(wid, wd["word"], wd["translation"]))
+        _enrich_word(wid, wd["word"], wd["translation"], seed_level)
     return {"success": True, "word": wd["word"]}
 
 
@@ -2429,9 +2426,7 @@ async def learn_topic(user_id: int, topic: str) -> dict:
             user_id, [kr for kr, _ in words]
         )
     for r in rows:
-        _spawn(ensure_examples(r["id"], r["word"], r["translation"]))
-        _spawn(ensure_relations(r["id"], r["word"], r["translation"]))
-        _spawn(ensure_level(r["id"], r["word"], r["translation"]))
+        _enrich_word(r["id"], r["word"], r["translation"], True)
     return {"added": after - before, "total": after, "topic": topic}
 
 
@@ -2528,12 +2523,21 @@ async def grammar_particles(user_id: int = Depends(require_user), count: int = Q
 # ============================================
 # 11. ОМОНИМЫ И МНОГОЗНАЧНЫЕ СЛОВА
 # ============================================
+def _enrich_word(wid: int, word: str, ru: str, seed_level: int | None) -> None:
+    """Запускает фоновое обогащение слова: примеры, связи и уровень при необходимости."""
+    _spawn(ensure_examples(wid, word, ru))
+    _spawn(ensure_relations(wid, word, ru))
+    if seed_level is None:
+        _spawn(ensure_level(wid, word, ru))
+
+
+
 def needs_sense_clarification(word: str, text: str) -> bool:
     """Слово многозначное и пользователь ещё не указал перевод кириллицей."""
     return bool(word) and word in HOMONYMS and not re.search(r"[а-яё]", (text or "").lower())
 
 
-async def save_sense_word(message, user_id: int, word: str, sense: dict, senses: list):
+async def save_sense_word(message, user_id: int, word: str, sense: dict, senses: list) -> None:
     """Сохраняет слово с выбранным значением омонима."""
     topic = guess_topic(word, sense["ru"])
     seed_level = LEVEL_SEED.get(word)
@@ -2544,10 +2548,7 @@ async def save_sense_word(message, user_id: int, word: str, sense: dict, senses:
                 "UPDATE vocabulary SET senses=$1 WHERE id=$2",
                 json.dumps(senses, ensure_ascii=False), wid
             )
-        _spawn(ensure_examples(wid, word, sense["ru"]))
-        _spawn(ensure_relations(wid, word, sense["ru"]))
-        if seed_level is None:
-            _spawn(ensure_level(wid, word, sense["ru"]))
+        _enrich_word(wid, word, sense["ru"], seed_level)
     lines = [f"✅ Сохранено: <b>{word}</b> — {sense['ru']} ({sense['ctx']})"]
     if topic:
         lines.append(f"🏷 Тема: {TOPICS[topic]['emoji']} {TOPICS[topic]['label']}")
@@ -2560,7 +2561,7 @@ async def save_sense_word(message, user_id: int, word: str, sense: dict, senses:
         await message.answer_voice(voice=FSInputFile(path))
         os.remove(path)
     except Exception as e:
-        logging.error(f"sense voice: {e}")
+        logging.debug(f"sense voice: {e}")
 
 
 # ============================================
@@ -2964,10 +2965,7 @@ async def process_and_reply(message: types.Message, user_id: int, prompt_text: s
             wid = await db.save_word(user_id, korean, translation[:100], topic, seed_level)
             await db.push_context_word(user_id, korean, translation)
             if wid:
-                _spawn(ensure_examples(wid, korean, translation[:100]))
-                _spawn(ensure_relations(wid, korean, translation[:100]))
-                if seed_level is None:
-                    _spawn(ensure_level(wid, korean, translation[:100]))
+                _enrich_word(wid, korean, translation[:100], seed_level)
             if seed_level:
                 cleaned += f"\n🎚 Уровень: TOPIK {seed_level}"
             if topic:
