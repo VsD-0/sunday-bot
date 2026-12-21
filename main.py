@@ -869,7 +869,6 @@ async def flag_enabled(user_id: int, key: str, default: bool = False) -> bool:
         FLAG_EVALS.labels(flag=key, variant="on" if variant else "off").inc()
     except Exception as e:
         logging.debug(f"flag_enabled: сбой чтения флага, считаем выключенным: {e}")
-        pass
     return variant
 
 
@@ -959,7 +958,6 @@ async def _reset_pool_if_needed():
             await runtime.db_pool.close()
     except Exception as e:
         logging.debug(f"не удалось закрыть старый пул: {e}")
-        pass
     runtime.db_pool = None
     await init_db()
 
@@ -1228,7 +1226,6 @@ async def session_middleware(handler, event, data):
             await session_beat(uid, "bot")
         except Exception as e:
             logging.debug(f"session_middleware: не удалось обновить активность: {e}")
-            pass
     return await handler(event, data)
 
 
@@ -1599,41 +1596,9 @@ async def api_widget(user_id: int = Depends(require_user)):
 
 
 # ============================================
-# 6. КУЛЬТУРНЫЕ ЗАМЕТКИ (этикет, уровни вежливости)
+# 6. КОНТЕНТ, ОБУЧЕНИЕ И АДМИН-API
 # ============================================
-async def get_culture(word: str) -> dict:
-    """Возвращает культурную справку: seed, кэш или LLM."""
-    w = (word or "").strip()
-    if w in CULTURE_SEED:
-        speech, note = CULTURE_SEED[w]
-        return {"word": w, "speech": speech, "note": note, "source": "seed"}
-    async with runtime.db_pool.acquire() as conn:
-        row = await conn.fetchrow("SELECT speech, note FROM culture_notes WHERE word=$1", w)
-    if row:
-        return {"word": w, "speech": row["speech"], "note": row["note"], "source": "cache"}
-    prompt = culture_prompt(w)
-    raw = await cached_chat(
-        [{"role": "user", "content": prompt}],
-        cache_parts=(w, "culture"), temperature=0.4, max_tokens=300)
-    speech, note = "mixed", ""
-    m = re.search(r"\{.*\}", raw, re.S)
-    if m:
-        try:
-            d = json.loads(m.group(0))
-            speech = d.get("speech", "mixed")
-            note = d.get("note", "")
-        except Exception as e:
-            logging.debug(f"get_culture: LLM/кэш недоступны, отдаём seed: {e}")
-            pass
-    if note:
-        async with runtime.db_pool.acquire() as conn:
-            await conn.execute(
-                """INSERT INTO culture_notes (word, speech, note) VALUES ($1,$2,$3)
-                   ON CONFLICT (word) DO UPDATE SET speech=EXCLUDED.speech, note=EXCLUDED.note""",
-                w, speech, note)
-    return {"word": w, "speech": speech, "note": note or "Справка недоступна.", "source": "llm"}
-
-
+# --- Видео-разборы ---
 @api.get("/api/videos")
 async def api_videos(user_id: int = Depends(require_user), level: int = Query(0)):
     """Отдаёт видео-разборы с закреплёнными ссылками."""
@@ -1673,6 +1638,7 @@ async def api_video_pin(req: VideoPinRequest, user_id: int = Depends(require_use
     return {"ok": True}
 
 
+# --- Дорамы ---
 @api.get("/api/dramas")
 async def list_dramas(user_id: int = Depends(require_user)):
     """Отдаёт дорамы-паки с прогрессом."""
@@ -1749,6 +1715,7 @@ async def drama_scene(word: str = Query(...), user_id: int = Depends(require_use
     return drama_scene_lookup(word) or {}
 
 
+# --- Сезонные темы ---
 @api.get("/api/season")
 async def api_season(user_id: int = Depends(require_user)):
     """Отдаёт сезонные темы с прогрессом."""
@@ -1804,6 +1771,7 @@ async def learn_season(req: SeasonLearnRequest, user_id: int = Depends(require_u
     return {"added": added, "skipped": len(words) - added, "total": len(h["words"])}
 
 
+# --- Культурные справки (api, этикет, уровни вежливости) ---
 @api.get("/api/culture")
 async def api_culture(word: str = Query(...), user_id: int = Depends(require_user)):
     """Отдаёт культурную справку о слове и уровне речи."""
@@ -1812,6 +1780,39 @@ async def api_culture(word: str = Query(...), user_id: int = Depends(require_use
     return d
 
 
+async def get_culture(word: str) -> dict:
+    """Возвращает культурную справку: seed, кэш или LLM."""
+    w = (word or "").strip()
+    if w in CULTURE_SEED:
+        speech, note = CULTURE_SEED[w]
+        return {"word": w, "speech": speech, "note": note, "source": "seed"}
+    async with runtime.db_pool.acquire() as conn:
+        row = await conn.fetchrow("SELECT speech, note FROM culture_notes WHERE word=$1", w)
+    if row:
+        return {"word": w, "speech": row["speech"], "note": row["note"], "source": "cache"}
+    prompt = culture_prompt(w)
+    raw = await cached_chat(
+        [{"role": "user", "content": prompt}],
+        cache_parts=(w, "culture"), temperature=0.4, max_tokens=300)
+    speech, note = "mixed", ""
+    m = re.search(r"\{.*\}", raw, re.S)
+    if m:
+        try:
+            d = json.loads(m.group(0))
+            speech = d.get("speech", "mixed")
+            note = d.get("note", "")
+        except Exception as e:
+            logging.debug(f"get_culture: LLM/кэш недоступны, отдаём seed: {e}")
+    if note:
+        async with runtime.db_pool.acquire() as conn:
+            await conn.execute(
+                """INSERT INTO culture_notes (word, speech, note) VALUES ($1,$2,$3)
+                   ON CONFLICT (word) DO UPDATE SET speech=EXCLUDED.speech, note=EXCLUDED.note""",
+                w, speech, note)
+    return {"word": w, "speech": speech, "note": note or "Справка недоступна.", "source": "llm"}
+
+
+# --- Пакеты слов ---
 @api.get("/api/packs")
 async def list_packs(user_id: int = Depends(require_user)):
     """Отдаёт тематические пакеты слов с прогрессом."""
@@ -1851,6 +1852,7 @@ async def learn_pack(req: PackLearnRequest, user_id: int = Depends(require_user)
     return {"added": added, "skipped": len(words) - added, "total": len(p["words"])}
 
 
+# --- Админ: мониторинг, флаги, метрики, Sentry ---
 @api.get("/api/monitor/status")
 async def monitor_status(user_id: int = Depends(require_user)):
     """Отдаёт состояние мониторинга (админ)."""
@@ -2003,6 +2005,7 @@ async def monitor_ratelimit(user_id: int = Depends(require_user)):
     return {"limits": RATE_LIMITS, "active_keys": len(runtime._RATE), "top": [{"key": k, "count": c} for k, c in top]}
 
 
+# --- Слово дня ---
 @api.get("/api/wordday")
 async def api_wordday(user_id: int = Depends(require_user)):
     """Возвращает слово дня пользователя."""
@@ -2029,6 +2032,7 @@ async def api_wordday_learn(user_id: int = Depends(require_user)):
     return {"success": True, "word": wd["word"]}
 
 
+# --- SRS ---
 @api.post("/api/update-srs")
 async def update_srs_api(req: UpdateSRSRequest, identity: int = Depends(require_user)):
     """Применяет SM-2 к слову по результату ответа."""
@@ -2274,7 +2278,7 @@ async def dictation_check(req: DictationCheckRequest, user_id: int = Depends(req
     """Проверяет ответ диктанта и продвигает раунд."""
     answer = normalize_hangul(req.answer)
     rnd = runtime.DICTATION_ROUNDS.get(req.round_id)
-    if not rnd:
+    if not rnd or rnd["user_id"] != user_id:
         raise HTTPException(status_code=404, detail="round not found")
     words = rnd.get("words") or []
     if not words:
@@ -3747,7 +3751,6 @@ async def dialog_hint(message: types.Message, state: FSMContext):
         os.remove(path)
     except Exception as e:
         logging.debug(f"dialog_hint: нет данных сценария: {e}")
-        pass
 
 
 @dp.message(StateFilter(BotStates.waiting_for_dialog), lambda msg: msg.text == "🛑 Завершить диалог")
@@ -4559,7 +4562,6 @@ async def admin_broadcast(message: types.Message):
                 await progress.edit_text(f"📢 Отправлено: {sent}/{len(users)} (ошибок: {failed})")
             except Exception as e:
                 logging.debug(f"broadcast: не отправлено пользователю: {e}")
-                pass
     await progress.edit_text(f"✅ Рассылка завершена: {sent} отправлено, {failed} ошибок.")
     logging.info(f"admin {message.from_user.id} broadcast to {sent}/{len(users)} users")
 
