@@ -1066,7 +1066,7 @@ async def auth_telegram(req: AuthRequest) -> dict:
 async def transcribe_bytes(data: bytes, filename: str, language: str | None = "ko") -> str:
     """Распознаёт речь через Groq Whisper; при ошибке возвращает пустую строку."""
     try:
-        kwargs = {"model": "whisper-large-v3", "file": (filename, data, "audio/webm")}
+        kwargs = {"model": STT_MODEL, "file": (filename, data, "audio/webm")}
         if language:
             kwargs["language"] = language
         resp = await client.audio.transcriptions.create(**kwargs)
@@ -2332,11 +2332,61 @@ async def set_word_topic(req: SetTopicRequest, user_id: int = Depends(require_us
 
 
 # ============================================
-# 7. GROQ API (LLM)
+# 7. LLM: КЛИЕНТ GROQ
 # ============================================
+async def cached_chat(messages, cache_parts=None, **kwargs):
+    """Обёртка над Groq: при попадании в кэш возвращает ответ без запроса к API."""
+    key = llm_cache_key(*cache_parts) if cache_parts is not None else None
+    if key:
+        hit = await llm_cache_get(key)
+        if hit is not None:
+            logging.info(f"llm cache hit: {key[:8]}")
+            LLM_CACHE_HITS.inc()
+            return hit
+    if key:
+        LLM_CACHE_MISSES.inc()
+    resp = await client.chat.completions.create(model=MODEL_NAME, messages=messages, **kwargs)
+    text = (resp.choices[0].message.content or "").strip()
+    if key and text:
+        await llm_cache_set(key, text)
+    return text
+
+
+async def llm_cache_set(key: str, response: str):
+    """Кладёт ответ в кэш LLM и подчищает устаревшие записи."""
+    async with runtime.db_pool.acquire() as conn:
+        await conn.execute(
+            """INSERT INTO llm_cache (key, response) VALUES ($1,$2)
+               ON CONFLICT (key) DO UPDATE SET response=EXCLUDED.response, created_at=now()""",
+            key, response)
+        await conn.execute(
+            "DELETE FROM llm_cache WHERE key NOT IN (SELECT key FROM llm_cache ORDER BY created_at DESC LIMIT $1)",
+            LLM_CACHE_MAX_ROWS)
+
+
+async def llm_cache_get(key: str):
+    """Достаёт ответ из кэша LLM и увеличивает счётчик обращений."""
+    async with runtime.db_pool.acquire() as conn:
+        row = await conn.fetchrow(
+            "SELECT response FROM llm_cache WHERE key=$1 AND created_at >= now() - make_interval(days => $2)",
+            key, LLM_CACHE_TTL_DAYS)
+        if row:
+            await conn.execute("UPDATE llm_cache SET hits = hits + 1 WHERE key=$1", key)
+            return row["response"]
+    return None
+
+
+GROQ_BASE_URL = "https://api.groq.com/openai/v1"
+LLM_TIMEOUT = 60.0     # секунд на запрос; дефолт SDK 600 с — слишком долго для бота
+LLM_MAX_RETRIES = 2    # повторы при 429/5xx; SDK сам уважает Retry-After
+STT_MODEL = "whisper-large-v3"  # распознавание речи идёт через тот же клиент
+
+# Модель чата задаётся MODEL_NAME (Settings), ключ — GROQ_API_KEY.
 client = AsyncOpenAI(
-    base_url='https://api.groq.com/openai/v1',
-    api_key=GROQ_API_KEY
+    base_url=GROQ_BASE_URL,
+    api_key=GROQ_API_KEY,
+    timeout=LLM_TIMEOUT,
+    max_retries=LLM_MAX_RETRIES,
 )
 
 # ============================================
@@ -2919,48 +2969,6 @@ async def get_examples(word_id: int = Query(...), user_id: int = Depends(require
 # ============================================
 LLM_CACHE_TTL_DAYS = 30
 LLM_CACHE_MAX_ROWS = 2000
-
-
-async def llm_cache_get(key: str):
-    """Достаёт ответ из кэша LLM и увеличивает счётчик обращений."""
-    async with runtime.db_pool.acquire() as conn:
-        row = await conn.fetchrow(
-            "SELECT response FROM llm_cache WHERE key=$1 AND created_at >= now() - make_interval(days => $2)",
-            key, LLM_CACHE_TTL_DAYS)
-        if row:
-            await conn.execute("UPDATE llm_cache SET hits = hits + 1 WHERE key=$1", key)
-            return row["response"]
-    return None
-
-
-async def llm_cache_set(key: str, response: str):
-    """Кладёт ответ в кэш LLM и подчищает устаревшие записи."""
-    async with runtime.db_pool.acquire() as conn:
-        await conn.execute(
-            """INSERT INTO llm_cache (key, response) VALUES ($1,$2)
-               ON CONFLICT (key) DO UPDATE SET response=EXCLUDED.response, created_at=now()""",
-            key, response)
-        await conn.execute(
-            "DELETE FROM llm_cache WHERE key NOT IN (SELECT key FROM llm_cache ORDER BY created_at DESC LIMIT $1)",
-            LLM_CACHE_MAX_ROWS)
-
-
-async def cached_chat(messages, cache_parts=None, **kwargs):
-    """Обёртка над Groq: при попадании в кэш возвращает ответ без запроса к API."""
-    key = llm_cache_key(*cache_parts) if cache_parts is not None else None
-    if key:
-        hit = await llm_cache_get(key)
-        if hit is not None:
-            logging.info(f"llm cache hit: {key[:8]}")
-            LLM_CACHE_HITS.inc()
-            return hit
-    if key:
-        LLM_CACHE_MISSES.inc()
-    resp = await client.chat.completions.create(model=MODEL_NAME, messages=messages, **kwargs)
-    text = (resp.choices[0].message.content or "").strip()
-    if key and text:
-        await llm_cache_set(key, text)
-    return text
 
 
 # ============================================
