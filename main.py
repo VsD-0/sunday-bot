@@ -2,7 +2,7 @@
 
 Архитектура:
 - Бэкенд: FastAPI + aiogram
-- База данных: Supabase PostgreSQL (asyncpg)
+- База данных: Supabase - PostgreSQL (asyncpg)
 - LLM: Groq API (openai/gpt-oss-120b)
 - TTS: edge_tts (ko-KR-SunHiNeural)
 - Распознавание речи: Groq Whisper API
