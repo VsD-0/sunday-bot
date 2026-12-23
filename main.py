@@ -88,6 +88,7 @@ from core import runtime, ssl_fix  # noqa: F401
 from core.api_app import api  # <-- экземпляр FastAPI приходит из core
 from core.bot_app import bot, dp
 from core.calendar import holiday_date, holiday_today, next_holiday  # noqa: F401
+from core.certificate import render_certificate_png
 from core.media import (  # noqa: F401
     drama_scene_lookup,
     is_youtube_url,
@@ -3056,60 +3057,7 @@ EXAM_SIZE = 20
 EXAM_MIN_LEARNED = 10
 
 
-def _cert_font(size: int, bold: bool = False):
-    """Подбирает шрифт для сертификата с откатом на встроенный."""
-    from PIL import ImageFont
-    paths = [
-        "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf" if bold else "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
-        "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf" if bold else "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
-        "/System/Library/Fonts/Supplemental/Arial Bold.ttf" if bold else "/System/Library/Fonts/Supplemental/Arial.ttf",
-        "C:/Windows/Fonts/arialbd.ttf" if bold else "C:/Windows/Fonts/arial.ttf",
-    ]
-    for p in paths:
-        try:
-            return ImageFont.truetype(p, size)
-        except Exception:
-            # намеренно: шрифт не найден — пробуем следующий кандидат
-            continue
-    return ImageFont.load_default()
-
-
-def render_certificate_png(name, score, total, percent, grade, date_str, learned, streak) -> str:
-    """Рисует PNG-сертификат экзамена и возвращает путь к файлу."""
-    from PIL import Image, ImageDraw
-    W, H = 1200, 850
-    BG, GOLD, JADE, VERM, TEXT, HINT = (13, 18, 32), (245, 196, 81), (79, 209, 165), (232, 84, 75), (244, 237, 224), (147, 160, 192)
-    img = Image.new("RGB", (W, H), BG)
-    d = ImageDraw.Draw(img)
-    d.rectangle([30, 30, W - 30, H - 30], outline=GOLD, width=6)
-    d.rectangle([48, 48, W - 48, H - 48], outline=JADE, width=2)
-
-    def center(y, text, font, fill):
-        w = d.textlength(text, font=font)
-        d.text(((W - w) / 2, y), text, font=font, fill=fill)
-
-    center(80, "SUNDAY · КОРЕЙСКИЙ ЯЗЫК", _cert_font(26, True), GOLD)
-    center(130, "СЕРТИФИКАТ", _cert_font(72, True), TEXT)
-    center(215, "о прохождении итогового экзамена", _cert_font(28), HINT)
-    center(290, f"Выдан: {name}", _cert_font(40, True), TEXT)
-    center(360, f"{score:g} / {total}", _cert_font(96, True), GOLD)
-    center(480, f"{percent}%  ·  {grade}", _cert_font(44, True), JADE)
-    center(560, f"Выучено слов: {learned}   ·   Стрик: {streak} дн.", _cert_font(30), HINT)
-    center(615, date_str, _cert_font(28), HINT)
-    cx, cy, r = W - 190, H - 190, 92
-    d.ellipse([cx - r, cy - r, cx + r, cy + r], outline=VERM, width=6)
-    d.ellipse([cx - r + 14, cy - r + 14, cx + r - 14, cy + r - 14], outline=VERM, width=2)
-    pw = d.textlength(f"{percent}%", font=_cert_font(44, True))
-    d.text((cx - pw / 2, cy - 30), f"{percent}%", font=_cert_font(44, True), fill=GOLD)
-    sw = d.textlength("EXAM", font=_cert_font(22, True))
-    d.text((cx - sw / 2, cy + 22), "EXAM", font=_cert_font(22, True), fill=VERM)
-    center(H - 90, "@sunday_vsd_bot", _cert_font(22), HINT)
-    path = tempfile.NamedTemporaryFile(delete=False, suffix=".png").name
-    img.save(path, "PNG")
-    return path
-
-
-async def send_exam_question(message: types.Message, pool: list, idx: int):
+async def send_exam_question(message: types.Message, pool: list, idx: int) -> None:
     """Отправляет очередной вопрос экзамена."""
     it = pool[idx]
     await message.answer(
@@ -3118,7 +3066,7 @@ async def send_exam_question(message: types.Message, pool: list, idx: int):
     )
 
 
-async def start_exam(message: types.Message, state: FSMContext):
+async def start_exam(message: types.Message, state: FSMContext) -> None:
     """Запускает экзамен: собирает пул слов и сбрасывает состояние."""
     await state.clear()
     async with runtime.db_pool.acquire() as conn:
@@ -3137,19 +3085,19 @@ async def start_exam(message: types.Message, state: FSMContext):
 
 
 @dp.message(Command("exam"))
-async def exam_command(message: types.Message, state: FSMContext):
+async def exam_command(message: types.Message, state: FSMContext) -> None:
     """Обрабатывает /exam: запускает экзамен."""
     await start_exam(message, state)
 
 
 @dp.message(lambda msg: msg.text == "🎓 Экзамен")
-async def exam_button(message: types.Message, state: FSMContext):
+async def exam_button(message: types.Message, state: FSMContext) -> None:
     """Запускает экзамен по кнопке меню."""
     await start_exam(message, state)
 
 
 @dp.message(StateFilter(BotStates.waiting_for_exam_answer), F.text)
-async def exam_answer_handler(message: types.Message, state: FSMContext):
+async def exam_answer_handler(message: types.Message, state: FSMContext) -> None:
     """Проверяет ответ экзамена и ведёт счёт."""
     text = (message.text or "").strip()
     if text in MENU_LABELS:
@@ -3204,12 +3152,15 @@ async def exam_answer_handler(message: types.Message, state: FSMContext):
         f"Оценка: <b>{grade}</b>",
         parse_mode="HTML"
     )
+    path = None
     try:
         path = render_certificate_png(name, score, total, percent, grade, date_str, learned or 0, streak)
         await message.answer_photo(photo=FSInputFile(path), caption=f"🎓 Сертификат Sunday · {percent}% · {date_str}")
-        os.remove(path)
     except Exception as e:
         logging.error(f"certificate: {e}")
+    finally:
+        if path and os.path.exists(path):
+            os.remove(path)
     await db.bump_activity(uid)
     await message.answer("Главное меню.", reply_markup=get_main_keyboard())
 
