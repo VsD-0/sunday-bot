@@ -1502,26 +1502,10 @@ async def evaluate_achievements(user_id: int) -> list[dict]:
 async def circles_create(req: CircleCreateRequest, user_id: int = Depends(require_user)):
     """Создаёт круг друзей и возвращает код приглашения."""
     title = (req.title or "").strip()[:CIRCLE_TITLE_MAX] or "Мой круг"
-    cid = None
-    for _ in range(CIRCLE_CODE_ATTEMPTS):
-        code = make_circle_code()
-        try:
-            async with runtime.db_pool.acquire() as conn:
-                cid = await conn.fetchval(
-                    "INSERT INTO friend_circles (code, title, owner_id) VALUES ($1,$2,$3) RETURNING id",
-                    code, title, user_id,
-                )
-            break
-        except Exception:
-            # намеренно: коллизия кода приглашения — пробуем следующий
-            continue
-    if cid is None:
+    try:
+        cid, code = await db.create_circle(user_id, title, attempts=CIRCLE_CODE_ATTEMPTS)
+    except RuntimeError:
         raise HTTPException(status_code=500, detail="could not create code")
-    async with runtime.db_pool.acquire() as conn:
-        await conn.execute(
-            "INSERT INTO circle_members (circle_id, user_id) VALUES ($1,$2) ON CONFLICT DO NOTHING",
-            cid, user_id,
-        )
     return {"circle_id": cid, "code": code, "title": title}
 
 
@@ -2228,10 +2212,7 @@ async def get_stats(user_id: int = Depends(require_user)):
 async def get_challenge(user_id: int = Depends(require_user)):
     """Текущий прогресс челленджа за локальный день пользователя."""
     async with runtime.db_pool.acquire() as conn:
-        await conn.execute(
-            "INSERT INTO user_settings (user_id) VALUES ($1) ON CONFLICT (user_id) DO NOTHING",
-            user_id
-        )
+        await conn.execute(db.ENSURE_USER_SQL, user_id)
         day = await db.user_local_day(conn, user_id)
         row = await conn.fetchrow(
             "SELECT completed FROM user_challenge WHERE user_id = $1 AND day = $2",
@@ -2245,10 +2226,7 @@ async def complete_challenge(identity: int = Depends(require_user)):
     """+1 задание за сегодня; тело не нужно — прогресс считается на сервере."""
     user_id = identity
     async with runtime.db_pool.acquire() as conn:
-        await conn.execute(
-            "INSERT INTO user_settings (user_id) VALUES ($1) ON CONFLICT (user_id) DO NOTHING",
-            user_id,
-        )
+        await conn.execute(db.ENSURE_USER_SQL, user_id)
         day = await db.user_local_day(conn, user_id)
         row = await conn.fetchrow(
             """INSERT INTO user_challenge (user_id, day, completed)
@@ -2679,9 +2657,7 @@ async def save_sense_word(message, user_id: int, word: str, sense: dict, senses:
         lines.append(f"🔀 Другие значения: {others}")
     await message.answer("\n".join(lines), parse_mode="HTML")
     try:
-        path = await generate_voice(word)
-        await message.answer_voice(voice=FSInputFile(path))
-        os.remove(path)
+        await _send_voice(message, word)
     except Exception as e:
         logging.debug(f"sense voice: {e}")
 
@@ -2966,7 +2942,6 @@ async def process_and_reply(message: types.Message, user_id: int, prompt_text: s
             audio_file = await generate_voice(voice_text)
             await message.answer_voice(voice=FSInputFile(audio_file))
             os.remove(audio_file)
-
     except Exception as e:
         logging.error(f"Ошибка LLM: {e}")
         await message.answer("Извини, что-то пошло не так. Попробуй ещё раз через пару секунд.")
@@ -3168,6 +3143,25 @@ async def exam_answer_handler(message: types.Message, state: FSMContext) -> None
 # ============================================
 # ГРУППОВОЙ РЕЖИМ (викторина в общем чате)
 # ============================================
+async def _send_voice(message: types.Message, text: str, **kwargs) -> None:
+    """Озвучивает текст и гарантированно удаляет временный файл."""
+    path = await generate_voice(text)
+    try:
+        await message.answer_voice(voice=FSInputFile(path), **kwargs)
+    finally:
+        if os.path.exists(path):
+            os.remove(path)
+
+
+async def _menu_escape(message: types.Message, state: FSMContext) -> bool:
+    """Если нажата кнопка меню — завершает текущий режим и возвращает True."""
+    if (message.text or "").strip() in MENU_LABELS:
+        await state.clear()
+        await message.answer("Режим завершён.", reply_markup=get_main_keyboard())
+        return True
+    return False
+
+
 def group_leaderboard_lines(scores: dict) -> list:
     """Формирует строки таблицы лидеров групповой викторины."""
     items = sorted(scores.items(), key=lambda kv: kv[1]["pts"], reverse=True)
@@ -3188,14 +3182,12 @@ async def send_group_question(message: types.Message, cid: int):
     )
     g["question_msg"] = sent.message_id
     try:
-        path = await generate_voice(it["word"])
-        await message.answer_voice(voice=FSInputFile(path))
-        os.remove(path)
+        await _send_voice(message, it["word"])
     except Exception as e:
         logging.error(f"group voice: {e}")
 
 
-async def finish_group_quiz(message: types.Message, cid: int):
+async def finish_group_quiz(message: types.Message, cid: int) -> None:
     """Завершает групповую викторину и публикует итоги."""
     g = runtime.GROUP_QUIZ.pop(cid, None)
     if not g:
@@ -3204,18 +3196,21 @@ async def finish_group_quiz(message: types.Message, cid: int):
         "🏁 <b>Викторина завершена!</b>\n" + "\n".join(group_leaderboard_lines(g["scores"])),
         parse_mode="HTML"
     )
-    top_uid = max(g["scores"], key=lambda u: g["scores"][u]["pts"]) if g["scores"] else None
+    if not g["scores"]:
+        return
+    top_uid = max(g["scores"], key=lambda u: g["scores"][u]["pts"])
+    rows = [(uid, int(s["pts"]), 1 if uid == top_uid else 0) for uid, s in g["scores"].items()]
     async with runtime.db_pool.acquire() as conn:
-        for uid, s in g["scores"].items():
-            await conn.execute(
-                """INSERT INTO group_quiz_stats (user_id, rounds, correct, wins) VALUES ($1,1,$2,$3)
-                   ON CONFLICT (user_id) DO UPDATE SET
-                     rounds = group_quiz_stats.rounds + 1,
-                     correct = group_quiz_stats.correct + EXCLUDED.correct,
-                     wins = group_quiz_stats.wins + EXCLUDED.wins""",
-                uid, int(s["pts"]), 1 if uid == top_uid else 0
-            )
-            await db.bump_activity(uid)
+        await conn.executemany(
+            """INSERT INTO group_quiz_stats (user_id, rounds, correct, wins) VALUES ($1,1,$2,$3)
+               ON CONFLICT (user_id) DO UPDATE SET
+                 rounds = group_quiz_stats.rounds + 1,
+                 correct = group_quiz_stats.correct + EXCLUDED.correct,
+                 wins = group_quiz_stats.wins + EXCLUDED.wins""",
+            rows,
+        )
+    for uid, _, _ in rows:
+        await db.bump_activity(uid)
 
 
 @dp.message(Command("kviz"))
@@ -3242,39 +3237,43 @@ async def group_quiz_start(message: types.Message):
 async def group_quiz_stop(message: types.Message):
     """Останавливает групповую викторину по /stopquiz."""
     cid = message.chat.id
-    if runtime.GROUP_QUIZ.pop(cid, None):
-        await message.answer("⏹ Викторина остановлена.")
-    else:
-        await message.answer("Викторина не идёт.")
+    async with runtime.GROUP_LOCKS.setdefault(cid, asyncio.Lock()):
+        if runtime.GROUP_QUIZ.pop(cid, None):
+            await message.answer("⏹ Викторина остановлена.")
+        else:
+            await message.answer("Викторина не идёт.")
 
 
 @dp.message(lambda m: m.chat.type in ("group", "supergroup") and m.chat.id in runtime.GROUP_QUIZ, F.text)
 async def group_quiz_answer(message: types.Message):
     """Засчитывает ответ участника групповой викторины."""
     cid = message.chat.id
-    g = runtime.GROUP_QUIZ.get(cid)
-    if not g:
-        return
-    text = (message.text or "").strip()
-    if text.startswith("/"):
-        return
-    it = g["pool"][g["idx"]]
-    kind = match_quality(text, it["translation"])
-    uid = message.from_user.id
-    name = message.from_user.first_name or "Игрок"
-    rec = g["scores"].setdefault(uid, {"name": name, "pts": 0.0})
-    if kind == "correct":
-        rec["pts"] += 1
-        await message.answer(f"✅ {name} +1! {it['word']} — {it['translation']}")
-        g["idx"] += 1
-        if g["idx"] < len(g["pool"]):
-            await send_group_question(message, cid)
+    async with runtime.GROUP_LOCKS.setdefault(cid, asyncio.Lock()):
+        g = runtime.GROUP_QUIZ.get(cid)
+        if not g:
+            return
+        text = (message.text or "").strip()
+        if text.startswith("/"):
+            return
+        it = g["pool"][g["idx"]]
+        kind = match_quality(text, it["translation"])
+        uid = message.from_user.id
+        name = message.from_user.first_name or "Игрок"
+        rec = g["scores"].setdefault(uid, {"name": name, "pts": 0.0})
+        if kind == "correct":
+            rec["pts"] += 1
+            await message.answer(f"✅ {name} +1! {it['word']} — {it['translation']}")
+            g["idx"] += 1
+            if g["idx"] < len(g["pool"]):
+                if not g:
+                    return
+                await send_group_question(message, cid)
+            else:
+                await finish_group_quiz(message, cid)
+        elif kind == "almost":
+            await message.answer(f"🤔 {name}: почти, продолжайте.")
         else:
-            await finish_group_quiz(message, cid)
-    elif kind == "almost":
-        await message.answer(f"🤔 {name}: почти, продолжайте.")
-    else:
-        await message.answer(f"❌ {name}: мимо.")
+            await message.answer(f"❌ {name}: мимо.")
 
 
 @dp.message(F.text, lambda msg: match_context(msg.text or "") is not None)
@@ -3293,9 +3292,7 @@ async def context_word_handler(message: types.Message, state: FSMContext):
     emoji = CONTEXT_DIGITS[pos - 1] if pos <= 5 else "🔹"
     await message.answer(f"{emoji} <b>{w['word']}</b> — {w['translation']}", parse_mode="HTML")
     try:
-        path = await generate_voice(w["word"])
-        await message.answer_voice(voice=FSInputFile(path))
-        os.remove(path)
+        await _send_voice(message, w["word"])
     except Exception as e:
         logging.error(f"context voice: {e}")
 
@@ -3314,6 +3311,8 @@ async def context_list(message: types.Message):
 @dp.message(StateFilter(BotStates.waiting_for_translation), F.text)
 async def translate_word_handler(message: types.Message, state: FSMContext):
     """Переводит введённое слово и сохраняет его в словарь."""
+    if await _menu_escape(message, state):
+        return
     data = await state.get_data()
     skip_homonym = bool(data.get("skip_homonym"))
     await state.clear()
@@ -3364,7 +3363,7 @@ async def sense_callback(cb: types.CallbackQuery, state: FSMContext):
     await cb.answer()
 
 
-@dp.message(lambda msg: msg.text == "📚 Мои слова")
+@dp.message(StateFilter(None), F.text, lambda msg: match_context(msg.text or "") is not None)
 async def my_words_handler(message: types.Message):
     """Показывает сводку словаря пользователя."""
     user_id = message.from_user.id
@@ -3407,6 +3406,8 @@ async def send_next_quiz(message: types.Message, user_id: int):
 @dp.message(StateFilter(BotStates.waiting_for_quiz_answer))
 async def quiz_answer_handler(message: types.Message, state: FSMContext):
     """Проверяет ответ карточки и обновляет SRS."""
+    if await _menu_escape(message, state):
+        return
     user_answer = (message.text or "").strip()
     data = await state.get_data()
     if not data or 'translation' not in data:
@@ -3447,9 +3448,11 @@ async def send_dictation_round(message: types.Message, user_id: int, state: FSMC
     streak = 0 if fresh else data.get("streak", 0)
     await state.set_state(BotStates.waiting_for_dictation)
     await state.update_data(word=word, translation=translation, score=score, streak=streak)
-    audio = await generate_voice(word)
-    await message.answer_voice(voice=FSInputFile(audio))
-    os.remove(audio)
+    try:
+        await _send_voice(message, word)
+    except Exception as e:
+        logging.error(f"dictation tts: {e}")
+        await message.answer("⚠️ Озвучка не удалась — напиши слово по переводу.")
     await message.answer(
         f"✍️ <b>Диктант</b> · слогов: {len(normalize_hangul(word))}\n"
         f"Прослушай слово и напиши его хангылем.\n"
@@ -3570,9 +3573,7 @@ async def send_dialog_line(message, sc, kr, ru, corr=""):
         text += f"\n{corr}"
     await message.answer(text, parse_mode="HTML")
     try:
-        path = await generate_voice(kr)
-        await message.answer_voice(voice=FSInputFile(path))
-        os.remove(path)
+        await _send_voice(message, kr)
     except Exception as e:
         logging.error(f"dialog voice: {e}")
 
@@ -3623,9 +3624,7 @@ async def dialog_hint(message: types.Message, state: FSMContext):
     kr, ru = random.choice(hints)
     await message.answer(f"💡 Попробуй: <b>{kr}</b>\n{ru}", parse_mode="HTML")
     try:
-        path = await generate_voice(kr)
-        await message.answer_voice(voice=FSInputFile(path))
-        os.remove(path)
+        await _send_voice(message, kr)
     except Exception as e:
         logging.debug(f"dialog_hint: нет данных сценария: {e}")
 
@@ -3754,13 +3753,11 @@ async def listening_menu(message: types.Message, state: FSMContext):
 async def send_listening_question(message: types.Message, q: dict, idx: int):
     """Отправляет вопрос аудирования с аудио."""
     try:
-        path = await generate_voice(q["kr"])
-        await message.answer_voice(
-            voice=FSInputFile(path),
+        await _send_voice(
+            message, q["kr"],
             caption=f"👂 Вопрос {idx}/{LISTENING_QUESTIONS}: прослушай и выбери перевод",
-            reply_markup=get_listening_keyboard()
+            reply_markup=get_listening_keyboard(),
         )
-        os.remove(path)
     except Exception as e:
         logging.error(f"listening tts: {e}")
         await message.answer(
@@ -3801,9 +3798,7 @@ async def listening_callback(cb: types.CallbackQuery, state: FSMContext):
         return
     if action == "repeat":
         try:
-            path = await generate_voice(q["kr"])
-            await cb.message.answer_voice(voice=FSInputFile(path))
-            os.remove(path)
+            await _send_voice(cb.message, q["kr"])
         except Exception as e:
             logging.error(f"listening repeat tts: {e}")
         await cb.answer("Повторяю…")
@@ -3838,6 +3833,8 @@ async def listening_callback(cb: types.CallbackQuery, state: FSMContext):
 @dp.message(StateFilter(BotStates.waiting_for_listening), F.text)
 async def listening_text_guard(message: types.Message, state: FSMContext):
     """Подсказывает отвечать кнопками во время аудирования."""
+    if await _menu_escape(message, state):
+        return
     text = (message.text or "").strip()
     data = await state.get_data()
     if text == "🛑 Завершить аудирование":
@@ -3988,9 +3985,7 @@ async def wordday_callback(cb: types.CallbackQuery, state: FSMContext):
         await cb.answer()
         return
     async with runtime.db_pool.acquire() as conn:
-        await conn.execute(
-            "INSERT INTO user_settings (user_id) VALUES ($1) ON CONFLICT (user_id) DO NOTHING", uid
-        )
+        await conn.execute(db.ENSURE_USER_SQL, uid)
         if action == "toggle":
             await conn.execute(
                 "UPDATE user_settings SET wordday_enabled = NOT wordday_enabled WHERE user_id=$1", uid
@@ -4031,23 +4026,19 @@ async def circles_menu(message: types.Message, state: FSMContext):
 
 
 @dp.callback_query(F.data.startswith("circle:"))
-async def circle_callback(cb: types.CallbackQuery, state: FSMContext):
+async def circle_callback(cb: types.CallbackQuery, state: FSMContext) -> None:
     """Обрабатывает действия в кругах: создание, вход, топ."""
     parts = cb.data.split(":")
     action = parts[1]
     uid = cb.from_user.id
     if action == "create":
-        async with runtime.db_pool.acquire() as conn:
-            await conn.execute(
-                """INSERT INTO user_settings (user_id, display_name) VALUES ($1,$2)
-                   ON CONFLICT (user_id) DO UPDATE SET display_name=COALESCE(NULLIF(user_settings.display_name,''), EXCLUDED.display_name)""",
-                uid, cb.from_user.first_name or "")
-            code = make_circle_code()
-            cid = await conn.fetchval(
-                "INSERT INTO friend_circles (code, title, owner_id) VALUES ($1,$2,$3) RETURNING id",
-                code, f"Круг {cb.from_user.first_name or uid}", uid)
-            await conn.execute(
-                "INSERT INTO circle_members (circle_id, user_id) VALUES ($1,$2) ON CONFLICT DO NOTHING", cid, uid)
+        await db.ensure_display_name(uid, cb.from_user.first_name or "")
+        try:
+            _, code = await db.create_circle(uid, f"Круг {cb.from_user.first_name or uid}")
+        except RuntimeError:
+            await cb.message.answer("⚠️ Не удалось создать круг — попробуй ещё раз.")
+            await cb.answer()
+            return
         await cb.message.answer(
             f"🆕 Круг создан! Код для друзей: <b>{code}</b>\nПоделись им — друзья введут код и попадут в рейтинг.",
             parse_mode="HTML")
@@ -4064,7 +4055,9 @@ async def circle_code_handler(message: types.Message, state: FSMContext):
     """Присоединяет к кругу по введённому коду."""
     code = (message.text or "").strip().upper()
     await state.clear()
+    await db.ensure_display_name(message.from_user.id, message.from_user.first_name or "")
     async with runtime.db_pool.acquire() as conn:
+        row = await conn.fetchrow("SELECT id, title FROM friend_circles WHERE code=$1", code)
         await conn.execute(
             """INSERT INTO user_settings (user_id, display_name) VALUES ($1,$2)
                ON CONFLICT (user_id) DO UPDATE SET display_name=COALESCE(NULLIF(user_settings.display_name,''), EXCLUDED.display_name)""",
@@ -4150,8 +4143,7 @@ async def report_callback(cb: types.CallbackQuery, state: FSMContext):
         await cb.answer()
         return
     async with runtime.db_pool.acquire() as conn:
-        await conn.execute(
-            "INSERT INTO user_settings (user_id) VALUES ($1) ON CONFLICT (user_id) DO NOTHING", uid)
+        await conn.execute(db.ENSURE_USER_SQL, uid)
         if action == "toggle":
             await conn.execute(
                 "UPDATE user_settings SET report_enabled = NOT report_enabled WHERE user_id=$1", uid)
@@ -4298,9 +4290,7 @@ async def send_random_word(message: types.Message, topic=None, level=None):
         lines.append(f"🎚 TOPIK {row['level']}")
     await message.answer("\n".join(lines), parse_mode="HTML")
     try:
-        path = await generate_voice(kr)
-        await message.answer_voice(voice=FSInputFile(path))
-        os.remove(path)
+        await _send_voice(message, kr)
     except Exception as e:
         logging.error(f"random voice: {e}")
 

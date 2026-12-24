@@ -29,3 +29,5 @@ SENTRY_ENABLED: bool = False
 SENTRY_STATUS: str = ""
 
 BG_TASKS: set = set()
+
+GROUP_LOCKS: dict = {}

@@ -352,3 +352,46 @@ async def set_flag(key: str, description: str, enabled: bool, rollout: int) -> N
                  description = COALESCE(NULLIF(EXCLUDED.description, ''), feature_flags.description),
                  updated_at = now()""",
             key, description, enabled, rollout)
+
+
+ENSURE_USER_SQL = (
+    "INSERT INTO user_settings (user_id) VALUES ($1) ON CONFLICT (user_id) DO NOTHING"
+)
+
+
+async def ensure_user(user_id: int) -> None:
+    """Создаёт строку настроек пользователя, если её ещё нет (идемпотентно)."""
+    async with runtime.db_pool.acquire() as conn:
+        await conn.execute(ENSURE_USER_SQL, user_id)
+
+
+async def ensure_display_name(user_id: int, name: str) -> None:
+    """Создаёт настройки и проставляет имя, не затирая уже заданное пользователем."""
+    async with runtime.db_pool.acquire() as conn:
+        await conn.execute(
+            """INSERT INTO user_settings (user_id, display_name) VALUES ($1,$2)
+               ON CONFLICT (user_id) DO UPDATE SET
+                 display_name = COALESCE(NULLIF(user_settings.display_name, ''), EXCLUDED.display_name)""",
+            user_id, name,
+        )
+
+
+async def create_circle(owner_id: int, title: str, attempts: int = 10) -> tuple[int, str]:
+    """Создаёт круг с уникальным кодом и добавляет владельца; возвращает (circle_id, code)."""
+    for _ in range(attempts):
+        code = make_circle_code()
+        try:
+            async with runtime.db_pool.acquire() as conn:
+                cid = await conn.fetchval(
+                    "INSERT INTO friend_circles (code, title, owner_id) VALUES ($1,$2,$3) RETURNING id",
+                    code, title, owner_id,
+                )
+                await conn.execute(
+                    "INSERT INTO circle_members (circle_id, user_id) VALUES ($1,$2) ON CONFLICT DO NOTHING",
+                    cid, owner_id,
+                )
+            return cid, code
+        except Exception:
+            # намеренно: коллизия кода приглашения — пробуем следующий
+            continue
+    raise RuntimeError("could not create circle code")
