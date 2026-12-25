@@ -244,6 +244,7 @@ AUDIO_MORNING_HOURS = (7, 8, 9, 10)
 AUDIO_EVENING_HOURS = (18, 20, 21, 22)
 WORDDAY_HOURS = (7, 8, 9, 10, 12, 18, 20, 21)
 REPORT_HOURS = (9, 12, 18, 20)
+REMINDER_CATCHUP_HOURS = 3
 
 # --- Пороги и настройки ---
 POOL_RECREATE_THRESHOLD = 3
@@ -4893,6 +4894,30 @@ async def voice_command_handler(message: types.Message, state: FSMContext) -> No
 # ============================================
 # 18. НАПОМИНАНИЯ
 # ============================================
+def _reminder_text(due: int, challenge_done: bool) -> str:
+    """Формирует текст напоминания по состоянию дел пользователя."""
+    if due and not challenge_done:
+        return (
+            f"🔔 <b>Пора повторить корейский!</b>\n"
+            f"Ждут {due} слов(а) и ежедневный челлендж 🏆\n"
+            f"Нажми «🔄 Повторить слова» или открой приложение."
+        )
+    if due:
+        return (
+            f"🔔 <b>Пора повторить корейский!</b>\n"
+            f"Ждут {due} слов(а). Челлендж на сегодня уже пройден ✅"
+        )
+    if not challenge_done:
+        return (
+            "🌱 <b>Слов на повторение нет!</b>\n"
+            "Но ежедневный челлендж ещё ждёт — загляни в приложение 🏆"
+        )
+    return (
+        "🎉 <b>На сегодня всё сделано!</b>\n"
+        "Слова повторены, челлендж пройден. Отдыхай или добавь новые слова 📚"
+    )
+
+
 async def send_daily_reminders() -> None:
     """Проверяется каждый час; отправляет в личный час пользователя."""
     now_utc = datetime.now(UTC).replace(tzinfo=None)
@@ -4903,7 +4928,7 @@ async def send_daily_reminders() -> None:
         user_id = s['user_id']
         try:
             local = now_utc + timedelta(hours=s['tz_offset'])
-            if local.hour != s['reminder_hour']:
+            if not (s['reminder_hour'] <= local.hour < s['reminder_hour'] + REMINDER_CATCHUP_HOURS):
                 continue
             if s['last_notified'] == local.date():
                 continue
@@ -4918,28 +4943,7 @@ async def send_daily_reminders() -> None:
                     user_id, local.date()
                 )
             challenge_done = bool(ch and ch["completed"] >= CHALLENGE_GOAL)
-
-            if due and not challenge_done:
-                text = (
-                    f"🔔 <b>Пора повторить корейский!</b>\n"
-                    f"Ждут {due} слов(а) и ежедневный челлендж 🏆\n"
-                    f"Нажми «🔄 Повторить слова» или открой приложение."
-                )
-            elif due and challenge_done:
-                text = (
-                    f"🔔 <b>Пора повторить корейский!</b>\n"
-                    f"Ждут {due} слов(а). Челлендж на сегодня уже пройден ✅"
-                )
-            elif not challenge_done:
-                text = (
-                    "🌱 <b>Слов на повторение нет!</b>\n"
-                    "Но ежедневный челлендж ещё ждёт — загляни в приложение 🏆"
-                )
-            else:
-                text = (
-                    "🎉 <b>На сегодня всё сделано!</b>\n"
-                    "Слова повторены, челлендж пройден. Отдыхай или добавь новые слова 📚"
-                )
+            text = _reminder_text(due, challenge_done)
 
             kb = None
             if MINI_APP_URL:
@@ -4947,7 +4951,12 @@ async def send_daily_reminders() -> None:
                     InlineKeyboardButton(text="📱 Открыть Sunday", web_app=WebAppInfo(url=MINI_APP_URL))
                 ]])
 
-            await bot.send_message(user_id, text, parse_mode="HTML", reply_markup=kb)
+            try:
+                await bot.send_message(user_id, text, parse_mode="HTML", reply_markup=kb)
+            except TelegramForbiddenError:
+                # намеренно: пользователь заблокировал бота — напоминания бессмысленны
+                logging.debug(f"reminders: user {user_id} blocked bot")
+                continue
 
             async with runtime.db_pool.acquire() as conn:
                 await conn.execute(
