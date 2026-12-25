@@ -3038,11 +3038,16 @@ def get_dialog_keyboard() -> ReplyKeyboardMarkup:
 MENU_LABELS = {b.text for row in get_main_keyboard().keyboard for b in row if getattr(b, "text", None)}
 
 
-async def _menu_escape(message: types.Message, state: FSMContext) -> bool:
-    """Если нажата кнопка меню — завершает текущий режим и возвращает True."""
-    if (message.text or "").strip() in MENU_LABELS:
+async def _menu_escape(message: types.Message, state: FSMContext, farewell: str = "Режим завершён.") -> bool:
+    """Кнопка меню или команда прерывают текущий режим; True, если режим завершён."""
+    text = (message.text or "").strip()
+    if text in MENU_LABELS:
         await state.clear()
-        await message.answer("Режим завершён.", reply_markup=get_main_keyboard())
+        await message.answer(farewell, reply_markup=get_main_keyboard())
+        return True
+    if text.startswith("/"):
+        await state.clear()
+        await message.answer("Режим завершён. Повтори команду.", reply_markup=get_main_keyboard())
         return True
     return False
 
@@ -3493,12 +3498,10 @@ async def dictation_answer(message: types.Message, state: FSMContext) -> None:
     """Проверяет ответ диктанта и продолжает раунд."""
     text = (message.text or "").strip()
     data = await state.get_data()
-    if text in MENU_LABELS:
-        await state.clear()
-        await message.answer(
-            f"✍️ Диктант остановлен. Счёт: {data.get('score', 0)} · серия: {data.get('streak', 0)}",
-            reply_markup=get_main_keyboard()
-        )
+    if await _menu_escape(
+        message, state,
+        f"✍️ Диктант остановлен. Счёт: {data.get('score', 0)} · серия: {data.get('streak', 0)}",
+    ):
         return
     given = normalize_hangul(text)
     target = normalize_hangul(data.get("word", ""))
@@ -4269,13 +4272,7 @@ async def inline_handler(inline_query: types.InlineQuery) -> None:
 # ============================================
 # /random С ФИЛЬТРОМ (тема=еда уровень=1)
 # ============================================
-for _k, _meta in TOPICS.items():
-    TOPIC_ALIASES[_k] = _k
-    TOPIC_ALIASES[_meta["label"].lower()] = _k
-TOPIC_ALIASES.update({"еда": "food", "семья": "family", "транспорт": "transport", "работа": "work"})
-
-
-async def send_random_word(message: types.Message, topic=None, level=None) -> None:
+async def send_random_word(message: types.Message, topic: str | None = None, level: int | None = None) -> None:
     """Отправляет случайное слово с учётом фильтров темы и уровня."""
     async with runtime.db_pool.acquire() as conn:
         q = "SELECT word, translation, topic, level FROM vocabulary WHERE user_id=$1"
@@ -4303,7 +4300,7 @@ async def send_random_word(message: types.Message, topic=None, level=None) -> No
     lines = [f"🎲 <b>{kr}</b> — {ru}"]
     if row["topic"] and row["topic"] in TOPICS:
         lines.append(f"🏷 {TOPICS[row['topic']]['emoji']} {TOPICS[row['topic']]['label']}")
-    if row["level"]:
+    if row["level"] is not None:
         lines.append(f"🎚 TOPIK {row['level']}")
     await message.answer("\n".join(lines), parse_mode="HTML")
     try:
@@ -4319,7 +4316,7 @@ async def random_command(message: types.Message) -> None:
     await send_random_word(message, topic, level)
 
 
-@dp.message(F.text.startswith("🎲"))
+@dp.message(F.text.startswith("🎲")) # намеренно префикс: ловим и «🎲», и «🎲 Случайное слово»
 async def random_button(message: types.Message, state: FSMContext) -> None:
     """Отправляет случайное слово по кнопке."""
     await state.clear()

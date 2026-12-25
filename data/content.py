@@ -497,7 +497,12 @@ INLINE_SEED = {
 }
 
 
-TOPIC_ALIASES = {}
+# --- Алиасы тем для /random ---
+TOPIC_ALIASES: dict[str, str] = {}
+for _k, _meta in TOPICS.items():
+    TOPIC_ALIASES[_k] = _k
+    TOPIC_ALIASES[_meta["label"].lower()] = _k
+TOPIC_ALIASES.update({"еда": "food", "семья": "family", "транспорт": "transport", "работа": "work"})
 
 
 VOICE_STOP = ("стоп", "хватит", "останов", "stop", "выйти")
