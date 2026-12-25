@@ -4918,6 +4918,23 @@ def _reminder_text(due: int, challenge_done: bool) -> str:
     )
 
 
+def _is_time_to_send(settings: dict, hour_field: str, last_field: str, now_utc: datetime) -> tuple[bool, datetime]:
+    """Проверяет, наступило ли время отправки и не отправляли ли уже сегодня."""
+    tz_offset = settings.get('tz_offset') or 0  # дефолт на 0, если None
+    local = now_utc + timedelta(hours=tz_offset)
+    reminder_hour = settings[hour_field]
+
+    # Catch-up окно: отправляем, если час уже наступил, но не прошло больше 3 часов
+    if not (reminder_hour <= local.hour < reminder_hour + REMINDER_CATCHUP_HOURS):
+        return False, local
+
+    # Не отправляем повторно в тот же день
+    if settings.get(last_field) == local.date():
+        return False, local
+
+    return True, local
+
+
 async def send_daily_reminders() -> None:
     """Проверяется каждый час; отправляет в личный час пользователя."""
     now_utc = datetime.now(UTC).replace(tzinfo=None)
@@ -4926,13 +4943,10 @@ async def send_daily_reminders() -> None:
 
     for s in rows:
         user_id = s['user_id']
+        should_send, local = _is_time_to_send(s, 'reminder_hour', 'last_notified', now_utc)
+        if not should_send:
+            continue
         try:
-            local = now_utc + timedelta(hours=s['tz_offset'])
-            if not (s['reminder_hour'] <= local.hour < s['reminder_hour'] + REMINDER_CATCHUP_HOURS):
-                continue
-            if s['last_notified'] == local.date():
-                continue
-
             async with runtime.db_pool.acquire() as conn:
                 due = await conn.fetchval(
                     "SELECT COUNT(*) FROM vocabulary WHERE user_id = $1 AND next_review <= now()",
@@ -5013,11 +5027,11 @@ async def send_word_of_day() -> None:
         rows = await conn.fetch("SELECT * FROM user_settings WHERE wordday_enabled = TRUE")
     for s in rows:
         uid = s["user_id"]
+        should_send, local = _is_time_to_send(s, 'wordday_hour', 'last_wordday', now_utc)
+        if not should_send:
+            continue
+        today = local.date()
         try:
-            local = now_utc + timedelta(hours=s["tz_offset"])
-            today = local.date()
-            if local.hour != s["wordday_hour"] or s["last_wordday"] == today:
-                continue
             wd = await get_or_create_wordday(uid, today)
             await send_wordday_message(uid, wd)
             async with runtime.db_pool.acquire() as conn:
@@ -5025,6 +5039,8 @@ async def send_word_of_day() -> None:
                     "UPDATE user_settings SET last_wordday=$1 WHERE user_id=$2", today, uid
                 )
             logging.info(f"wordday sent to {uid}: {wd['word']}")
+        except TelegramForbiddenError:
+            logging.debug(f"wordday: user {uid} blocked bot")
         except Exception as e:
             logging.error(f"wordday for {uid}: {e}")
 
@@ -5036,24 +5052,34 @@ async def send_audio_repeats() -> None:
         rows = await conn.fetch("SELECT * FROM user_settings WHERE audio_enabled = TRUE")
     for s in rows:
         uid = s["user_id"]
-        try:
-            local = now_utc + timedelta(hours=s["tz_offset"])
-            today = local.date()
-            slot = None
-            if local.hour == s["audio_morning"] and s["last_audio_morning"] != today:
-                slot = "morning"
-            elif local.hour == s["audio_evening"] and s["last_audio_evening"] != today:
+        # Утро
+        should_send_morning, local_morning = _is_time_to_send(
+            s, 'audio_morning', 'last_audio_morning', now_utc)
+        if should_send_morning:
+            slot = "morning"
+            slot_local = local_morning
+        else:
+            # Вечер
+            should_send_evening, local_evening = _is_time_to_send(
+                s, 'audio_evening', 'last_audio_evening', now_utc)
+            if should_send_evening:
                 slot = "evening"
-            if not slot:
+                slot_local = local_evening
+            else:
                 continue
+
+        try:
             sent = await send_audio_repeats_for(uid, slot)
             col = "last_audio_morning" if slot == "morning" else "last_audio_evening"
             async with runtime.db_pool.acquire() as conn:
                 await conn.execute(
-                    f"UPDATE user_settings SET {col}=$1 WHERE user_id=$2", today, uid
+                    f"UPDATE user_settings SET {col}=$1 WHERE user_id=$2",
+                    slot_local.date(), uid
                 )
             if sent:
                 logging.info(f"audio repeats {slot} -> {uid}: {sent} words")
+        except TelegramForbiddenError:
+            logging.debug(f"audio repeats: user {uid} blocked bot")
         except Exception as e:
             logging.error(f"audio repeats for {uid}: {e}")
 
@@ -5061,7 +5087,7 @@ async def send_audio_repeats() -> None:
 async def send_seasonal_push() -> None:
     """Рассылает сезонное поздравление в праздник."""
     async with runtime.db_pool.acquire() as conn:
-        users = await conn.fetch("SELECT user_id, tz_offset FROM user_settings WHERE wordday_enabled=TRUE")
+        users = await conn.fetch("SELECT user_id, tz_offset FROM user_settings")
     for u in users:
         uid = u["user_id"]
         tz = u["tz_offset"] or 3
@@ -5072,11 +5098,14 @@ async def send_seasonal_push() -> None:
         h = HOLIDAYS[hid]
         async with runtime.db_pool.acquire() as conn:
             if await conn.fetchval(
-                "SELECT 1 FROM season_push WHERE user_id=$1 AND holiday_id=$2 AND year=$3", uid, hid, day.year
+                "SELECT 1 FROM season_push WHERE user_id=$1 AND holiday_id=$2 AND year=$3",
+                uid, hid, day.year
             ):
                 continue
             await conn.execute(
-                "INSERT INTO season_push (user_id, holiday_id, year) VALUES ($1,$2,$3)", uid, hid, day.year)
+                "INSERT INTO season_push (user_id, holiday_id, year) VALUES ($1,$2,$3)",
+                uid, hid, day.year
+            )
         kr, ru, lv = h["words"][0]
         try:
             await bot.send_message(
@@ -5086,6 +5115,8 @@ async def send_seasonal_push() -> None:
                 parse_mode="HTML")
             async with _voice_file(kr) as path:
                 await bot.send_voice(uid, voice=FSInputFile(path))
+        except TelegramForbiddenError:
+            logging.debug(f"season push: user {uid} blocked bot")
         except Exception as e:
             logging.error(f"season push {uid}: {e}")
 
