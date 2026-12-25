@@ -33,7 +33,7 @@ import asyncpg
 import edge_tts
 import uvicorn
 from aiogram import F, types
-from aiogram.exceptions import TelegramBadRequest
+from aiogram.exceptions import TelegramBadRequest, TelegramForbiddenError, TelegramRetryAfter
 from aiogram.filters import Command, CommandStart, StateFilter
 from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import State, StatesGroup
@@ -256,6 +256,8 @@ WELCOME_TEXT = (
     "Я понимаю твою речь 🎤, веду словарь 📚 и напоминаю о повторении 🔔\n"
     "Настрой время напоминаний кнопкой «🔔 Напоминания»."
 )
+
+BROADCAST_DELAY = 0.05  # пауза между отправками, ~20 msg/сек
 
 
 # --- Вебхук ---
@@ -4405,11 +4407,11 @@ async def monitor_command(message: types.Message) -> None:
     if not is_admin(message.from_user.id):
         await message.answer("⛔ Доступ запрещён.")
         return
-    db = "✅" if runtime.MON["db_ok"] else "❌"
+    db_state = "✅" if runtime.MON["db_ok"] else "❌"
     inc = "🚨 инцидент" if runtime.MON["incident"] else "спокойно"
     await message.answer(
         f"📡 <b>Мониторинг Sunday</b>\n"
-        f"DB: {db} · подряд ошибок: {runtime.MON['cons']} · {inc}\n"
+        f"DB: {db_state} · подряд ошибок: {runtime.MON['cons']} · {inc}\n"
         f"uptime: {int(time.time() - START_TIME)} с · webhook: {USE_WEBHOOK}\n"
         f"последняя проверка: {runtime.MON['last_check'] or '—'}\n"
         f"Порог алерта: {MONITOR_FAIL_THRESHOLD} мин.",
@@ -4429,21 +4431,33 @@ async def admin_broadcast(message: types.Message) -> None:
     msg_text = text[1].strip()
     async with runtime.db_pool.acquire() as conn:
         users = await conn.fetch("SELECT user_id FROM user_settings")
-    sent, failed = 0, 0
+    sent, failed, blocked = 0, 0, 0
     progress = await message.answer(f"📢 Рассылаю {len(users)} пользователям…")
-    for u in users:
+    for i, u in enumerate(users, 1):
         try:
             await bot.send_message(u["user_id"], msg_text, parse_mode="HTML")
             sent += 1
+        except TelegramForbiddenError:
+            # намеренно: пользователь заблокировал бота — ожидаемый отказ
+            blocked += 1
+        except TelegramRetryAfter as e:
+            await asyncio.sleep(e.retry_after + 1)
+            failed += 1
         except Exception as e:
             failed += 1
             logging.error(f"broadcast to {u['user_id']}: {e}")
-        if sent % 50 == 0:
+        await asyncio.sleep(BROADCAST_DELAY)
+        if i % 50 == 0:
             try:
-                await progress.edit_text(f"📢 Отправлено: {sent}/{len(users)} (ошибок: {failed})")
-            except Exception as e:
-                logging.debug(f"broadcast: не отправлено пользователю: {e}")
-    await progress.edit_text(f"✅ Рассылка завершена: {sent} отправлено, {failed} ошибок.")
+                await progress.edit_text(
+                    f"📢 {i}/{len(users)}: отправлено {sent}, ошибок {failed}, заблокировали {blocked}")
+            except TelegramBadRequest as e:
+                logging.debug(f"broadcast: не удалось обновить прогресс: {e}")
+    try:
+        await progress.edit_text(
+            f"✅ Рассылка завершена: {sent} отправлено, {failed} ошибок, {blocked} заблокировали бота.")
+    except TelegramBadRequest as e:
+        logging.debug(f"broadcast: итог не отредактирован: {e}")
     logging.info(f"admin {message.from_user.id} broadcast to {sent}/{len(users)} users")
 
 
@@ -4467,16 +4481,8 @@ async def pack_learn_cb(cb: types.CallbackQuery) -> None:
     if not p:
         await cb.answer("Нет такого пакета")
         return
-    added = 0
     async with runtime.db_pool.acquire() as conn:
-        for kr, ru, lvl in p["words"]:
-            if await conn.fetchval("SELECT 1 FROM vocabulary WHERE user_id=$1 AND word=$2", cb.from_user.id, kr):
-                continue
-            await conn.execute(
-                "INSERT INTO vocabulary (user_id, word, translation, topic, level, next_review) "
-                "VALUES ($1,$2,$3,$4,$5, now())",
-                cb.from_user.id, kr, ru, guess_topic(kr, ru), lvl)
-            added += 1
+        added = await _add_pack_words(conn, cb.from_user.id, p["words"])
     await db.bump_activity(cb.from_user.id, added)
     await cb.message.answer(
         f"{p['emoji']} Пакет «{p['title']}»: добавлено {added} слов, пропущено уже существующих: {len(p['words']) - added}.")
@@ -4580,24 +4586,19 @@ async def drama_callback(cb: types.CallbackQuery) -> None:
         await cb.answer("Дорама не найдена")
         return
     if action == "learn":
-        added = 0
+        words = d["words"]
         async with runtime.db_pool.acquire() as conn:
-            for kr, ru, lv, ep, lkr, lru, sc in d["words"]:
-                if not await conn.fetchval("SELECT 1 FROM vocabulary WHERE user_id=$1 AND word=$2", cb.from_user.id, kr):
-                    await conn.execute(
-                        "INSERT INTO vocabulary (user_id, word, translation, topic, level, next_review) "
-                        "VALUES ($1,$2,$3,$4,$5, now())",
-                        cb.from_user.id, kr, ru, guess_topic(kr, ru), lv)
-                    added += 1
-                await conn.execute(
-                    """INSERT INTO drama_scenes (user_id, word, drama_id, episode, line_kr, line_ru, scene)
-                       VALUES ($1,$2,$3,$4,$5,$6,$7)
-                       ON CONFLICT (user_id, word) DO UPDATE SET
-                         drama_id=EXCLUDED.drama_id, episode=EXCLUDED.episode,
-                         line_kr=EXCLUDED.line_kr, line_ru=EXCLUDED.line_ru, scene=EXCLUDED.scene""",
-                    cb.from_user.id, kr, did, ep, lkr, lru, sc)
+            added = await _add_pack_words(conn, cb.from_user.id, [(w[0], w[1], w[2]) for w in words])
+            await conn.executemany(
+                """INSERT INTO drama_scenes (user_id, word, drama_id, episode, line_kr, line_ru, scene)
+                   VALUES ($1,$2,$3,$4,$5,$6,$7)
+                   ON CONFLICT (user_id, word) DO UPDATE SET
+                     drama_id=EXCLUDED.drama_id, episode=EXCLUDED.episode,
+                     line_kr=EXCLUDED.line_kr, line_ru=EXCLUDED.line_ru, scene=EXCLUDED.scene""",
+                [(cb.from_user.id, kr, did, ep, lkr, lru, sc) for kr, ru, lv, ep, lkr, lru, sc in words],
+            )
         await db.bump_activity(cb.from_user.id, added)
-        await cb.message.answer(f"{d['emoji']} «{d['title']}»: добавлено {added} слов, пропущено {len(d['words']) - added}.")
+        await cb.message.answer(f"{d['emoji']} «{d['title']}»: добавлено {added} слов, пропущено {len(words) - added}.")
         await cb.answer()
         return
     lines = [f"{d['emoji']} <b>{d['title']}</b>\n"]
@@ -4635,16 +4636,8 @@ async def season_learn_cb(cb: types.CallbackQuery) -> None:
     if not h:
         await cb.answer("Праздник не найден")
         return
-    added = 0
     async with runtime.db_pool.acquire() as conn:
-        for kr, ru, lv in h["words"]:
-            if await conn.fetchval("SELECT 1 FROM vocabulary WHERE user_id=$1 AND word=$2", cb.from_user.id, kr):
-                continue
-            await conn.execute(
-                "INSERT INTO vocabulary (user_id, word, translation, topic, level, next_review) "
-                "VALUES ($1,$2,$3,$4,$5, now())",
-                cb.from_user.id, kr, ru, guess_topic(kr, ru), lv)
-            added += 1
+        added = await _add_pack_words(conn, cb.from_user.id, h["words"])
     await db.bump_activity(cb.from_user.id, added)
     await cb.message.answer(
         f"{h['emoji']} «{h['title']}»: добавлено {added} слов.\n"
@@ -4670,8 +4663,6 @@ async def chat_handler(message: types.Message, state: FSMContext) -> None:
 
     if user_text == "🗣 Объясни грамматику":
         user_text = "Ученик хочет разобрать грамматику. Предложи популярную тему для начинающих и объясни ее."
-    elif user_text == "🎲 Случайное слово":
-        user_text = "Дай мне одно полезное случайное корейское слово на сегодня. Напиши его на корейском, транскрипцию, перевод и пример."
 
     await process_and_reply(message, user_id, user_text)
 
