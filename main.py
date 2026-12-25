@@ -3434,8 +3434,8 @@ async def send_next_quiz(message: types.Message, user_id: int) -> None:
     await message.answer(f"Переведи на русский:\n\n👉 <b>{word}</b>", parse_mode="HTML")
     await dp.storage.set_state(chat_id=message.chat.id, user_id=user_id, state=BotStates.waiting_for_quiz_answer)
     await dp.storage.update_data(chat_id=message.chat.id, user_id=user_id,
-                                 data={'word_id': word_id, 'translation': translation, 'interval': interval,
-                                       'asked_at': time.time()})
+                                 data={'word_id': word_id, 'word': word, 'translation': translation,
+                                       'interval': interval, 'asked_at': time.time()})
 
 
 @dp.message(StateFilter(BotStates.waiting_for_quiz_answer), F.text)
@@ -4852,6 +4852,7 @@ async def voice_repeat(message: types.Message, state: FSMContext) -> None:
 
 async def voice_next(message: types.Message, state: FSMContext) -> None:
     """Переключает на следующую карточку по голосовой команде."""
+    await state.clear()
     await send_next_quiz(message, message.from_user.id)
 
 
@@ -4883,7 +4884,7 @@ async def voice_command_handler(message: types.Message, state: FSMContext) -> No
         await voice_next(message, state)
         return
     if cmd == "translate":
-        target = phrase or transcript
+        target = (phrase or transcript) if cmd == "translate" else transcript
         await process_and_reply(message, message.from_user.id, target, is_translation=True, word_to_save=target)
         return
     await process_and_reply(message, message.from_user.id, transcript, is_translation=True, word_to_save=transcript)
