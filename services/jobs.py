@@ -159,7 +159,7 @@ async def pick_dictation_word(user_id: int):
     return random.choice(pool)
 
 
-async def pick_audio_words(user_id: int) -> list:
+async def pick_audio_words(user_id: int) -> list[dict]:
     async with runtime.db_pool.acquire() as conn:
         due = await conn.fetch(
             "SELECT word, translation FROM vocabulary WHERE user_id=$1 AND next_review <= now() "

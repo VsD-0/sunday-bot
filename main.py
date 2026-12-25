@@ -164,6 +164,7 @@ from core.text import (  # noqa: F401
 )
 from data.content import (  # noqa: F401
     _TOPIC_SEED_LOOKUP,
+    AUDIO_WORDS_COUNT,
     CHALLENGE_GOAL,
     CHALLENGE_POINTS_PER_TASK,
     CIRCLE_CODE_CHARS,
@@ -4773,7 +4774,7 @@ def audio_text(s: dict) -> str:
         "🎧 <b>Аудио-повторы</b>\n\n"
         f"Статус: {'включены ✅' if s['audio_enabled'] else 'выключены 🔕'}\n"
         f"☀️ Утро: {s['audio_morning']}:00 · 🌙 Вечер: {s['audio_evening']}:00 ({_utc_label(s['tz_offset'])})\n\n"
-        "Бот пришлёт 5 слов голосом: сначала те, что пора повторить, затем случайные."
+        f"Бот пришлёт {AUDIO_WORDS_COUNT} слов голосом: сначала те, что пора повторить, затем случайные."
     )
 
 
