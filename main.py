@@ -1812,11 +1812,7 @@ async def api_video_pin(req: VideoPinRequest, user_id: int = Depends(require_use
         raise HTTPException(status_code=404, detail="lesson not found")
     if not (url.startswith("https://") and is_youtube_url(url)):
         raise HTTPException(status_code=400, detail="bad url")
-    async with runtime.db_pool.acquire() as conn:
-        await conn.execute(
-            """INSERT INTO video_pins (lesson_id, url, title, added_by) VALUES ($1,$2,$3,$4)
-               ON CONFLICT (lesson_id) DO UPDATE SET url=EXCLUDED.url, title=EXCLUDED.title, added_by=EXCLUDED.added_by""",
-            lid, url, title, user_id)
+    await db.pin_video(lid, url, title, user_id)
     return {"ok": True}
 
 
@@ -1947,7 +1943,7 @@ async def learn_season(req: SeasonLearnRequest, user_id: int = Depends(require_u
 async def api_culture(word: str = Query(...), user_id: int = Depends(require_user)) -> dict:
     """Отдаёт культурную справку о слове и уровне речи."""
     d = await get_culture(word)
-    d["speech_label"] = SPEECH_LABELS.get(d["speech"], d["speech"])
+    d["speech_label"] = _speech_label(d)
     return d
 
 
@@ -4328,6 +4324,16 @@ async def random_button(message: types.Message, state: FSMContext) -> None:
 # ============================================
 # АДМИН-КОМАНДЫ
 # ============================================
+def _speech_label(d: dict) -> str:
+    """Человекочитаемая метка уровня речи."""
+    return SPEECH_LABELS.get(d["speech"], d["speech"])
+
+
+def _culture_text(d: dict) -> str:
+    """Формирует HTML-текст культурной справки."""
+    return f"🎎 <b>{d['word']}</b> · {_speech_label(d)}\n{d['note']}"
+
+
 @dp.message(Command("stats"))
 async def admin_stats(message: types.Message) -> None:
     """Показывает сводную статистику бота (админ)."""
@@ -4373,13 +4379,13 @@ async def admin_stats(message: types.Message) -> None:
 
 @dp.message(Command("reset_srs"))
 async def admin_reset_srs(message: types.Message) -> None:
-    """Сбрасывает SRS выбранного пользователя (админ)."""
+    """Сбрасывает SRS: /reset_srs <id> — предупреждение, <id> confirm — необратимый сброс."""
     if not is_admin(message.from_user.id):
         await message.answer("⛔ Доступ запрещён.")
         return
     parts = (message.text or "").split()
     if len(parts) < 2:
-        await message.answer("Использование: /reset_srs <user_id>")
+        await message.answer("Использование: /reset_srs <user_id> [confirm]")
         return
     try:
         uid = int(parts[1])
@@ -4387,18 +4393,26 @@ async def admin_reset_srs(message: types.Message) -> None:
         # намеренно: невалидный user_id — отвечаем админу, лог не нужен
         await message.answer("⚠️ Неверный user_id.")
         return
+    confirmed = len(parts) > 2 and parts[2].lower() == "confirm"
     async with runtime.db_pool.acquire() as conn:
         user = await conn.fetchrow("SELECT user_id FROM user_settings WHERE user_id=$1", uid)
         if not user:
             await message.answer(f"Пользователь {uid} не найден.")
+            return
+        total = await conn.fetchval("SELECT COUNT(*) FROM vocabulary WHERE user_id=$1", uid) or 0
+        if not confirmed:
+            await message.answer(
+                f"⚠️ Сброс SRS для <b>{uid}</b>: {total} слов потеряют интервалы, EF и прогресс повторений.\n"
+                f"Действие необратимо. Подтверждение: <code>/reset_srs {uid} confirm</code>",
+                parse_mode="HTML")
             return
         await conn.execute(
             """UPDATE vocabulary SET
                    interval=0, ef=2.5, reps=0, next_review=now()
                WHERE user_id=$1""",
             uid)
-    await message.answer(f"✅ SRS сброшен для пользователя {uid}.")
-    logging.info(f"admin {message.from_user.id} reset SRS for {uid}")
+    await message.answer(f"✅ SRS сброшен для пользователя {uid} ({total} слов).")
+    logging.info(f"admin {message.from_user.id} reset SRS for {uid} ({total} words)")
 
 
 @dp.message(Command("monitor"))
@@ -4494,8 +4508,7 @@ async def culture_cb(cb: types.CallbackQuery) -> None:
     """Показывает культурную справку по кнопке."""
     word = cb.data.split(":", 1)[1]
     d = await get_culture(word)
-    label = SPEECH_LABELS.get(d["speech"], d["speech"])
-    await cb.message.answer(f"🎎 <b>{word}</b> · {label}\n{d['note']}", parse_mode="HTML")
+    await cb.message.answer(_culture_text(d), parse_mode="HTML")
     await cb.answer()
 
 
@@ -4507,8 +4520,7 @@ async def culture_command(message: types.Message) -> None:
         await message.answer("Использование: /culture <слово или фраза>")
         return
     d = await get_culture(parts[1].strip())
-    label = SPEECH_LABELS.get(d["speech"], d["speech"])
-    await message.answer(f"🎎 <b>{d['word']}</b> · {label}\n{d['note']}", parse_mode="HTML")
+    await message.answer(_culture_text(d), parse_mode="HTML")
 
 
 @dp.message(Command("videos"))
@@ -4553,11 +4565,7 @@ async def addvideo_command(message: types.Message) -> None:
     if not lesson or not (url.startswith("https://") and is_youtube_url(url)):
         await message.answer("⚠️ Неверный lesson_id или URL.")
         return
-    async with runtime.db_pool.acquire() as conn:
-        await conn.execute(
-            """INSERT INTO video_pins (lesson_id, url, title, added_by) VALUES ($1,$2,$3,$4)
-               ON CONFLICT (lesson_id) DO UPDATE SET url=EXCLUDED.url, title=EXCLUDED.title, added_by=EXCLUDED.added_by""",
-            lid, url, lesson["title"], message.from_user.id)
+    await db.pin_video(lid, url, lesson["title"], message.from_user.id)
     await message.answer(f"✅ Закреплено видео для «{lesson['title']}».")
 
 

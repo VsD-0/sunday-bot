@@ -222,7 +222,7 @@ def test_admin_broadcast_and_reset(conn, tg, monkeypatch):
     run(main.admin_broadcast(m))
     assert len(tg.sent) == 2 and "Рассылка завершена" in m.edits[-1]
     conn.fetchrow_result = {"user_id": 5}
-    r = FakeMessage("/reset_srs 5")
+    r = FakeMessage("/reset_srs 5 confirm")
     run(main.admin_reset_srs(r))
     assert "SRS сброшен" in r.answers[0]
 

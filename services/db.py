@@ -354,6 +354,16 @@ async def set_flag(key: str, description: str, enabled: bool, rollout: int) -> N
             key, description, enabled, rollout)
 
 
+async def pin_video(lesson_id: str, url: str, title: str, user_id: int) -> None:
+    """Закрепляет ссылку на видео за уроком (единый UPSERT для бота и API)."""
+    async with runtime.db_pool.acquire() as conn:
+        await conn.execute(
+            """INSERT INTO video_pins (lesson_id, url, title, added_by) VALUES ($1,$2,$3,$4)
+               ON CONFLICT (lesson_id) DO UPDATE SET
+                 url = EXCLUDED.url, title = EXCLUDED.title, added_by = EXCLUDED.added_by""",
+            lesson_id, url, title, user_id)
+
+
 ENSURE_USER_SQL = (
     "INSERT INTO user_settings (user_id) VALUES ($1) ON CONFLICT (user_id) DO NOTHING"
 )
