@@ -3438,7 +3438,7 @@ async def send_next_quiz(message: types.Message, user_id: int) -> None:
                                        'asked_at': time.time()})
 
 
-@dp.message(StateFilter(BotStates.waiting_for_quiz_answer))
+@dp.message(StateFilter(BotStates.waiting_for_quiz_answer), F.text)
 async def quiz_answer_handler(message: types.Message, state: FSMContext) -> None:
     """Проверяет ответ карточки и обновляет SRS."""
     if await _menu_escape(message, state):
