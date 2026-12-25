@@ -23,7 +23,7 @@ import re
 import tempfile
 import time
 import uuid
-from collections.abc import Iterator
+from collections.abc import AsyncIterator, Iterator
 from contextlib import asynccontextmanager, contextmanager
 from datetime import UTC, date, datetime, timedelta
 from typing import Any
@@ -1188,7 +1188,7 @@ async def generate_voice(text: str) -> str:
 
 
 @asynccontextmanager
-async def _voice_file(text: str):
+async def _voice_file(text: str) -> AsyncIterator[str]:
     """Генерирует mp3 и гарантированно удаляет его после использования."""
     path = await generate_voice(text)
     try:
@@ -3283,7 +3283,7 @@ async def group_quiz_answer(message: types.Message) -> None:
 
 
 @dp.message(F.text, lambda msg: match_context(msg.text or "") is not None, StateFilter(None))
-async def context_word_handler(message: types.Message, state: FSMContext):
+async def context_word_handler(message: types.Message, state: FSMContext) -> None:
     """Повторяет слово из недавнего контекста по запросу."""
     idx = match_context(message.text or "")
     words = await db.get_context_words(message.from_user.id)
