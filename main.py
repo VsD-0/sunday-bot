@@ -4016,6 +4016,10 @@ async def wordday_callback(cb: types.CallbackQuery, state: FSMContext) -> None:
         await send_wordday_message(uid, wd)
         await cb.answer()
         return
+    hour = _parse_hour(parts, WORDDAY_HOURS) if action == "hour" else None
+    if action == "hour" and hour is None:
+        await cb.answer("Недопустимое время")
+        return
     async with runtime.db_pool.acquire() as conn:
         await conn.execute(db.ENSURE_USER_SQL, uid)
         if action == "toggle":
@@ -4025,15 +4029,9 @@ async def wordday_callback(cb: types.CallbackQuery, state: FSMContext) -> None:
         elif action == "hour":
             await conn.execute(
                 "UPDATE user_settings SET wordday_hour=$1, last_wordday=NULL WHERE user_id=$2",
-                int(parts[2]), uid
+                hour, uid
             )
-    s = await db.get_settings(uid)
-    await cb.answer("Сохранено")
-    try:
-        await cb.message.edit_text(wordday_text(s), parse_mode="HTML", reply_markup=wordday_keyboard(s))
-    except TelegramBadRequest:
-        # намеренно глушим: сообщение уже изменено или удалено (Telegram 400)
-        pass
+    await _refresh_settings_message(cb, uid, wordday_text, wordday_keyboard)
 
 
 @dp.message(lambda msg: msg.text == "🏅 Рейтинг")
@@ -4168,10 +4166,15 @@ async def report_callback(cb: types.CallbackQuery, state: FSMContext) -> None:
         days = 30 if action == "month" else 7
         rep = await reports.compute_report(uid, days)
         await cb.message.answer(
-            reports.build_report_text(rep, "Месячный отчёт" if days == 30 else "Недельный отчёт") + "\n\n" + await reports.forecast_line(uid),
+            reports.build_report_text(rep, "Месячный отчёт" if days == 30 else "Недельный отчёт")
+            + "\n\n" + await reports.forecast_line(uid),
             parse_mode="HTML"
         )
         await cb.answer()
+        return
+    hour = _parse_hour(parts, REPORT_HOURS) if action == "hour" else None
+    if action == "hour" and hour is None:
+        await cb.answer("Недопустимое время")
         return
     async with runtime.db_pool.acquire() as conn:
         await conn.execute(db.ENSURE_USER_SQL, uid)
@@ -4180,15 +4183,8 @@ async def report_callback(cb: types.CallbackQuery, state: FSMContext) -> None:
                 "UPDATE user_settings SET report_enabled = NOT report_enabled WHERE user_id=$1", uid)
         elif action == "hour":
             await conn.execute(
-                "UPDATE user_settings SET report_hour=$1 WHERE user_id=$2", int(parts[2]), uid)
-    s = await db.get_settings(uid)
-    await cb.answer("Сохранено")
-    try:
-        await cb.message.edit_text(
-            report_settings_text(s), parse_mode="HTML", reply_markup=report_settings_keyboard(s))
-    except TelegramBadRequest:
-        # намеренно глушим: сообщение уже изменено или удалено (Telegram 400)
-        pass
+                "UPDATE user_settings SET report_hour=$1 WHERE user_id=$2", hour, uid)
+    await _refresh_settings_message(cb, uid, report_settings_text, report_settings_keyboard)
 
 
 # ============================================
