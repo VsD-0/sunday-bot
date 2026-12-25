@@ -192,6 +192,7 @@ def test_run_api_port_and_main_branches(monkeypatch):
     monkeypatch.setattr(bot_app.bot, "delete_webhook", AsyncMock())
     monkeypatch.setattr(bot_app.dp, "start_polling", AsyncMock())
     monkeypatch.setattr(main, "USE_WEBHOOK", True)
+    monkeypatch.setattr(main, "PUBLIC_URL", "https://example.org")
     run(main.main())
     bot_app.bot.set_webhook.assert_awaited()
     monkeypatch.setattr(main, "USE_WEBHOOK", False)

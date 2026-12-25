@@ -37,6 +37,7 @@ def test_main_webhook_and_polling_branches(monkeypatch):
     monkeypatch.setattr(bot_app.dp, "start_polling", AsyncMock())
 
     monkeypatch.setattr(main, "USE_WEBHOOK", True)
+    monkeypatch.setattr(main, "PUBLIC_URL", "https://example.org")
     run(main.main())
     bot_app.bot.set_webhook.assert_awaited()
 

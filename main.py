@@ -5219,8 +5219,7 @@ async def api_sentry_probe(user_id: int = Depends(require_user), mode: str = Que
 # ============================================
 async def run_api() -> None:
     """Запускает FastAPI сервер."""
-    port = PORT
-    config = uvicorn.Config(api, host="0.0.0.0", port=port, log_config=None, access_log=False)
+    config = uvicorn.Config(api, host="0.0.0.0", port=PORT, log_config=None, access_log=False)
     server = uvicorn.Server(config)
     await server.serve()
 
@@ -5235,24 +5234,34 @@ async def main() -> None:
     scheduler.add_job(send_seasonal_push, trigger='cron', minute=0)
     scheduler.add_job(monitor_watchdog, trigger="interval", seconds=60)
     scheduler.add_job(refresh_db_metrics, trigger="interval", minutes=5)
-    scheduler.add_job(init_sentry_scheduler_listener)
+    init_sentry_scheduler_listener()
     scheduler.start()
 
     if USE_WEBHOOK:
+        if not PUBLIC_URL:
+            raise RuntimeError("USE_WEBHOOK=True but PUBLIC_URL is empty")
         webhook_url = f"{PUBLIC_URL}{WEBHOOK_PATH}"
-        await bot.set_webhook(
-            url=webhook_url,
-            secret_token=WEBHOOK_SECRET or None,
-            allowed_updates=WEBHOOK_ALLOWED_UPDATES,
-            drop_pending_updates=True,
-        )
+        for attempt in range(3):
+            try:
+                await bot.set_webhook(
+                    url=webhook_url,
+                    secret_token=WEBHOOK_SECRET or None,
+                    allowed_updates=WEBHOOK_ALLOWED_UPDATES,
+                    drop_pending_updates=True,
+                )
+                break
+            except Exception as e:
+                if attempt == 2:
+                    raise
+                logging.warning(f"set_webhook failed (attempt {attempt + 1}): {e}")
+                await asyncio.sleep(2)
         logging.info(f"WEBHOOK mode: {webhook_url}")
-        # Только uvicorn. Апдейты Telegram сам пришлёт на POST /webhook.
+        # uvicorn сам завершится по SIGTERM — graceful shutdown встроен
         await run_api()
     else:
-        # На всякий случай снимаем webhook, если он был установлен ранее.
-        await bot.delete_webhook(drop_pending_updates=False)
+        await bot.delete_webhook(drop_pending_updates=True)
         logging.info("POLLING mode")
+        # aiogram и uvicorn оба обрабатывают сигналы; gather вернётся после обоих
         await asyncio.gather(dp.start_polling(bot), run_api())
 
 
