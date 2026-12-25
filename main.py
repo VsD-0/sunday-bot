@@ -238,6 +238,11 @@ CIRCLE_TITLE_MAX = 40
 CIRCLE_CODE_ATTEMPTS = 10
 DISPLAY_NAME_MAX = 30
 FORECAST_CALC_DAYS = (365, 180)
+REMINDER_HOURS = (9, 12, 15, 19, 21)
+AUDIO_MORNING_HOURS = (7, 8, 9, 10)
+AUDIO_EVENING_HOURS = (18, 20, 21, 22)
+WORDDAY_HOURS = (7, 8, 9, 10, 12, 18, 20, 21)
+REPORT_HOURS = (9, 12, 18, 20)
 
 # --- Пороги и настройки ---
 POOL_RECREATE_THRESHOLD = 3
@@ -3964,11 +3969,10 @@ async def mistakes_review_answer(message: types.Message, state: FSMContext) -> N
 
 def wordday_text(s: dict) -> str:
     """Формирует текст настроек слова дня."""
-    sign = '+' if s['tz_offset'] >= 0 else ''
     return (
         "🌅 <b>Слово дня</b>\n\n"
         f"Статус: {'включено ✅' if s['wordday_enabled'] else 'выключено 🔕'}\n"
-        f"Время: {s['wordday_hour']}:00 (UTC{sign}{s['tz_offset']})\n\n"
+        f"Время: {s['wordday_hour']}:00 ({_utc_label(s['tz_offset'])})\n\n"
         "Каждый день в это время бот пришлёт новое слово с этимологией, "
         "культурным контекстом и озвучкой."
     )
@@ -4121,11 +4125,10 @@ async def report_command(message: types.Message) -> None:
 
 def report_settings_text(s: dict) -> str:
     """Формирует текст настроек отчётов."""
-    sign = '+' if s['tz_offset'] >= 0 else ''
     return (
         "📊 <b>Недельный/месячный отчёт</b>\n\n"
         f"Статус: {'включён ✅' if s['report_enabled'] else 'выключен 🔕'}\n"
-        f"Приходит по воскресеньям в {s['report_hour']}:00 (UTC{sign}{s['tz_offset']}).\n"
+        f"Приходит по воскресеньям в {s['report_hour']}:00 ({_utc_label(s['tz_offset'])}).\n"
         "Месячный — в первое воскресенье месяца за прошлый месяц.\n\n"
         "Кнопки ниже покажут отчёт сразу."
     )
@@ -4678,21 +4681,44 @@ async def chat_handler(message: types.Message, state: FSMContext) -> None:
 # ============================================
 # 17. НАСТРОЙКИ УВЕДОМЛЕНИЙ
 # ============================================
+def _utc_label(tz_offset: int) -> str:
+    """Метка часового пояса вида UTC+3."""
+    sign = "+" if tz_offset >= 0 else ""
+    return f"UTC{sign}{tz_offset}"
+
+
+def _parse_hour(parts: list[str], allowed: tuple[int, ...]) -> int | None:
+    """Достаёт час из callback_data и проверяет, что он разрешён."""
+    if len(parts) < 3 or not parts[2].isdigit():
+        return None
+    h = int(parts[2])
+    return h if h in allowed else None
+
+
+async def _refresh_settings_message(cb: types.CallbackQuery, user_id: int, text_fn, kb_fn) -> None:
+    """Перерисовывает сообщение настроек после изменения."""
+    s = await db.get_settings(user_id)
+    await cb.answer("Сохранено")
+    try:
+        await cb.message.edit_text(text_fn(s), parse_mode="HTML", reply_markup=kb_fn(s))
+    except TelegramBadRequest:
+        # намеренно глушим: сообщение уже изменено или удалено (Telegram 400)
+        pass
+
+
 def settings_text(s: dict) -> str:
     """Формирует текст настроек напоминаний."""
-    sign = '+' if s['tz_offset'] >= 0 else ''
     return (
         "🔔 <b>Напоминания</b>\n\n"
         f"Статус: {'включены ✅' if s['reminders_enabled'] else 'выключены 🔕'}\n"
-        f"Время: {s['reminder_hour']}:00 (UTC{sign}{s['tz_offset']})\n\n"
+        f"Время: {s['reminder_hour']}:00 ({_utc_label(s['tz_offset'])})\n\n"
         "Бот напишет, если есть слова для повторения или не пройден челлендж."
     )
 
 
 def settings_keyboard(s: dict) -> InlineKeyboardMarkup:
     """Собирает клавиатуру настроек напоминаний."""
-    hours = [9, 12, 15, 19, 21]
-    sign = '+' if s['tz_offset'] >= 0 else ''
+    hours = REMINDER_HOURS
     return InlineKeyboardMarkup(inline_keyboard=[
         [InlineKeyboardButton(
             text="🔔 Включены" if s['reminders_enabled'] else "🔕 Выключены",
@@ -4703,7 +4729,7 @@ def settings_keyboard(s: dict) -> InlineKeyboardMarkup:
             callback_data=f"rem:hour:{h}"
         ) for h in hours],
         [InlineKeyboardButton(text="◀", callback_data="rem:tz:-1"),
-         InlineKeyboardButton(text=f"UTC{sign}{s['tz_offset']}", callback_data="rem:noop"),
+         InlineKeyboardButton(text=f"{_utc_label(s['tz_offset'])}", callback_data="rem:noop"),
          InlineKeyboardButton(text="▶", callback_data="rem:tz:1")],
     ])
 
@@ -4714,7 +4740,13 @@ async def reminders_callback(cb: types.CallbackQuery) -> None:
     user_id = cb.from_user.id
     parts = cb.data.split(":")
     action = parts[1]
-
+    if action == "noop":
+        await cb.answer()
+        return
+    hour = _parse_hour(parts, REMINDER_HOURS) if action == "hour" else None
+    if action == "hour" and hour is None:
+        await cb.answer("Недопустимое время")
+        return
     async with runtime.db_pool.acquire() as conn:
         await conn.execute(db.ENSURE_USER_SQL, user_id)
         if action == "toggle":
@@ -4725,38 +4757,30 @@ async def reminders_callback(cb: types.CallbackQuery) -> None:
         elif action == "hour":
             await conn.execute(
                 "UPDATE user_settings SET reminder_hour = $1, last_notified = NULL WHERE user_id = $2",
-                int(parts[2]), user_id
+                hour, user_id
             )
-        elif action == "tz":
+        elif action == "tz" and len(parts) > 2 and parts[2] in ("-1", "1"):
             await conn.execute(
                 "UPDATE user_settings SET tz_offset = GREATEST(-12, LEAST(14, tz_offset + $1)) WHERE user_id = $2",
                 int(parts[2]), user_id
             )
-
-    s = await db.get_settings(user_id)
-    await cb.answer("Сохранено")
-    try:
-        await cb.message.edit_text(settings_text(s), parse_mode="HTML", reply_markup=settings_keyboard(s))
-    except TelegramBadRequest:
-        # намеренно глушим: сообщение уже изменено или удалено (Telegram 400)
-        pass
+    await _refresh_settings_message(cb, user_id, settings_text, settings_keyboard)
 
 
 def audio_text(s: dict) -> str:
     """Формирует текст настроек аудио-повторов."""
-    sign = '+' if s['tz_offset'] >= 0 else ''
     return (
         "🎧 <b>Аудио-повторы</b>\n\n"
         f"Статус: {'включены ✅' if s['audio_enabled'] else 'выключены 🔕'}\n"
-        f"☀️ Утро: {s['audio_morning']}:00 · 🌙 Вечер: {s['audio_evening']}:00 (UTC{sign}{s['tz_offset']})\n\n"
+        f"☀️ Утро: {s['audio_morning']}:00 · 🌙 Вечер: {s['audio_evening']}:00 ({_utc_label(s['tz_offset'])})\n\n"
         "Бот пришлёт 5 слов голосом: сначала те, что пора повторить, затем случайные."
     )
 
 
 def audio_keyboard(s: dict) -> InlineKeyboardMarkup:
     """Собирает клавиатуру настроек аудио-повторов."""
-    morn = [7, 8, 9, 10]
-    even = [18, 20, 21, 22]
+    morn = AUDIO_MORNING_HOURS
+    even = AUDIO_EVENING_HOURS
     return InlineKeyboardMarkup(inline_keyboard=[
         [InlineKeyboardButton(
             text="🎧 Включены" if s['audio_enabled'] else "🔕 Выключены",
@@ -4780,32 +4804,34 @@ def audio_keyboard(s: dict) -> InlineKeyboardMarkup:
 @dp.callback_query(F.data.startswith("audio:"))
 async def audio_callback(cb: types.CallbackQuery) -> None:
     """Обрабатывает настройки аудио-повторов."""
-    uid = cb.from_user.id
+    user_id = cb.from_user.id
     parts = cb.data.split(":")
     action = parts[1]
+    if action == "noop":
+        await cb.answer()
+        return
+    allowed = AUDIO_MORNING_HOURS if action == "morn" else AUDIO_EVENING_HOURS
+    hour = _parse_hour(parts, allowed) if action in ("morn", "even") else None
+    if action in ("morn", "even") and hour is None:
+        await cb.answer("Недопустимое время")
+        return
     async with runtime.db_pool.acquire() as conn:
-        await conn.execute(db.ENSURE_USER_SQL, uid)
+        await conn.execute(db.ENSURE_USER_SQL, user_id)
         if action == "toggle":
             await conn.execute(
-                "UPDATE user_settings SET audio_enabled = NOT audio_enabled WHERE user_id=$1", uid
+                "UPDATE user_settings SET audio_enabled = NOT audio_enabled WHERE user_id=$1", user_id
             )
         elif action == "morn":
             await conn.execute(
                 "UPDATE user_settings SET audio_morning=$1, last_audio_morning=NULL WHERE user_id=$2",
-                int(parts[2]), uid
+                hour, user_id
             )
         elif action == "even":
             await conn.execute(
                 "UPDATE user_settings SET audio_evening=$1, last_audio_evening=NULL WHERE user_id=$2",
-                int(parts[2]), uid
+                hour, user_id
             )
-    s = await db.get_settings(uid)
-    await cb.answer("Сохранено")
-    try:
-        await cb.message.edit_text(audio_text(s), parse_mode="HTML", reply_markup=audio_keyboard(s))
-    except TelegramBadRequest:
-        # намеренно глушим: сообщение уже изменено или удалено (Telegram 400)
-        pass
+    await _refresh_settings_message(cb, user_id, audio_text, audio_keyboard)
 
 
 # ============================================
