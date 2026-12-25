@@ -229,6 +229,7 @@ INIT_DATA_TTL = 86400
 SESSION_TTL = 30 * 86400
 SESSION_GAP = timedelta(minutes=10)
 HEALTH_DB_TIMEOUT = 10
+INLINE_CACHE_MAX = 500
 
 # --- Лимиты API ---
 VOCABULARY_LIMIT = 500
@@ -258,6 +259,24 @@ WELCOME_TEXT = (
 
 
 # --- Вебхук ---
+def verify_webhook_secret(header: str) -> bool:
+    """Сверяет секрет вебхука; при пустом секрете пропускает."""
+    if USE_WEBHOOK and not WEBHOOK_SECRET:
+        logging.warning("webhook: WEBHOOK_SECRET не задан — эндпоинт принимает любые апдейты")
+    if not WEBHOOK_SECRET:
+        return True
+    return hmac.compare_digest(header or "", WEBHOOK_SECRET)
+
+
+async def _safe_feed(update: types.Update) -> None:
+    """Передаёт апдейт диспетчеру, не роняя вебхук при ошибке."""
+    try:
+        await dp.feed_update(bot, update)
+    except Exception as e:
+        logging.error(f"webhook update error: {e}")
+        capture_exception(e, source="webhook")
+
+
 @api.post(WEBHOOK_PATH)
 async def telegram_webhook(request: Request) -> dict:
     """Принимает апдейты Telegram по вебхуку с проверкой секрета."""
@@ -4170,22 +4189,6 @@ async def report_callback(cb: types.CallbackQuery, state: FSMContext) -> None:
 # ============================================
 # INLINE-РЕЖИМ (@sunday_vsd_bot слово в любом чате)
 # ============================================
-def verify_webhook_secret(header: str) -> bool:
-    """Сверяет секрет вебхука; при пустом секрете пропускает."""
-    if not WEBHOOK_SECRET:
-        return True
-    return hmac.compare_digest(header or "", WEBHOOK_SECRET)
-
-
-async def _safe_feed(update: types.Update) -> None:
-    """Передаёт апдейт диспетчеру, не роняя вебхук при ошибке."""
-    try:
-        await dp.feed_update(bot, update)
-    except Exception as e:
-        logging.error(f"webhook update error: {e}")
-        capture_exception(e, source="webhook")
-
-
 async def llm_inline(text: str, direction: str) -> str:
     """Переводит текст для inline-режима через LLM."""
     prompt = inline_prompt(text, direction)
@@ -4200,7 +4203,7 @@ async def llm_inline(text: str, direction: str) -> str:
         return ""
 
 
-async def inline_translate(query: str) -> dict:
+async def inline_translate(query: str) -> tuple[str, str] | None:
     """Переводит inline-запрос: seed, кэш или LLM."""
     q = query.strip()
     if not q:
@@ -4217,6 +4220,8 @@ async def inline_translate(query: str) -> dict:
         ko = INLINE_SEED.get(ru) or await llm_inline(ru, "ru")
         result = (ko, ru)
     if result[0] and result[1]:
+        while len(runtime.INLINE_CACHE) >= INLINE_CACHE_MAX:
+            runtime.INLINE_CACHE.pop(next(iter(runtime.INLINE_CACHE)))
         runtime.INLINE_CACHE[q] = result
     return result
 
@@ -4238,10 +4243,12 @@ async def inline_handler(inline_query: types.InlineQuery) -> None:
                     message_text=f"🇰🇷 <b>{ko}</b> — 🇷🇺 {ru}\n<i>через @sunday_vsd_bot</i>",
                     parse_mode="HTML"),
             ))
-            results.append(types.InlineQueryResultAudio(
-                id="vo", audio_url=tts_url, title=f"🔊 {ko}",
-                performer="Sunday", caption=f"{ko} — {ru}",
-            ))
+            if PUBLIC_URL.startswith("https://"):
+                tts_url = f"{PUBLIC_URL}/api/tts?text={quote(ko)}&lang=ko"
+                results.append(types.InlineQueryResultAudio(
+                    id="vo", audio_url=tts_url, title=f"🔊 {ko}",
+                    performer="Sunday", caption=f"{ko} — {ru}",
+                ))
     if not results:
         for i, (k, r) in enumerate(list(INLINE_SEED.items())[:6]):
             results.append(types.InlineQueryResultArticle(
@@ -4250,10 +4257,13 @@ async def inline_handler(inline_query: types.InlineQuery) -> None:
                 input_message_content=types.InputTextMessageContent(
                     message_text=f"🇰🇷 <b>{k}</b> — 🇷🇺 {r}", parse_mode="HTML"),
             ))
-    await inline_query.answer(
-        results, cache_time=300, is_personal=False,
-        switch_pm_text="Открыть Sunday", switch_pm_parameter="inline",
-    )
+    try:
+        await inline_query.answer(
+            results, cache_time=300, is_personal=False,
+            switch_pm_text="Открыть Sunday", switch_pm_parameter="inline",
+        )
+    except TelegramBadRequest as e:
+        logging.warning(f"inline answer: {e}")
 
 
 # ============================================
