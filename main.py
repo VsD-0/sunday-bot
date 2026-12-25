@@ -203,7 +203,10 @@ from services import db, jobs, reports
 
 setup_logging(settings)
 
-# Алиасы: код и тесты работают с модульными globals, значения приходят из Settings.
+# ============================================
+# АЛИАСЫ ИЗ SETTINGS
+# Код и тесты работают с модульными globals, значения приходят из Settings.
+# ============================================
 BOT_TOKEN = settings.bot_token
 GROQ_API_KEY = settings.groq_api_key
 DATABASE_URL = settings.database_url
@@ -221,50 +224,55 @@ PORT = settings.port
 RENDER_COMMIT = settings.render_git_commit
 
 # --- Временные окна и лимиты ---
-SESSION_CACHE_TTL = 600
-RATE_PRUNE_WINDOW = 120
-DICTATION_ROUND_TTL = 3600
-SENTRY_TAG_MAX_LEN = 120
-FLAGS_TTL = 60
-INIT_DATA_TTL = 86400
-SESSION_TTL = 30 * 86400
-SESSION_GAP = timedelta(minutes=10)
-HEALTH_DB_TIMEOUT = 10
-INLINE_CACHE_MAX = 500
+SESSION_CACHE_TTL = 600  # кэш сессий LLM, секунд
+RATE_PRUNE_WINDOW = 120  # окно для rate-limit, секунд
+DICTATION_ROUND_TTL = 3600  # время жизни раунда диктанта, секунд
+SENTRY_TAG_MAX_LEN = 120  # макс. длина тега в Sentry
+FLAGS_TTL = 60  # кэш feature-флагов, секунд
+INIT_DATA_TTL = 86400  # кэш initData Telegram WebApp, секунд
+SESSION_TTL = 30 * 86400  # время жизни сессии пользователя, секунд
+SESSION_GAP = timedelta(minutes=10)  # порог разрыва сессии
+HEALTH_DB_TIMEOUT = 10  # таймаут проверки БД, секунд
+INLINE_CACHE_MAX = 500  # макс. записей в кэше inline-перевода
 
-# --- Лимиты API ---
-VOCABULARY_LIMIT = 500
-DUE_WORDS_LIMIT = 20
-CIRCLE_TITLE_MAX = 40
-CIRCLE_CODE_ATTEMPTS = 10
-DISPLAY_NAME_MAX = 30
-FORECAST_CALC_DAYS = (365, 180)
+# Часовые окна для напоминаний и джоб
 REMINDER_HOURS = (9, 12, 15, 19, 21)
 AUDIO_MORNING_HOURS = (7, 8, 9, 10)
 AUDIO_EVENING_HOURS = (18, 20, 21, 22)
 WORDDAY_HOURS = (7, 8, 9, 10, 12, 18, 20, 21)
 REPORT_HOURS = (9, 12, 18, 20)
-REMINDER_CATCHUP_HOURS = 3
+REMINDER_CATCHUP_HOURS = 3  # окно досылки напоминания, если тик пропущен
+
+# --- Лимиты API ---
+VOCABULARY_LIMIT = 500  # макс. слов в словаре пользователя
+DUE_WORDS_LIMIT = 20  # макс. карточек за раз
+CIRCLE_TITLE_MAX = 40  # макс. длина названия круга
+CIRCLE_CODE_ATTEMPTS = 10  # попыток генерации уникального кода круга
+DISPLAY_NAME_MAX = 30  # макс. длина отображаемого имени
+FORECAST_CALC_DAYS = (365, 180)  # горизонты прогноза, дней
+FORECAST_TOO_FAR_DAYS = 1825  # порог "слишком далеко" для прогноза, дней
 
 # --- Пороги и настройки ---
-POOL_RECREATE_THRESHOLD = 3
-MONITOR_FAIL_THRESHOLD = 2
-GOAL_WORDS_DEFAULT = 500
-GOAL_WORDS_MAX = 100000
-FORECAST_TOO_FAR_DAYS = 1825
-SENTRY_MESSAGE_MAX_LEN = 1000
+POOL_RECREATE_THRESHOLD = 3  # порог ошибок БД для пересоздания пула
+MONITOR_FAIL_THRESHOLD = 2  # порог ошибок мониторинга для алерта
+GOAL_WORDS_DEFAULT = 500  # цель по умолчанию, слов
+GOAL_WORDS_MAX = 100000  # макс. цель, слов
+SENTRY_MESSAGE_MAX_LEN = 1000  # макс. длина сообщения в Sentry
+
+# --- Webhook ---
 WEBHOOK_PATH = "/webhook"
 WEBHOOK_ALLOWED_UPDATES = ["message", "callback_query", "inline_query"]
 
-
-CONTEXT_DIGITS = "1️⃣2️⃣3️⃣4️⃣5️⃣"
+# --- Контент и тексты ---
+CONTEXT_DIGITS = "1️⃣2️⃣3️⃣4️⃣5️⃣"  # эмодзи для нумерации контекста
 WELCOME_TEXT = (
     "Привет, {name}! 👋\n"
     "Я понимаю твою речь 🎤, веду словарь 📚 и напоминаю о повторении 🔔\n"
     "Настрой время напоминаний кнопкой «🔔 Напоминания»."
 )
 
-BROADCAST_DELAY = 0.05  # пауза между отправками, ~20 msg/сек
+# --- Специфичные параметры ---
+BROADCAST_DELAY = 0.05  # пауза между отправками в рассылке, ~20 msg/сек
 
 
 # --- Вебхук ---
