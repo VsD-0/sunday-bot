@@ -22,14 +22,14 @@ def test_start_translation_sets_state(tg):
 def test_my_words_empty(settings, tg):
     settings.fetch_result = []
     m = msg("📚 Мои слова")
-    run(main.my_words_handler(m))
+    run(main.my_words_handler(m, FakeState({})))
     assert "пуст" in m.answers[0]
 
 
 def test_my_words_lists(settings, tg):
     settings.fetch_result = [{"word": "물", "translation": "вода", "next_review": "2026-12-15"}]
     m = msg()
-    run(main.my_words_handler(m))
+    run(main.my_words_handler(m, FakeState({})))
     assert "물" in m.answers[0]
 
 
