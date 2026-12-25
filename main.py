@@ -4943,14 +4943,8 @@ async def send_audio_repeats_for(user_id: int, slot: str) -> int:
     )
     for w in words:
         try:
-            path = await generate_voice(w["word"])
-            await bot.send_voice(
-                chat_id=user_id,
-                voice=FSInputFile(path),
-                caption=f"<b>{w['word']}</b> — {w['translation']}",
-                parse_mode="HTML"
-            )
-            os.remove(path)
+            async with _voice_file(w["word"]) as path:
+                await bot.send_voice(chat_id=user_id, voice=FSInputFile(path), caption=f"<b>{w['word']}</b> — {w['translation']}", parse_mode="HTML")
         except Exception as e:
             logging.error(f"audio repeat send: {e}")
     return len(words)
