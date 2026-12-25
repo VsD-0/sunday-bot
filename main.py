@@ -4919,19 +4919,17 @@ def _reminder_text(due: int, challenge_done: bool) -> str:
 
 
 def _is_time_to_send(settings: dict, hour_field: str, last_field: str, now_utc: datetime) -> tuple[bool, datetime]:
-    """Проверяет, наступило ли время отправки и не отправляли ли уже сегодня."""
-    tz_offset = settings.get('tz_offset') or 0  # дефолт на 0, если None
-    local = now_utc + timedelta(hours=tz_offset)
-    reminder_hour = settings[hour_field]
+    """Проверяет, наступило ли окно отправки и не отправляли ли уже сегодня.
 
-    # Catch-up окно: отправляем, если час уже наступил, но не прошло больше 3 часов
-    if not (reminder_hour <= local.hour < reminder_hour + REMINDER_CATCHUP_HOURS):
+    Бросает TypeError при tz_offset=None — вызывающая джоба ловит это
+    построчно и логирует, а не угадывает пояс.
+    """
+    local = now_utc + timedelta(hours=settings['tz_offset'])
+    hour = settings[hour_field]
+    if not (hour <= local.hour < hour + REMINDER_CATCHUP_HOURS):
         return False, local
-
-    # Не отправляем повторно в тот же день
     if settings.get(last_field) == local.date():
         return False, local
-
     return True, local
 
 
@@ -4943,10 +4941,11 @@ async def send_daily_reminders() -> None:
 
     for s in rows:
         user_id = s['user_id']
-        should_send, local = _is_time_to_send(s, 'reminder_hour', 'last_notified', now_utc)
-        if not should_send:
-            continue
         try:
+            should_send, local = _is_time_to_send(s, 'reminder_hour', 'last_notified', now_utc)
+            if not should_send:
+                continue
+
             async with runtime.db_pool.acquire() as conn:
                 due = await conn.fetchval(
                     "SELECT COUNT(*) FROM vocabulary WHERE user_id = $1 AND next_review <= now()",
@@ -5027,11 +5026,11 @@ async def send_word_of_day() -> None:
         rows = await conn.fetch("SELECT * FROM user_settings WHERE wordday_enabled = TRUE")
     for s in rows:
         uid = s["user_id"]
-        should_send, local = _is_time_to_send(s, 'wordday_hour', 'last_wordday', now_utc)
-        if not should_send:
-            continue
-        today = local.date()
         try:
+            should_send, local = _is_time_to_send(s, 'wordday_hour', 'last_wordday', now_utc)
+            if not should_send:
+                continue
+            today = local.date()
             wd = await get_or_create_wordday(uid, today)
             await send_wordday_message(uid, wd)
             async with runtime.db_pool.acquire() as conn:
@@ -5052,23 +5051,23 @@ async def send_audio_repeats() -> None:
         rows = await conn.fetch("SELECT * FROM user_settings WHERE audio_enabled = TRUE")
     for s in rows:
         uid = s["user_id"]
-        # Утро
-        should_send_morning, local_morning = _is_time_to_send(
-            s, 'audio_morning', 'last_audio_morning', now_utc)
-        if should_send_morning:
-            slot = "morning"
-            slot_local = local_morning
-        else:
-            # Вечер
-            should_send_evening, local_evening = _is_time_to_send(
-                s, 'audio_evening', 'last_audio_evening', now_utc)
-            if should_send_evening:
-                slot = "evening"
-                slot_local = local_evening
-            else:
-                continue
-
         try:
+            # Утро
+            should_send_morning, local_morning = _is_time_to_send(
+                s, 'audio_morning', 'last_audio_morning', now_utc)
+            if should_send_morning:
+                slot = "morning"
+                slot_local = local_morning
+            else:
+                # Вечер
+                should_send_evening, local_evening = _is_time_to_send(
+                    s, 'audio_evening', 'last_audio_evening', now_utc)
+                if should_send_evening:
+                    slot = "evening"
+                    slot_local = local_evening
+                else:
+                    continue
+
             sent = await send_audio_repeats_for(uid, slot)
             col = "last_audio_morning" if slot == "morning" else "last_audio_evening"
             async with runtime.db_pool.acquire() as conn:
@@ -5139,7 +5138,7 @@ async def sentry_tg_error(event: types.ErrorEvent) -> bool:
     except Exception:
         # намеренно глушим: обработчик ошибок не должен сам падать (без лога — иначе рекурсия)
         pass
-    logging.error(f"aiogram error: {event.exception}")
+    logging.error(f"aiogram error: {event.exception} (user_id={uid})")
     capture_exception(event.exception, source="aiogram", user_id=uid)
     return True
 
@@ -5150,11 +5149,13 @@ def _sentry_job_error(event) -> None:
         capture_exception(event.exception, source="scheduler", job=getattr(event, "job_id", None))
 
 
-try:
-    from apscheduler.events import EVENT_JOB_ERROR
-    scheduler.add_listener(_sentry_job_error, EVENT_JOB_ERROR)
-except Exception as e:
-    logging.error(f"sentry scheduler listener: {e}")
+def init_sentry_scheduler_listener() -> None:
+    """Подписывает Sentry на ошибки фоновых задач APScheduler."""
+    try:
+        from apscheduler.events import EVENT_JOB_ERROR
+        scheduler.add_listener(_sentry_job_error, EVENT_JOB_ERROR)
+    except Exception as e:
+        logging.error(f"sentry scheduler listener: {e}")
 
 
 @api.get("/api/config")
@@ -5166,8 +5167,6 @@ async def api_config() -> dict:
         "environment": SENTRY_ENV,
         "client_sample_rate": SENTRY_CLIENT_SAMPLE,
         "sentry_status": runtime.SENTRY_STATUS or ("ok" if runtime.SENTRY_ENABLED else "unknown"),
-        "sentry_backend": sentry_backend_name(SENTRY_DSN),
-        "sentry_quota_left": sentry_quota_left(),
     }
 
 
@@ -5179,8 +5178,10 @@ async def api_client_error(req: ClientErrorRequest, request: Request) -> dict:
     if not client_error_allowed(key):
         return {"ok": True, "forwarded": False, "reason": "rate_limited"}
     if not runtime.SENTRY_ENABLED:
+        logging.warning(f"client-error dropped (sentry disabled): key={key}")
         return {"ok": True, "forwarded": False, "logged": True}
     if not sentry_quota_take():
+        logging.warning(f"client-error dropped (daily cap): key={key}")
         return {"ok": True, "forwarded": False, "logged": True, "reason": "daily_cap"}
     try:
         import sentry_sdk
@@ -5234,6 +5235,7 @@ async def main() -> None:
     scheduler.add_job(send_seasonal_push, trigger='cron', minute=0)
     scheduler.add_job(monitor_watchdog, trigger="interval", seconds=60)
     scheduler.add_job(refresh_db_metrics, trigger="interval", minutes=5)
+    scheduler.add_job(init_sentry_scheduler_listener)
     scheduler.start()
 
     if USE_WEBHOOK:
