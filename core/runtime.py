@@ -13,7 +13,7 @@ db_pool: Any = None
 
 _RATE: dict = defaultdict(deque)
 _SESSION_CACHE: dict[str, tuple[int, float]] = {}  # token -> (user_id, monotonic expiry)
-_client_err_hits: dict = {}
+_client_err_hits: dict[str, list[float]] = {}  # key -> timestamps последних клиентских ошибок
 _sentry_quota: dict = {"day": "", "count": 0}
 _flags_cache: dict = {"ts": 0.0, "data": {}}
 _metrics_cache: dict = {"ts": 0.0}

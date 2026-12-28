@@ -656,7 +656,7 @@ def parse_js_stack(stack: str) -> list:
     return frames
 
 
-def client_error_allowed(key: str, now: float = None) -> bool:
+def client_error_allowed(key: str, now: float | None = None) -> bool:
     """Ограничивает частоту клиентских ошибок по пользователю или IP."""
     now = time.time() if now is None else now
     hits = [t for t in runtime._client_err_hits.get(key, []) if now - t < CLIENT_ERR_WINDOW]
