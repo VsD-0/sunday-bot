@@ -26,7 +26,10 @@ import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
 from contextlib import asynccontextmanager, contextmanager
 from datetime import UTC, date, datetime, timedelta
-from typing import Any, TypedDict
+from typing import TYPE_CHECKING, Any, TypedDict
+
+if TYPE_CHECKING:
+    from sentry_sdk.types import Event, Hint
 from urllib.parse import parse_qsl, quote, urlparse
 
 import asyncpg
@@ -472,7 +475,7 @@ async def require_user(request: Request, user_id: int | None = Query(None)) -> i
     return uid
 
 
-def _sentry_before_send(event, hint) -> dict | None:
+def _sentry_before_send(event: "Event", hint: "Hint") -> "Event | None":
     """Вычищает PII из события и отбрасывает шумные ошибки «message is not modified»."""
     try:
         req = event.get("request") or {}
@@ -665,7 +668,7 @@ def client_error_allowed(key: str, now: float = None) -> bool:
     return True
 
 
-def build_client_event(payload: dict, user_agent: str = "") -> dict:
+def build_client_event(payload: dict, user_agent: str = "") -> "Event":
     """Собирает событие Sentry из клиентского payload и User-Agent."""
     name = str(payload.get("name") or "Error")[:SENTRY_TAG_MAX_LEN]
     message = str(payload.get("message") or "")[:1000]
