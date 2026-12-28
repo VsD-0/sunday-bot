@@ -478,20 +478,27 @@ async def require_user(request: Request, user_id: int | None = Query(None)) -> i
 def _sentry_before_send(event: "Event", hint: "Hint") -> "Event | None":
     """Вычищает PII из события и отбрасывает шумные ошибки «message is not modified»."""
     try:
-        req = event.get("request") or {}
-        headers = req.get("headers") or {}
-        for key in list(headers):
-            if key.lower() in SENTRY_SCRUB_HEADERS:
-                headers[key] = "[Filtered]"
-        if req.get("cookies"):
-            req["cookies"] = "[Filtered]"
-        qs = req.get("query_string")
-        if isinstance(qs, str) and ("initData" in qs or "session" in qs):
-            req["query_string"] = "[Filtered]"
-        for exc in (event.get("exception") or {}).get("values") or []:
-            value = str(exc.get("value") or "")
-            if any(token in value for token in SENTRY_IGNORE):
-                return None
+        req = event.get("request")
+        if isinstance(req, dict):
+            headers = req.get("headers")
+            if isinstance(headers, dict):
+                for key in list(headers):
+                    if key.lower() in SENTRY_SCRUB_HEADERS:
+                        headers[key] = "[Filtered]"
+            if req.get("cookies"):
+                req["cookies"] = "[Filtered]"
+            qs = req.get("query_string")
+            if isinstance(qs, str) and ("initData" in qs or "session" in qs):
+                req["query_string"] = "[Filtered]"
+        exc_block = event.get("exception")
+        values = exc_block.get("values") if isinstance(exc_block, dict) else None
+        if isinstance(values, list):
+            for exc in values:
+                if not isinstance(exc, dict):
+                    continue
+                value = str(exc.get("value") or "")
+                if any(token in value for token in SENTRY_IGNORE):
+                    return None
     except Exception:
         # намеренно глушим: сбой очистки не блокирует событие; лог здесь дал бы рекурсию
         pass
