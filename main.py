@@ -733,7 +733,7 @@ def cache_session(token: str, uid: int) -> None:
 def session_uid(token: str) -> int | None:
     """Возвращает user_id из кэша сессий либо None, если записи нет или она истекла."""
     e = runtime._SESSION_CACHE.get(token)
-    if not e:
+    if e is None:
         return None
     uid, exp = e
     if time.monotonic() > exp:

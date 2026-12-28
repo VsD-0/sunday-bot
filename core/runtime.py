@@ -12,7 +12,7 @@ from typing import Any
 db_pool: Any = None
 
 _RATE: dict = defaultdict(deque)
-_SESSION_CACHE: dict = {}
+_SESSION_CACHE: dict[str, tuple[int, float]] = {}  # token -> (user_id, monotonic expiry)
 _client_err_hits: dict = {}
 _sentry_quota: dict = {"day": "", "count": 0}
 _flags_cache: dict = {"ts": 0.0, "data": {}}
