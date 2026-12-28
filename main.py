@@ -464,10 +464,10 @@ async def require_user(request: Request, user_id: int | None = Query(None)) -> i
         token = auth[7:] if auth.startswith("Bearer ") else request.headers.get("X-Session-Token")
         if token:
             uid = verify_session_token(token)
-            user_id_var.set(uid)
-            cache_session(token, uid)
             if uid is None:
                 raise HTTPException(status_code=401, detail="invalid or expired session")
+            user_id_var.set(uid)
+            cache_session(token, uid)
     if uid is None:
         raise HTTPException(status_code=401, detail="auth_required")
     if user_id is not None and user_id != uid:
