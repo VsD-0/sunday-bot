@@ -23,10 +23,10 @@ import re
 import tempfile
 import time
 import uuid
-from collections.abc import AsyncIterator, Iterator
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
 from contextlib import asynccontextmanager, contextmanager
 from datetime import UTC, date, datetime, timedelta
-from typing import Any
+from typing import Any, TypedDict
 from urllib.parse import parse_qsl, quote, urlparse
 
 import asyncpg
@@ -1495,7 +1495,16 @@ async def _val_perfect(conn, uid: int) -> int:
     ) or 0
 
 
-ACHIEVEMENTS = {
+class AchievementMeta(TypedDict):
+    """Метадостижение: тексты, порог и корутина подсчёта прогресса."""
+    emoji: str
+    title: str
+    desc: str
+    target: int
+    compute: Callable[[Any, int], Awaitable[int]]
+
+
+ACHIEVEMENTS: dict[str, AchievementMeta] = {
     "first_word": {"emoji": "🌱", "title": "Первое слово", "desc": "Сохраните первое слово в словарь",
                    "target": 1, "compute": _val_words},
     "words_100": {"emoji": "📚", "title": "100 слов", "desc": "Накопите 100 слов в словаре",
@@ -1529,7 +1538,8 @@ async def evaluate_achievements(user_id: int) -> list[dict]:
     async with runtime.db_pool.acquire() as conn:
         owned = {r["key"]: r["unlocked_at"] for r in await conn.fetch(
             "SELECT key, unlocked_at FROM achievements WHERE user_id=$1", user_id)}
-        results, newly = [], []
+        results: list[dict] = []
+        newly: list[str] = []
         for key, meta in ACHIEVEMENTS.items():
             value = await meta["compute"](conn, user_id)
             unlocked = value >= meta["target"]
@@ -5214,7 +5224,7 @@ async def api_sentry_probe(user_id: int = Depends(require_user), mode: str = Que
         raise RuntimeError("Sentry probe: unhandled backend exception")
     if mode == "exception":
         try:
-            1 / 0
+            raise ZeroDivisionError("Sentry probe: synthetic zero division")
         except ZeroDivisionError as e:
             # намеренно: тестовое исключение уходит в Sentry как probe
             capture_exception(e, source="probe", user_id=user_id)
