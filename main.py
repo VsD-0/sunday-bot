@@ -26,7 +26,7 @@ import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
 from contextlib import asynccontextmanager, contextmanager
 from datetime import UTC, date, datetime, timedelta
-from typing import TYPE_CHECKING, Any, TypedDict
+from typing import TYPE_CHECKING, Any, TypedDict, cast
 
 if TYPE_CHECKING:
     from sentry_sdk.types import Event, Hint
@@ -675,7 +675,7 @@ def build_client_event(payload: dict, user_agent: str = "") -> "Event":
     level = payload.get("level")
     if level not in ("fatal", "error", "warning", "info", "debug"):
         level = "error"
-    event = {
+    event: dict = {
         "level": level,
         "platform": "javascript",
         "tags": {
@@ -685,9 +685,15 @@ def build_client_event(payload: dict, user_agent: str = "") -> "Event":
         },
         "contexts": {
             "browser": {"name": user_agent[:200]},
-            "client": {"page": str(payload.get("page") or "")[:300], "ts": str(payload.get("ts") or "")[:40]},
+            "client": {
+                "page": str(payload.get("page") or "")[:300],
+                "ts": str(payload.get("ts") or "")[:40],
+            },
         },
-        "request": {"url": str(payload.get("page") or "")[:300], "headers": {"User-Agent": user_agent[:200]}},
+        "request": {
+            "url": str(payload.get("page") or "")[:300],
+            "headers": {"User-Agent": user_agent[:200]},
+        },
     }
     uid = payload.get("user_id")
     if uid:
@@ -695,20 +701,29 @@ def build_client_event(payload: dict, user_agent: str = "") -> "Event":
         event["tags"]["user_id"] = str(uid)[:64]
     frames = parse_js_stack(payload.get("stack") or "")
     if frames:
-        event["exception"] = {"values": [{"type": name, "value": message, "stacktrace": {"frames": frames}}]}
+        event["exception"] = {
+            "values": [{"type": name, "value": message, "stacktrace": {"frames": frames}}]
+        }
     else:
         event["message"] = message
     crumbs = payload.get("breadcrumbs")
     if isinstance(crumbs, list) and crumbs:
-        event["breadcrumbs"] = {"values": [
-            {"timestamp": c.get("timestamp"), "category": str(c.get("category") or "ui")[:40],
-             "message": str(c.get("message") or "")[:200], "level": "info"}
-            for c in crumbs[-20:] if isinstance(c, dict)
-        ]}
+        event["breadcrumbs"] = {
+            "values": [
+                {
+                    "timestamp": c.get("timestamp"),
+                    "category": str(c.get("category") or "ui")[:40],
+                    "message": str(c.get("message") or "")[:200],
+                    "level": "info",
+                }
+                for c in crumbs[-20:]
+                if isinstance(c, dict)
+            ]
+        }
     extra = payload.get("extra")
     if isinstance(extra, dict) and extra:
         event["extra"] = {str(k)[:40]: str(v)[:300] for k, v in list(extra.items())[:10]}
-    return event
+    return cast("Event", event)
 
 
 init_sentry()
