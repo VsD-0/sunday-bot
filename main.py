@@ -3142,16 +3142,18 @@ async def exam_answer_handler(message: types.Message, state: FSMContext) -> None
         await message.answer("🎓 Экзамен прерван.", reply_markup=get_main_keyboard())
         return
     data = await state.get_data()
-    pool = data.get("pool") or []
-    idx = data.get("idx", 0)
+    pool: list[dict] = data.get("pool") or []
+    idx = int(data.get("idx") or 0)
     if not pool or idx >= len(pool):
         await state.clear()
         await message.answer("Экзамен уже завершён.", reply_markup=get_main_keyboard())
         return
     it = pool[idx]
     kind = match_quality(text, it["translation"])
-    score = data.get("score", 0.0)
-    correct, almost, wrong = data.get("correct", 0), data.get("almost", 0), data.get("wrong", 0)
+    score = float(data.get("score") or 0.0)
+    correct = int(data.get("correct") or 0)
+    almost = int(data.get("almost") or 0)
+    wrong = int(data.get("wrong") or 0)
     if kind == "correct":
         score += 1
         correct += 1
@@ -3488,8 +3490,8 @@ async def send_dictation_round(message: types.Message, user_id: int, state: FSMC
     """Отправляет раунд диктанта с аудио и подсказкой."""
     word, translation = await jobs.pick_dictation_word(user_id)
     data = await state.get_data()
-    score = 0 if fresh else data.get("score", 0)
-    streak = 0 if fresh else data.get("streak", 0)
+    score = 0 if fresh else int(data.get("score") or 0)
+    streak = 0 if fresh else int(data.get("streak") or 0)
     await state.set_state(BotStates.waiting_for_dictation)
     await state.update_data(word=word, translation=translation, score=score, streak=streak)
     try:
@@ -3519,14 +3521,14 @@ async def dictation_answer(message: types.Message, state: FSMContext) -> None:
     given = normalize_hangul(text)
     target = normalize_hangul(data.get("word", ""))
     if given and given == target:
-        score = data.get("score", 0) + 1
-        streak = data.get("streak", 0) + 1
+        score = int(data.get("score") or 0) + 1
+        streak = int(data.get("streak") or 0) + 1
         await message.answer(
             f"✅ <b>Верно!</b> {data['word']} — {data['translation']}\nСчёт: {score} · серия: {streak}",
             parse_mode="HTML"
         )
     else:
-        score = data.get("score", 0)
+        score = int(data.get("score") or 0)
         streak = 0
         await message.answer(
             f"❌ <b>Не совпало.</b> Правильно: <b>{data['word']}</b> — {data['translation']}\n"
@@ -3750,8 +3752,8 @@ async def particle_answer(cb: types.CallbackQuery, state: FSMContext) -> None:
     """Проверяет ответ на частицу и ведёт счёт."""
     data = await state.get_data()
     items = data.get("items") or []
-    idx = data.get("idx", 0)
-    score = data.get("score", 0)
+    idx = int(data.get("idx") or 0)
+    score = int(data.get("score") or 0)
     if not items or idx >= len(items):
         await state.clear()
         await cb.answer()
@@ -3846,8 +3848,8 @@ async def listening_callback(cb: types.CallbackQuery, state: FSMContext) -> None
         await cb.answer("Повторяю…")
         return
     choice = int(cb.data.split(":")[2])
-    idx = data.get("idx", 1)
-    score = data.get("score", 0)
+    idx = int(data.get("idx") or 1)
+    score = int(data.get("score") or 0)
     ok = choice == q["correct"]
     if ok:
         score += 1
@@ -3948,8 +3950,8 @@ async def mistakes_review_answer(message: types.Message, state: FSMContext) -> N
         return
     data = await state.get_data()
     pool = data.get("pool") or []
-    idx = data.get("idx", 0)
-    score = data.get("score", 0)
+    idx = int(data.get("idx") or 0)
+    score = int(data.get("score") or 0)
     if not pool or idx >= len(pool):
         await state.clear()
         await message.answer("Сессия завершена.", reply_markup=get_main_keyboard())
