@@ -3336,10 +3336,11 @@ async def finish_group_quiz(message: types.Message, cid: int) -> None:
         "🏁 <b>Викторина завершена!</b>\n" + "\n".join(group_leaderboard_lines(g["scores"])),
         parse_mode="HTML"
     )
-    if not g["scores"]:
+    scores = g["scores"]
+    if not scores:
         return
-    top_uid = max(g["scores"], key=lambda u: g["scores"][u]["pts"])
-    rows = [(uid, int(s["pts"]), 1 if uid == top_uid else 0) for uid, s in g["scores"].items()]
+    top_uid = max(scores, key=lambda u: scores[u]["pts"])
+    rows = [(uid, int(s["pts"]), 1 if uid == top_uid else 0) for uid, s in scores.items()]
     async with runtime.db_pool.acquire() as conn:
         await conn.executemany(
             """INSERT INTO group_quiz_stats (user_id, rounds, correct, wins) VALUES ($1,1,$2,$3)
@@ -4712,7 +4713,10 @@ async def addvideo_command(message: types.Message) -> None:
         return
     lid, url = parts[1], parts[2]
     lesson = next((lsn for lsn in VIDEO_LESSONS if lsn["id"] == lid), None)
-    if lesson is None or not (url.startswith("https://") and is_youtube_url(url)):
+    if lesson is None:
+        await message.answer("⚠️ Неверный lesson_id или URL.")
+        return
+    if not (url.startswith("https://") and is_youtube_url(url)):
         await message.answer("⚠️ Неверный lesson_id или URL.")
         return
     await db.pin_video(lid, url, lesson["title"], message.from_user.id)
