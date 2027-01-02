@@ -4331,7 +4331,6 @@ async def inline_handler(inline_query: types.InlineQuery) -> None:
         tr = await inline_translate(q)
         if tr and tr[0] and tr[1]:
             ko, ru = tr
-            tts_url = f"{PUBLIC_URL}/api/tts?text={quote(ko)}&lang=ko"
             results.append(types.InlineQueryResultArticle(
                 id="tr", title=f"{ko} — {ru}",
                 description="Нажми, чтобы отправить перевод в чат",
