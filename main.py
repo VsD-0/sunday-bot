@@ -1019,7 +1019,7 @@ async def init_db() -> None:
     database_url = DATABASE_URL
     sslmode = settings.db_sslmode
     sep = "&" if "?" in database_url else "?"
-    runtime.db_pool = await asyncpg.create_pool(
+    runtime.db_pool = await asyncpg.create_pool(  # type: ignore[misc]
         database_url + sep + f"sslmode={sslmode}",
         min_size=2, max_size=10, timeout=30, command_timeout=60,
         statement_cache_size=0,
