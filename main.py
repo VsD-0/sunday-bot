@@ -584,7 +584,6 @@ def init_sentry() -> None:
             environment=SENTRY_ENV,
             release=SENTRY_RELEASE,
             traces_sample_rate=SENTRY_TRACES,
-            send_default_pii=False,
             max_breadcrumbs=50,
             debug=settings.sentry_debug,
             before_send=_sentry_before_send,
@@ -1048,7 +1047,7 @@ async def _reset_pool_if_needed() -> None:
     await init_db()
 
 
-@api.get("/health")
+@api.api_route("/health", methods=["GET", "HEAD"])
 async def health_check(response: Response) -> dict:
     """Проверяет доступность БД и отдаёт статус сервиса; при деградации пересоздаёт пул."""
     db_ok = False

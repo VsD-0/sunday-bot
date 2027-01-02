@@ -69,6 +69,15 @@ def test_init_sentry_enabled_and_failure(monkeypatch):
     assert "init failed" in runtime.SENTRY_STATUS
 
 
+def test_init_sentry_real_sdk_smoke(monkeypatch):
+    """Настоящий sentry_sdk.init: ловит удалённые опции после апгрейда SDK."""
+    import sentry_sdk
+    monkeypatch.setattr(main, "SENTRY_DSN", "https://abcdef0123456789@localhost/30505")
+    main.init_sentry()
+    assert runtime.SENTRY_STATUS == "ok"
+    sentry_sdk.get_client().close(timeout=0)
+
+
 def test_health_ok(conn):
     from fastapi import Response
     conn.fetchval_result = 1
