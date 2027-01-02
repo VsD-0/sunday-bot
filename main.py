@@ -5242,12 +5242,15 @@ async def sentry_tg_error(event: types.ErrorEvent) -> bool:
     uid = None
     try:
         upd = event.update
-        if getattr(upd, "message", None):
-            uid = upd.message.from_user.id
-        elif getattr(upd, "callback_query", None):
-            uid = upd.callback_query.from_user.id
-        elif getattr(upd, "inline_query", None):
-            uid = upd.inline_query.from_user.id
+        msg = upd.message
+        cb = upd.callback_query
+        inline = upd.inline_query
+        if msg is not None and msg.from_user is not None:
+            uid = msg.from_user.id
+        elif cb is not None:
+            uid = cb.from_user.id
+        elif inline is not None:
+            uid = inline.from_user.id
     except Exception:
         # намеренно глушим: обработчик ошибок не должен сам падать (без лога — иначе рекурсия)
         pass
