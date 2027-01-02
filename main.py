@@ -2017,7 +2017,7 @@ async def get_culture(word: str) -> dict:
         [{"role": "user", "content": prompt}],
         cache_parts=(w, "culture"), temperature=0.4, max_tokens=300)
     speech, note = "mixed", ""
-    m = re.search(r"\{.*\}", raw, re.S)
+    m = re.search(r"{.*}", raw, re.S)
     if m:
         try:
             d = json.loads(m.group(0))
@@ -2908,7 +2908,7 @@ async def resolve_relation_translations(user_id: int, items: list[dict]) -> list
                 temperature=0.2,
                 max_tokens=200,
             )
-            m = re.search(r"\{.*\}", raw, re.S)
+            m = re.search(r"{.*}", raw, re.S)
             if m:
                 mapping = json.loads(m.group(0))
                 for i in items:
