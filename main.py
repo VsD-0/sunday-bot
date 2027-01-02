@@ -2966,6 +2966,8 @@ async def process_and_reply(message: types.Message, user_id: int, prompt_text: s
                             word_to_save: str | None = None) -> None:
     """Отправляет запрос к LLM и обрабатывает ответ."""
     await message.bot.send_chat_action(chat_id=message.chat.id, action="typing")
+    original_prompt = prompt_text
+    response_text = ""
     try:
         history = await db.get_history_messages(user_id, limit=6)
 
@@ -2994,7 +2996,7 @@ async def process_and_reply(message: types.Message, user_id: int, prompt_text: s
         cleaned = strip_model_tags(cleaned)
         cleaned = cleaned.replace("*", "").replace("`", "")
 
-        await db.save_message(user_id, "user", prompt_text)
+        await db.save_message(user_id, "user", original_prompt)
         await db.save_message(user_id, "assistant", cleaned)
 
         culture_word = None
