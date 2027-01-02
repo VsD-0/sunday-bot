@@ -19,8 +19,8 @@ FLAGS_CACHE: dict = {"ts": 0.0, "data": {}}
 METRICS_CACHE: dict = {"ts": 0.0}
 HEALTH_FAILURES: int = 0
 
-DICTATION_ROUNDS: dict = {}
-GROUP_QUIZ: dict = {}
+DICTATION_ROUNDS: dict[str, dict[str, Any]] = {}
+GROUP_QUIZ: dict[int, dict[str, Any]] = {}
 LAST_VOICE: dict = {}
 INLINE_CACHE: dict = {}
 

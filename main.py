@@ -946,7 +946,7 @@ def row_dict(row: Any) -> dict[str, Any]:
 
 
 # --- Feature Flags ---
-async def load_flags(force: bool = False) -> dict:
+async def load_flags(force: bool = False) -> dict[str, dict[str, Any]]:
     """Загружает feature-флаги из БД с кэшем; force обновляет немедленно."""
     now = time.time()
     if not force and now - runtime.FLAGS_CACHE["ts"] < FLAGS_TTL and runtime.FLAGS_CACHE["data"]:
@@ -967,7 +967,10 @@ async def flag_enabled(user_id: int, key: str, default: bool = False) -> bool:
     """Решает, включён ли флаг для пользователя по rollout и бакету."""
     flags = await load_flags()
     f = flags.get(key)
-    variant = default if f is None else flag_decision(f["enabled"], f["rollout"], flag_bucket(user_id, key))
+    if f is None:
+        variant = default
+    else:
+        variant = flag_decision(f["enabled"], f["rollout"], flag_bucket(user_id, key))
     try:
         FLAG_EVALS.labels(flag=key, variant="on" if variant else "off").inc()
     except Exception as e:
@@ -1509,8 +1512,9 @@ async def get_skills(user_id: int = Depends(require_user)) -> dict:
     async with runtime.db_pool.acquire() as conn:
         mastered = await conn.fetchval(
             "SELECT COUNT(*) FROM vocabulary WHERE user_id=$1 AND interval>=4", user_id) or 0
-        rows = {r["skill"]: r for r in await conn.fetch(
-            "SELECT * FROM skill_points WHERE user_id=$1", user_id)}
+        recs = [row_dict(r) for r in await conn.fetch(
+            "SELECT * FROM skill_points WHERE user_id=$1", user_id)]
+    rows = {r["skill"]: r for r in recs}
     g, lst, p = rows.get("grammar"), rows.get("listening"), rows.get("pronunciation")
     g_score = accuracy_score(g["correct"], g["attempts"], 50) if g else 0
     l_score = accuracy_score(lst["correct"], lst["attempts"], 30) if lst else 0
@@ -1858,7 +1862,9 @@ async def _add_pack_words(conn, user_id: int, words: list[tuple]) -> int:
 async def api_videos(user_id: int = Depends(require_user), level: int = Query(0)) -> list[dict]:
     """Отдаёт видео-разборы с закреплёнными ссылками."""
     async with runtime.db_pool.acquire() as conn:
-        pins = {r["lesson_id"]: r for r in await conn.fetch("SELECT lesson_id, url, title FROM video_pins")}
+        pin_rows = [row_dict(r) for r in await conn.fetch(
+            "SELECT lesson_id, url, title FROM video_pins")]
+    pins = {r["lesson_id"]: r for r in pin_rows}
     out = []
     for lsn in VIDEO_LESSONS:
         if level and lsn["level"] != level:
@@ -2468,7 +2474,7 @@ async def dictation_next(user_id: int = Depends(require_user)) -> dict:
 async def dictation_audio(round_id: str = Query(...), user_id: int = Depends(require_user)) -> FileResponse:
     """Отдаёт аудио слова текущего раунда диктанта."""
     r = runtime.DICTATION_ROUNDS.get(round_id)
-    if not r or r["user_id"] != user_id:
+    if r is None or r["user_id"] != user_id:
         raise HTTPException(status_code=404, detail="round not found")
     path = await generate_voice(r["word"])
     return FileResponse(path, media_type="audio/mpeg", filename="dictation.mp3",
@@ -2480,7 +2486,7 @@ async def dictation_check(req: DictationCheckRequest, user_id: int = Depends(req
     """Проверяет ответ диктанта и продвигает раунд."""
     answer = normalize_hangul(req.answer)
     rnd = runtime.DICTATION_ROUNDS.get(req.round_id)
-    if not rnd or rnd["user_id"] != user_id:
+    if rnd is None or rnd["user_id"] != user_id:
         raise HTTPException(status_code=404, detail="round not found")
     words = rnd.get("words") or [{"kr": rnd.get("word", ""), "ru": rnd.get("translation", "")}]
     if not any(w.get("kr") for w in words):
@@ -3384,7 +3390,7 @@ async def group_quiz_answer(message: types.Message) -> None:
     cid = message.chat.id
     async with runtime.GROUP_LOCKS.setdefault(cid, asyncio.Lock()):
         g = runtime.GROUP_QUIZ.get(cid)
-        if not g:
+        if g is None:
             return
         text = (message.text or "").strip()
         if text.startswith("/"):
@@ -4706,7 +4712,7 @@ async def addvideo_command(message: types.Message) -> None:
         return
     lid, url = parts[1], parts[2]
     lesson = next((lsn for lsn in VIDEO_LESSONS if lsn["id"] == lid), None)
-    if not lesson or not (url.startswith("https://") and is_youtube_url(url)):
+    if lesson is None or not (url.startswith("https://") and is_youtube_url(url)):
         await message.answer("⚠️ Неверный lesson_id или URL.")
         return
     await db.pin_video(lid, url, lesson["title"], message.from_user.id)
