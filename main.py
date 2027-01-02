@@ -3105,6 +3105,18 @@ async def _menu_escape(message: types.Message, state: FSMContext, farewell: str 
     return False
 
 
+def _cb_message(cb: types.CallbackQuery) -> types.Message | None:
+    """Сообщение коллбэка, пригодное для ответа, либо None (устарело/удалено).
+
+    Проверяем наличие answer, а не isinstance: тестовые двойники не наследуют
+    types.Message, а InaccessibleMessage методов ответа не имеет.
+    """
+    msg = cb.message
+    if msg is None or not hasattr(msg, "answer"):
+        return None
+    return cast(types.Message, msg)
+
+
 # ============================================
 # 16. ОБРАБОТЧИКИ КОМАНД И КНОПОК
 # ============================================
@@ -3790,6 +3802,10 @@ async def send_particle_question(message: types.Message, items: list, idx: int) 
 @dp.callback_query(F.data.startswith("particle:ans:"))
 async def particle_answer(cb: types.CallbackQuery, state: FSMContext) -> None:
     """Проверяет ответ на частицу и ведёт счёт."""
+    msg = _cb_message(cb)
+    if msg is None:
+        await cb.answer("Сообщение устарело — открой режим заново из меню.")
+        return
     data = await state.get_data()
     items = data.get("items") or []
     idx = int(data.get("idx") or 0)
@@ -3797,7 +3813,7 @@ async def particle_answer(cb: types.CallbackQuery, state: FSMContext) -> None:
     if not items or idx >= len(items):
         await state.clear()
         await cb.answer()
-        await cb.message.answer("Сессия завершена.", reply_markup=get_main_keyboard())
+        await msg.answer("Сессия завершена.", reply_markup=get_main_keyboard())
         return
     it = items[idx]
     chosen = it["options"][int(cb.data.split(":")[2])]
@@ -3808,20 +3824,20 @@ async def particle_answer(cb: types.CallbackQuery, state: FSMContext) -> None:
     idx += 1
     await state.update_data(idx=idx, score=score)
     head = "✅ Верно!" if ok else f"❌ Неверно. Правильно: {it['correct']}."
-    await cb.message.answer(
+    await msg.answer(
         f"{head}\n{particle_explanation(it['noun'], it['role'], chosen)}", parse_mode="HTML"
     )
     await cb.answer()
     try:
-        await cb.message.edit_reply_markup(reply_markup=None)
+        await msg.edit_reply_markup(reply_markup=None)
     except TelegramBadRequest:
         # намеренно глушим: сообщение уже изменено или удалено (Telegram 400)
         pass
     if idx < len(items):
-        await send_particle_question(cb.message, items, idx)
+        await send_particle_question(msg, items, idx)
     else:
         await state.clear()
-        await cb.message.answer(f"🏁 Готово! Счёт: {score}/{len(items)}.", reply_markup=get_main_keyboard())
+        await msg.answer(f"🏁 Готово! Счёт: {score}/{len(items)}.", reply_markup=get_main_keyboard())
 
 
 @dp.message(lambda msg: msg.text == "👂 Аудирование")
@@ -3861,18 +3877,22 @@ async def send_listening_question(message: types.Message, q: dict, idx: int) -> 
 @dp.callback_query(F.data.startswith("listen:"))
 async def listening_callback(cb: types.CallbackQuery, state: FSMContext) -> None:
     """Проверяет ответ аудирования и продолжает сессию."""
+    msg = _cb_message(cb)
+    if msg is None:
+        await cb.answer("Сообщение устарело — открой режим заново из меню.")
+        return
     data = await state.get_data()
     q = data.get("question")
     action = cb.data.split(":")[1]
     if action == "stop":
         await state.clear()
         try:
-            await cb.message.edit_reply_markup(reply_markup=None)
+            await msg.edit_reply_markup(reply_markup=None)
         except TelegramBadRequest:
             # намеренно глушим: сообщение уже изменено или удалено (Telegram 400)
             pass
-        await cb.message.answer(
-            f"🛑 Аудирование остановлено. Счёт: {data.get('score', 0)}/{max(1, data.get('idx', 1) - 1)}.",
+        await msg.answer(
+            f"🛑 Аудирование остановлено. Счёт: {int(data.get('score') or 0)}/{max(1, int(data.get('idx') or 1) - 1)}.",
             reply_markup=get_main_keyboard()
         )
         await cb.answer()
@@ -3882,7 +3902,7 @@ async def listening_callback(cb: types.CallbackQuery, state: FSMContext) -> None
         return
     if action == "repeat":
         try:
-            await _send_voice(cb.message, q["kr"])
+            await _send_voice(msg, q["kr"])
         except Exception as e:
             logging.error(f"listening repeat tts: {e}")
         await cb.answer("Повторяю…")
@@ -3895,23 +3915,23 @@ async def listening_callback(cb: types.CallbackQuery, state: FSMContext) -> None
         score += 1
     await db.bump_skill(cb.from_user.id, "listening", correct=ok)
     try:
-        await cb.message.edit_reply_markup(reply_markup=None)
+        await msg.edit_reply_markup(reply_markup=None)
     except TelegramBadRequest:
         # намеренно глушим: сообщение уже изменено или удалено (Telegram 400)
         pass
     head = "✅ Верно!" if ok else f"❌ Неверно. Правильно: {q['ru']}."
-    await cb.message.answer(f"{head}\nФраза: <b>{q['kr']}</b> — {q['ru']}", parse_mode="HTML")
+    await msg.answer(f"{head}\nФраза: <b>{q['kr']}</b> — {q['ru']}", parse_mode="HTML")
     await cb.answer()
     if idx >= LISTENING_QUESTIONS:
         await state.clear()
-        await cb.message.answer(
+        await msg.answer(
             f"🏁 Аудирование завершено! Счёт: {score}/{LISTENING_QUESTIONS}.",
             reply_markup=get_main_keyboard()
         )
         return
     new_q = await build_listening_question(cb.from_user.id)
     await state.update_data(question=new_q, idx=idx + 1, score=score)
-    await send_listening_question(cb.message, new_q, idx + 1)
+    await send_listening_question(msg, new_q, idx + 1)
 
 
 @dp.message(StateFilter(BotStates.waiting_for_listening), F.text)
@@ -3958,6 +3978,10 @@ async def mistakes_menu(message: types.Message, state: FSMContext) -> None:
 @dp.callback_query(F.data == "mist:start")
 async def mistakes_start(cb: types.CallbackQuery, state: FSMContext) -> None:
     """Запускает разбор ошибок по кнопке."""
+    msg = _cb_message(cb)
+    if msg is None:
+        await cb.answer("Сообщение устарело — открой режим заново из меню.")
+        return
     async with runtime.db_pool.acquire() as conn:
         rows = await conn.fetch(
             "SELECT id, word, translation FROM vocabulary WHERE user_id=$1 AND mistakes>=2 ORDER BY mistakes DESC",
@@ -3969,8 +3993,8 @@ async def mistakes_start(cb: types.CallbackQuery, state: FSMContext) -> None:
     pool = [{"id": r["id"], "word": r["word"], "translation": r["translation"]} for r in rows]
     await state.set_state(BotStates.waiting_for_mistakes_review)
     await state.update_data(pool=pool, idx=0, score=0)
-    await cb.message.answer(f"🔁 Повторяем {len(pool)} слов с ошибками. Переведи на русский:")
-    await send_mistake_question(cb.message, pool, 0)
+    await msg.answer(f"🔁 Повторяем {len(pool)} слов с ошибками. Переведи на русский:")
+    await send_mistake_question(msg, pool, 0)
     await cb.answer()
 
 
