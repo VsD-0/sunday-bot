@@ -2983,7 +2983,7 @@ async def generate_examples(word: str, translation: str) -> list[dict]:
 async def process_and_reply(message: types.Message, user_id: int, prompt_text: str, is_translation: bool = False,
                             word_to_save: str | None = None) -> None:
     """Отправляет запрос к LLM и обрабатывает ответ."""
-    await message.bot.send_chat_action(chat_id=message.chat.id, action="typing")
+    await _chat_action(message, "typing")
     original_prompt = prompt_text
     response_text = ""
     try:
@@ -3048,7 +3048,7 @@ async def process_and_reply(message: types.Message, user_id: int, prompt_text: s
             await message.answer(cleaned, reply_markup=kb)
 
         if voice_text:
-            await message.bot.send_chat_action(chat_id=message.chat.id, action="record_voice")
+            await _chat_action(message, "record_voice")
             await _send_voice(message, voice_text)
     except Exception as e:
         logging.error(f"Ошибка LLM: {e}")
@@ -3135,6 +3135,14 @@ def _cb_message(cb: types.CallbackQuery) -> types.Message | None:
     if msg is None or not hasattr(msg, "answer"):
         return None
     return cast(types.Message, msg)
+
+
+async def _chat_action(message: types.Message, action: str) -> None:
+    """Показывает статус typing/record_voice; вне диспетчера bot может быть None."""
+    bot_instance = message.bot
+    if bot_instance is None:
+        return
+    await bot_instance.send_chat_action(chat_id=message.chat.id, action=action)
 
 
 # ============================================
@@ -3784,7 +3792,7 @@ async def dialog_answer(message: types.Message, state: FSMContext) -> None:
     messages = [{"role": "system", "content": dialog_system_prompt(sc)}]
     messages += history[-8:]
     messages.append({"role": "user", "content": text})
-    await message.bot.send_chat_action(chat_id=message.chat.id, action="typing")
+    await _chat_action(message, "typing")
     try:
         raw = await cached_chat(messages, cache_parts=None, temperature=0.7, max_tokens=300)
     except Exception as e:
