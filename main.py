@@ -2509,7 +2509,7 @@ async def get_topics(user_id: int = Depends(require_user)) -> list[dict]:
 @api.post("/api/topics/learn")
 async def learn_topic_api(req: LearnTopicRequest, user_id: int = Depends(require_user)) -> dict:
     """Добавляет слова темы в словарь."""
-    return await learn_topic(user_id, req.topic)
+    return await learn_topic(user_id, req.topic or "")
 
 
 @api.post("/api/vocabulary/topic")
@@ -4385,7 +4385,7 @@ async def send_random_word(message: types.Message, topic: str | None = None, lev
 @dp.message(Command("random"))
 async def random_command(message: types.Message) -> None:
     """Отправляет случайное слово с фильтрами из /random."""
-    topic, level = parse_random_filters(message.text)
+    topic, level = parse_random_filters(message.text or "")
     await send_random_word(message, topic, level)
 
 
