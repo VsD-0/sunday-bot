@@ -236,7 +236,7 @@ FLAGS_TTL = 60  # кэш feature-флагов, секунд
 INIT_DATA_TTL = 86400  # кэш initData Telegram WebApp, секунд
 SESSION_TTL = 30 * 86400  # время жизни сессии пользователя, секунд
 SESSION_GAP = timedelta(minutes=10)  # порог разрыва сессии
-HEALTH_DB_TIMEOUT = 10  # таймаут проверки БД, секунд
+HEALTH_DB_TIMEOUT = 10  # тайм-аут проверки БД, секунд
 INLINE_CACHE_MAX = 500  # макс. записей в кэше inline-перевода
 
 # Часовые окна для напоминаний и джоб
@@ -517,10 +517,11 @@ def _sentry_before_send(event: "Event", _hint: "Hint") -> "Event | None":
 
 def sentry_backend_name(dsn: str) -> str:
     """Определяет бэкенд по DSN: glitchtip, sentry или прочерк."""
+    # noinspection PyBroadException
     try:
         host = (urlparse(dsn or "").hostname or "").lower()
     except Exception:
-        # намеренно глушим: неразбираемый DSN — бэкенд неизвестен
+        # неразбираемый DSN — бэкенд неизвестен
         host = ""
     if "glitchtip" in host:
         return "glitchtip"
@@ -556,10 +557,11 @@ def sentry_dsn_problem(dsn: str) -> str:
         return "SENTRY_DSN не задан"
     if "…" in dsn or "..." in dsn:
         return "SENTRY_DSN содержит заглушку «…» — вставь настоящий DSN"
+    # noinspection PyBroadException
     try:
         parsed = urlparse(dsn)
     except Exception:
-        # намеренно: любая ошибка парсинга означает невалидный DSN
+        # - любая ошибка парсинга означает невалидный DSN
         return "SENTRY_DSN не разбирается как URL"
     if parsed.scheme not in ("http", "https"):
         return "SENTRY_DSN должен начинаться с https://"
@@ -632,13 +634,14 @@ def capture_exception(exc, **tags) -> None:
     """Отправляет исключение в Sentry, если он включён."""
     if not runtime.SENTRY_ENABLED or not sentry_quota_take():
         return
+    # noinspection PyBroadException
     try:
         import sentry_sdk
         with _sentry_scope() as scope:
             _push_tags(scope, tags)
             sentry_sdk.capture_exception(exc)
     except Exception:
-        # намеренно глушим: сбой Sentry не должен ронять запрос (без лога — иначе рекурсия)
+        # сбой Sentry не должен ронять запрос (без лога — иначе рекурсия)
         pass
 
 
@@ -651,13 +654,14 @@ def capture_message(message: Any, level: str = "error", **tags: Any) -> None:
     if not runtime.SENTRY_ENABLED or not sentry_quota_take():
         return
     safe_level = cast(SentryLevel, level if level in SENTRY_LEVELS else "error")
+    # noinspection PyBroadException
     try:
         import sentry_sdk
         with _sentry_scope() as scope:
             _push_tags(scope, tags)
             sentry_sdk.capture_message(str(message)[:SENTRY_MESSAGE_MAX_LEN], level=safe_level)
     except Exception:
-        # намеренно глушим: сбой Sentry не должен ронять запрос (без лога — иначе рекурсия)
+        # noinspection PyBroadException - сбой Sentry не должен ронять запрос (без лога — иначе рекурсия)
         pass
 
 
@@ -824,7 +828,7 @@ def prune_rate() -> None:
 # ============================================
 START_TIME = time.time()
 MONITOR_FAIL_THRESHOLD = 2  # порог алерта: 2 подряд провала при интервале watchdog 60 с
-WATCHDOG_DB_TIMEOUT = 3  # таймаут проверки БД в watchdog, секунд
+WATCHDOG_DB_TIMEOUT = 3  # тайм-аут проверки БД в watchdog, секунд
 
 
 def monitor_should_alert(consecutive: int) -> bool:
@@ -956,7 +960,7 @@ async def load_flags(force: bool = False) -> dict[str, dict[str, Any]]:
         async with runtime.db_pool.acquire() as conn:
             rows = await conn.fetch("SELECT key, description, enabled, rollout FROM feature_flags")
         data = {r["key"]: {"description": r["description"], "enabled": r["enabled"], "rollout": r["rollout"]} for r in rows}
-    except Exception as e: # cбoй кэша флагов не дοлжен pонять прилoжeние
+    except Exception as e: # сбой кэша флагов не дοлжен ронять приложение
         logging.error(f"load_flags: {e}")
         return runtime.FLAGS_CACHE["data"] or {}
     runtime.FLAGS_CACHE["ts"] = now
@@ -1138,6 +1142,7 @@ def make_session_token(user_id: int) -> tuple[str, int]:
 
 def verify_session_token(token: str) -> int | None:
     """Проверяет подпись и срок токена; возвращает user_id либо None."""
+    # noinspection PyBroadException
     try:
         uid_s, exp_s, sig = token.split(".")
         payload = f"{uid_s}.{exp_s}"
@@ -1148,7 +1153,7 @@ def verify_session_token(token: str) -> int | None:
             return None
         return int(uid_s)
     except Exception:
-        # намеренно глушим: битый или просроченный токен = невалидная сессия
+        # битый или просроченный токен = невалидная сессия
         return None
 
 
@@ -5432,6 +5437,7 @@ async def send_seasonal_push() -> None:
 async def sentry_tg_error(event: types.ErrorEvent) -> bool:
     """Логирует ошибку хендлера и отправляет её в Sentry."""
     uid = None
+    # noinspection PyBroadException
     try:
         upd = event.update
         msg = upd.message
@@ -5444,7 +5450,7 @@ async def sentry_tg_error(event: types.ErrorEvent) -> bool:
         elif inline is not None:
             uid = inline.from_user.id
     except Exception:
-        # намеренно глушим: обработчик ошибок не должен сам падать (без лога — иначе рекурсия)
+        # обработчик ошибок не должен сам падать (без лога — иначе рекурсия)
         pass
     logging.error(f"aiogram error: {event.exception} (user_id={uid})")
     capture_exception(event.exception, source="aiogram", user_id=uid)
