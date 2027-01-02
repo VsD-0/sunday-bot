@@ -357,8 +357,8 @@ def _client_ip(request: Request, default: str = "unknown") -> str:
     fwd = request.headers.get("x-forwarded-for", "").split(",")[0].strip()
     if fwd:
         return fwd
-    client = request.client
-    return client.host if client else default
+    client_addr = request.client
+    return client_addr.host if client_addr else default
 
 
 @api.middleware("http")
@@ -1216,8 +1216,8 @@ async def backfill_levels(user_id: int = Depends(require_user)) -> dict:
         async with sem:
             lv = await guess_level(r["word"], r["translation"])
         if lv is not None:
-            async with runtime.db_pool.acquire() as conn:
-                await conn.execute("UPDATE vocabulary SET level=$1 WHERE id=$2", lv, r["id"])
+            async with runtime.db_pool.acquire() as inner_conn:
+                await inner_conn.execute("UPDATE vocabulary SET level=$1 WHERE id=$2", lv, r["id"])
             assigned += 1
 
     await asyncio.gather(*(one(r) for r in rows))
@@ -1735,9 +1735,10 @@ async def circles_leaderboard(
             "ach": r["ach"], "perfect": r["perfect"],
             "xp": compute_xp(r["learned"], r["total"], r["ach"], r["perfect"]),
         })
-    out.sort(key=lambda e: e["week"] if period == "week" else e["xp"], reverse=True)
-    for i, e in enumerate(out, 1):
-        e["rank"] = i
+    sort_field = "week" if period == "week" else "xp"
+    out.sort(key=lambda item: item[sort_field], reverse=True)
+    for rank, entry in enumerate(out, 1):
+        entry["rank"] = rank
     return out
 
 
@@ -2375,9 +2376,9 @@ EXPORT_COLUMNS = ["word", "translation", "interval", "next_review", "created_at"
 
 
 @api.get("/api/export")
-async def export_vocabulary(user_id: int = Depends(require_user), format: str = Query("json")) -> Response:
+async def export_vocabulary(user_id: int = Depends(require_user), fmt: str = Query("json", alias="format")) -> Response:
     """Полная выгрузка словаря пользователя файлом (CSV или JSON)."""
-    if format not in ("csv", "json"):
+    if fmt not in ("csv", "json"):
         raise HTTPException(status_code=400, detail="format must be csv or json")
     async with runtime.db_pool.acquire() as conn:
         rows = await conn.fetch(
@@ -2385,7 +2386,7 @@ async def export_vocabulary(user_id: int = Depends(require_user), format: str = 
             user_id
         )
     stamp = datetime.now(UTC).date().isoformat()
-    if format == "csv":
+    if fmt == "csv":
         buf = io.StringIO()
         writer = csv.writer(buf)
         writer.writerow(EXPORT_COLUMNS)
@@ -5223,17 +5224,17 @@ def _reminder_text(due: int, challenge_done: bool) -> str:
     )
 
 
-def _is_time_to_send(settings: dict, hour_field: str, last_field: str, now_utc: datetime) -> tuple[bool, datetime]:
+def _is_time_to_send(user_settings: dict, hour_field: str, last_field: str, now_utc: datetime) -> tuple[bool, datetime]:
     """Проверяет, наступило ли окно отправки и не отправляли ли уже сегодня.
 
     Бросает TypeError при tz_offset=None — вызывающая джоба ловит это
     построчно и логирует, а не угадывает пояс.
     """
-    local = now_utc + timedelta(hours=settings['tz_offset'])
-    hour = settings[hour_field]
+    local = now_utc + timedelta(hours=user_settings['tz_offset'])
+    hour = user_settings[hour_field]
     if not (hour <= local.hour < hour + REMINDER_CATCHUP_HOURS):
         return False, local
-    if settings.get(last_field) == local.date():
+    if user_settings.get(last_field) == local.date():
         return False, local
     return True, local
 
