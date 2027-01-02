@@ -3649,13 +3649,17 @@ async def topics_menu(message: types.Message, state: FSMContext) -> None:
 @dp.callback_query(F.data.startswith("topic:"))
 async def topics_callback(cb: types.CallbackQuery) -> None:
     """Обрабатывает показ и добавление слов темы."""
+    msg = _cb_message(cb)
+    if msg is None:
+        await cb.answer("Сообщение устарело — открой темы заново из меню.")
+        return
     parts = cb.data.split(":")
     action, key = parts[1], parts[2]
     uid = cb.from_user.id
     if action == "learn":
         r = await learn_topic(uid, key)
         note = f"Добавлено {r['added']} слов темы «{TOPICS[key]['label']}»"
-        await cb.message.answer(f"➕ Тема «{TOPICS[key]['label']}»: добавлено {r['added']} новых слов, всего {r['total']}.")
+        await msg.answer(f"➕ Тема «{TOPICS[key]['label']}»: добавлено {r['added']} новых слов, всего {r['total']}.")
     else:
         topic = None if key == "none" else key
         async with runtime.db_pool.acquire() as conn:
@@ -3669,10 +3673,10 @@ async def topics_callback(cb: types.CallbackQuery) -> None:
                 )
         title = "🏷 Без темы" if topic is None else f"{TOPICS[topic]['emoji']} {TOPICS[topic]['label']}"
         if not rows:
-            await cb.message.answer(f"{title}: пока пусто. Нажми «➕ Выучить».")
+            await msg.answer(f"{title}: пока пусто. Нажми «➕ Выучить».")
         else:
             text = f"<b>{title}</b>\n\n" + "\n".join(f"• <b>{r['word']}</b> — {r['translation'][:30]}" for r in rows)
-            await cb.message.answer(text, parse_mode="HTML")
+            await msg.answer(text, parse_mode="HTML")
         note = "Готово"
     await cb.answer(note)
 
@@ -4169,6 +4173,10 @@ async def circles_menu(message: types.Message, state: FSMContext) -> None:
 @dp.callback_query(F.data.startswith("circle:"))
 async def circle_callback(cb: types.CallbackQuery, state: FSMContext) -> None:
     """Обрабатывает действия в кругах: создание, вход, топ."""
+    msg = _cb_message(cb)
+    if msg is None:
+        await cb.answer("Сообщение устарело — открой круги заново из меню.")
+        return
     parts = cb.data.split(":")
     action = parts[1]
     uid = cb.from_user.id
@@ -4177,17 +4185,17 @@ async def circle_callback(cb: types.CallbackQuery, state: FSMContext) -> None:
         try:
             _, code = await db.create_circle(uid, f"Круг {cb.from_user.first_name or uid}")
         except RuntimeError:
-            await cb.message.answer("⚠️ Не удалось создать круг — попробуй ещё раз.")
+            await msg.answer("⚠️ Не удалось создать круг — попробуй ещё раз.")
             await cb.answer()
             return
-        await cb.message.answer(
+        await msg.answer(
             f"🆕 Круг создан! Код для друзей: <b>{code}</b>\nПоделись им — друзья введут код и попадут в рейтинг.",
             parse_mode="HTML")
     elif action == "join":
         await state.set_state(BotStates.waiting_for_circle_code)
-        await cb.message.answer("✉️ Пришли код круга (6 символов):")
+        await msg.answer("✉️ Пришли код круга (6 символов):")
     elif action == "top":
-        await cb.message.answer(await reports.build_leaderboard_text(int(parts[2]), uid, "week"), parse_mode="HTML")
+        await msg.answer(await reports.build_leaderboard_text(int(parts[2]), uid, "week"), parse_mode="HTML")
     await cb.answer()
 
 
@@ -4270,13 +4278,17 @@ async def report_menu(message: types.Message, state: FSMContext) -> None:
 @dp.callback_query(F.data.startswith("report:"))
 async def report_callback(cb: types.CallbackQuery, state: FSMContext) -> None:
     """Обрабатывает показ отчёта и настройки расписания."""
+    msg = _cb_message(cb)
+    if msg is None:
+        await cb.answer("Сообщение устарело — открой отчёты заново из меню.")
+        return
     uid = cb.from_user.id
     parts = cb.data.split(":")
     action = parts[1]
     if action in ("week", "month"):
         days = 30 if action == "month" else 7
         rep = await reports.compute_report(uid, days)
-        await cb.message.answer(
+        await msg.answer(
             reports.build_report_text(rep, "Месячный отчёт" if days == 30 else "Недельный отчёт")
             + "\n\n" + await reports.forecast_line(uid),
             parse_mode="HTML"
@@ -4600,6 +4612,10 @@ async def packs_command(message: types.Message) -> None:
 @dp.callback_query(F.data.startswith("pack:learn:"))
 async def pack_learn_cb(cb: types.CallbackQuery) -> None:
     """Добавляет слова выбранного пакета."""
+    msg = _cb_message(cb)
+    if msg is None:
+        await cb.answer("Сообщение устарело — открой пакеты заново из меню.")
+        return
     pid = cb.data.split(":")[2]
     p = WORD_PACKS.get(pid)
     if not p:
@@ -4608,7 +4624,7 @@ async def pack_learn_cb(cb: types.CallbackQuery) -> None:
     async with runtime.db_pool.acquire() as conn:
         added = await _add_pack_words(conn, cb.from_user.id, p["words"])
     await db.bump_activity(cb.from_user.id, added)
-    await cb.message.answer(
+    await msg.answer(
         f"{p['emoji']} Пакет «{p['title']}»: добавлено {added} слов, пропущено уже существующих: {len(p['words']) - added}.")
     await cb.answer()
 
@@ -4616,9 +4632,13 @@ async def pack_learn_cb(cb: types.CallbackQuery) -> None:
 @dp.callback_query(F.data.startswith("culture:"))
 async def culture_cb(cb: types.CallbackQuery) -> None:
     """Показывает культурную справку по кнопке."""
+    msg = _cb_message(cb)
+    if msg is None:
+        await cb.answer("Сообщение устарело — запроси справку заново.")
+        return
     word = cb.data.split(":", 1)[1]
     d = await get_culture(word)
-    await cb.message.answer(_culture_text(d), parse_mode="HTML")
+    await msg.answer(_culture_text(d), parse_mode="HTML")
     await cb.answer()
 
 
@@ -4654,9 +4674,13 @@ async def videos_command(message: types.Message) -> None:
 @dp.callback_query(F.data == "videos:channels")
 async def videos_channels_cb(cb: types.CallbackQuery) -> None:
     """Показывает проверенные каналы."""
+    msg = _cb_message(cb)
+    if msg is None:
+        await cb.answer("Сообщение устарело — открой видео заново из меню.")
+        return
     kb = [[InlineKeyboardButton(text=f"{'🇷🇺' if c['lang'] == 'ru' else '🇺🇸'} {c['name']}", url=c["url"])]
           for c in VIDEO_CHANNELS.values()]
-    await cb.message.answer("📺 Проверенные каналы:", reply_markup=InlineKeyboardMarkup(inline_keyboard=kb))
+    await msg.answer("📺 Проверенные каналы:", reply_markup=InlineKeyboardMarkup(inline_keyboard=kb))
     await cb.answer()
 
 
@@ -4697,6 +4721,10 @@ async def drama_command(message: types.Message) -> None:
 @dp.callback_query(F.data.startswith("drama:"))
 async def drama_callback(cb: types.CallbackQuery) -> None:
     """Обрабатывает показ и добавление слов дорамы."""
+    msg = _cb_message(cb)
+    if msg is None:
+        await cb.answer("Сообщение устарело — открой дорамы заново из меню.")
+        return
     parts = cb.data.split(":")
     action, did = parts[1], parts[2]
     d = DRAMA_PACKS.get(did)
@@ -4716,13 +4744,13 @@ async def drama_callback(cb: types.CallbackQuery) -> None:
                 [(cb.from_user.id, kr, did, ep, lkr, lru, sc) for kr, ru, lv, ep, lkr, lru, sc in words],
             )
         await db.bump_activity(cb.from_user.id, added)
-        await cb.message.answer(f"{d['emoji']} «{d['title']}»: добавлено {added} слов, пропущено {len(words) - added}.")
+        await msg.answer(f"{d['emoji']} «{d['title']}»: добавлено {added} слов, пропущено {len(words) - added}.")
         await cb.answer()
         return
     lines = [f"{d['emoji']} <b>{d['title']}</b>\n"]
     for kr, ru, lv, ep, lkr, lru, sc in d["words"][:5]:
         lines.append(f"• <b>{kr}</b> — {ru} (TOPIK {lv})\n  🎬 {ep}: {sc}\n  💬 {lkr}\n  🇷🇺 {lru}")
-    await cb.message.answer("\n".join(lines), parse_mode="HTML")
+    await msg.answer("\n".join(lines), parse_mode="HTML")
     await cb.answer()
 
 
@@ -4749,6 +4777,10 @@ async def season_command(message: types.Message) -> None:
 @dp.callback_query(F.data.startswith("season:learn:"))
 async def season_learn_cb(cb: types.CallbackQuery) -> None:
     """Добавляет слова праздника."""
+    msg = _cb_message(cb)
+    if msg is None:
+        await cb.answer("Сообщение устарело — открой праздники заново.")
+        return
     hid = cb.data.split(":")[2]
     h = HOLIDAYS.get(hid)
     if not h:
@@ -4757,7 +4789,7 @@ async def season_learn_cb(cb: types.CallbackQuery) -> None:
     async with runtime.db_pool.acquire() as conn:
         added = await _add_pack_words(conn, cb.from_user.id, h["words"])
     await db.bump_activity(cb.from_user.id, added)
-    await cb.message.answer(
+    await msg.answer(
         f"{h['emoji']} «{h['title']}»: добавлено {added} слов.\n"
         f"{h['greeting']['kr']} — {h['greeting']['ru']}\n" + "\n".join("• " + t for t in h["traditions"][:3]))
     await cb.answer()
