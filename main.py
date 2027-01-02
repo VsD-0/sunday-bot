@@ -352,6 +352,15 @@ api.add_middleware(
 api.add_middleware(GZipMiddleware, minimum_size=500)
 
 
+def _client_ip(request: Request, default: str = "unknown") -> str:
+    """Реальный IP клиента: первый адрес x-forwarded-for, иначе сокет, иначе default."""
+    fwd = request.headers.get("x-forwarded-for", "").split(",")[0].strip()
+    if fwd:
+        return fwd
+    client = request.client
+    return client.host if client else default
+
+
 @api.middleware("http")
 async def rate_limit_middleware(request: Request, call_next) -> Response:
     """Ограничивает частоту запросов по бакетам путей; админов пропускает, при превышении отдаёт 429."""
@@ -360,8 +369,7 @@ async def rate_limit_middleware(request: Request, call_next) -> Response:
         return await call_next(request)
     if path == "/health" or path == "/webhook":
         return await call_next(request)
-    ip = (request.headers.get("x-forwarded-for", "").split(",")[0].strip()
-          or (request.client.host if request.client else "unknown"))
+    ip = _client_ip(request)
     token = request.headers.get("Authorization", "")
     if token.startswith("Bearer "):
         token = token[7:]
@@ -5271,7 +5279,7 @@ async def api_config() -> dict:
 async def api_client_error(req: ClientErrorRequest, request: Request) -> dict:
     """Принимает клиентские ошибки и пересылает в Sentry с лимитами."""
     ua = request.headers.get("user-agent", "")
-    key = str(req.user_id or (request.client.host if request.client else "anon"))
+    key = str(req.user_id or _client_ip(request, "anon"))
     if not client_error_allowed(key):
         return {"ok": True, "forwarded": False, "reason": "rate_limited"}
     if not runtime.SENTRY_ENABLED:
