@@ -3435,6 +3435,10 @@ async def translate_word_handler(message: types.Message, state: FSMContext) -> N
 @dp.callback_query(F.data.startswith("sense:"))
 async def sense_callback(cb: types.CallbackQuery, state: FSMContext) -> None:
     """Обрабатывает выбор значения омонима."""
+    msg = _cb_message(cb)
+    if msg is None:
+        await cb.answer("Сообщение устарело — открой режим заново из меню.")
+        return
     parts = cb.data.split(":")
     action = parts[1]
     data = await state.get_data()
@@ -3443,7 +3447,7 @@ async def sense_callback(cb: types.CallbackQuery, state: FSMContext) -> None:
     if action == "custom":
         await state.set_state(BotStates.waiting_for_translation)
         await state.update_data(skip_homonym=True)
-        await cb.message.answer(f"✏️ Напиши перевод для <b>{word}</b> своими словами.", parse_mode="HTML")
+        await msg.answer(f"✏️ Напиши перевод для <b>{word}</b> своими словами.", parse_mode="HTML")
         await cb.answer()
         return
     idx = int(parts[2])
@@ -3452,11 +3456,11 @@ async def sense_callback(cb: types.CallbackQuery, state: FSMContext) -> None:
         return
     await state.clear()
     try:
-        await cb.message.edit_reply_markup(reply_markup=None)
+        await msg.edit_reply_markup(reply_markup=None)
     except TelegramBadRequest:
         # намеренно глушим: сообщение уже изменено или удалено (Telegram 400)
         pass
-    await save_sense_word(cb.message, cb.from_user.id, word, senses[idx], senses)
+    await save_sense_word(msg, cb.from_user.id, word, senses[idx], senses)
     await cb.answer()
 
 
@@ -3691,6 +3695,10 @@ async def dialogs_menu(message: types.Message, state: FSMContext) -> None:
 @dp.callback_query(F.data.startswith("dialog:start:"))
 async def dialog_start(cb: types.CallbackQuery, state: FSMContext) -> None:
     """Начинает диалог по выбранному сценарию."""
+    msg = _cb_message(cb)
+    if msg is None:
+        await cb.answer("Сообщение устарело — открой режим заново из меню.")
+        return
     key = cb.data.split(":")[2]
     sc = DIALOG_SCENARIOS.get(key)
     if not sc:
@@ -3698,13 +3706,13 @@ async def dialog_start(cb: types.CallbackQuery, state: FSMContext) -> None:
         return
     await state.set_state(BotStates.waiting_for_dialog)
     await state.update_data(scenario=key, turns=0, history=[])
-    await cb.message.answer(
+    await msg.answer(
         f"{sc['emoji']} <b>{sc['title']}</b>\n"
         f"Ты: {sc['user_role']}.\nБот: {sc['bot_role']}.\n"
         f"Отвечай на корейском. «💡 Подсказка» даст фразу, «🛑 Завершить диалог» выйдет.",
         parse_mode="HTML", reply_markup=get_dialog_keyboard()
     )
-    await send_dialog_line(cb.message, sc, sc["opening_kr"], sc["opening_ru"])
+    await send_dialog_line(msg, sc, sc["opening_kr"], sc["opening_ru"])
     await cb.answer()
 
 
