@@ -639,13 +639,13 @@ def capture_message(message: object, level: str = "error", **tags: object) -> No
     """Отправляет сообщение в Sentry, если он включён."""
     if not runtime.SENTRY_ENABLED or not sentry_quota_take():
         return
-    if level not in SENTRY_LEVELS:
-        level = "error"
+    # валидируем в рантайме; cast лишь сообщает чекеру уже проверенный факт
+    safe_level = cast(SentryLevel, level if level in SENTRY_LEVELS else "error")
     try:
         import sentry_sdk
         with _sentry_scope() as scope:
             _push_tags(scope, tags)
-            sentry_sdk.capture_message(str(message)[:SENTRY_MESSAGE_MAX_LEN], level=level)
+            sentry_sdk.capture_message(str(message)[:SENTRY_MESSAGE_MAX_LEN], level=safe_level)
     except Exception:
         # намеренно глушим: сбой Sentry не должен ронять запрос (без лога — иначе рекурсия)
         pass
