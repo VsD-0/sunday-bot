@@ -29,6 +29,7 @@ from datetime import UTC, date, datetime, timedelta
 from typing import TYPE_CHECKING, Any, Literal, TypedDict, cast
 
 if TYPE_CHECKING:
+    from sentry_sdk import Scope
     from sentry_sdk.types import Event, Hint
 from urllib.parse import parse_qsl, quote, urlparse
 
@@ -603,15 +604,14 @@ def init_sentry() -> None:
 
 
 @contextmanager
-def _sentry_scope() -> Iterator[None]:
-    """SDK 2.x: new_scope вместо устаревшего push_scope; фолбэк для старых версий."""
+def _sentry_scope() -> Iterator["Scope"]:
+    """Изолированный scope SDK 2.x для тегов и пользователя."""
     import sentry_sdk
-    maker = getattr(sentry_sdk, "new_scope", None) or sentry_sdk.push_scope
-    with maker() as scope:
+    with sentry_sdk.new_scope() as scope:
         yield scope
 
 
-def _push_tags(scope, tags: dict[str, object]) -> None:
+def _push_tags(scope: "Scope", tags: dict[str, object]) -> None:
     """Ставит теги на scope, приводя значения к строке и обрезая по лимиту."""
     for k, v in tags.items():
         scope.set_tag(k, str(v)[:SENTRY_TAG_MAX_LEN])
