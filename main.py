@@ -617,6 +617,8 @@ def _sentry_scope() -> Iterator["Scope"]:
     """Изолированный scope SDK 2.x для тегов и пользователя."""
     import sentry_sdk
     with sentry_sdk.new_scope() as scope:
+        if scope is None:
+            raise RuntimeError("Sentry new_scope вернул None")
         yield scope
 
 
@@ -983,8 +985,10 @@ async def flag_enabled(user_id: int, key: str, default: bool = False) -> bool:
 # в пользу наших Prometheus-метрик
 class _NoTelemetry:
     """Заглушка для встроенной телеметрии FastAPI."""
-    def enabled(self) -> bool:
+    @staticmethod
+    def enabled() -> bool:
         return False
+
     async def __call__(self, *args, **kwargs) -> None:
         return None
 
@@ -3020,6 +3024,12 @@ async def process_and_reply(message: types.Message, user_id: int, prompt_text: s
                 presence_penalty=0.3,
                 frequency_penalty=0.3,
             )
+            if not response_text:
+                logging.error(f"LLM вернул пустой ответ (попытка {attempt + 1})")
+                if attempt == 0:
+                    continue
+                await message.answer("Не получилось сгенерировать ответ. Попробуй ещё раз.")
+                return
 
             if re.search(r'скажи слово|повтори', response_text, re.I) and not HANGUL_RE.search(response_text):
                 logging.warning(f"Попытка {attempt + 1}: нет хангыля. Перегенерация...")
@@ -4505,7 +4515,7 @@ async def send_random_word(message: types.Message, topic: str | None = None, lev
         return
     async with runtime.db_pool.acquire() as conn:
         q = "SELECT word, translation, topic, level FROM vocabulary WHERE user_id=$1"
-        args = [user.id]
+        args: list[int | str] = [user.id]
         i = 2
         if topic:
             q += f" AND topic=${i}"
@@ -5152,11 +5162,12 @@ async def voice_next(message: types.Message, state: FSMContext) -> None:
 async def voice_command_handler(message: types.Message, state: FSMContext) -> None:
     """Распознаёт голос: команды или проверка произношения."""
     user = message.from_user
-    if user is None:
+    voice = message.voice
+    if user is None or voice is None:
         return
     await bot.send_chat_action(message.chat.id, "typing")
     try:
-        file = await bot.get_file(message.voice.file_id)
+        file = await bot.get_file(voice.file_id)
         blob = await bot.download_file(file.file_path)
         raw = blob.read() if hasattr(blob, "read") else blob
         transcript = await transcribe_bytes(raw, "voice.ogg", language=None)
