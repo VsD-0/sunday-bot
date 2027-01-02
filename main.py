@@ -2109,7 +2109,10 @@ async def monitor_status(user_id: int = Depends(require_user)) -> dict:
 @dp.message(Command("flags"))
 async def flags_list_cmd(message: types.Message) -> None:
     """Показывает список feature-флагов (админ)."""
-    if not is_admin(message.from_user.id):
+    user = message.from_user
+    if user is None:
+        return
+    if not is_admin(user.id):
         await message.answer("⛔ Доступ запрещён.")
         return
     flags = await load_flags(force=True)
@@ -2126,7 +2129,10 @@ async def flags_list_cmd(message: types.Message) -> None:
 @dp.message(Command("flag"))
 async def flag_set_cmd(message: types.Message) -> None:
     """Создаёт или обновляет feature-флаг (админ)."""
-    if not is_admin(message.from_user.id):
+    user = message.from_user
+    if user is None:
+        return
+    if not is_admin(user.id):
         await message.answer("⛔ Доступ запрещён.")
         return
     parts = (message.text or "").split()
@@ -2153,7 +2159,10 @@ async def flag_set_cmd(message: types.Message) -> None:
 @dp.message(Command("hello"))
 async def hello_ab_cmd(message: types.Message) -> None:
     """Отдаёт вариант A/B-эксперимента приветствия."""
-    uid = message.from_user.id
+    user = message.from_user
+    if user is None:
+        return
+    uid = user.id
     if await flag_enabled(uid, "experiment_hello"):
         await message.answer("안녕하세요! 🌞 Рад тебя видеть — вариант B.")
     else:
@@ -2163,7 +2172,10 @@ async def hello_ab_cmd(message: types.Message) -> None:
 @dp.message(Command("sentry_test"))
 async def sentry_test_command(message: types.Message) -> None:
     """Отправляет тестовое событие в Sentry (админ)."""
-    if not is_admin(message.from_user.id):
+    user = message.from_user
+    if user is None:
+        return
+    if not is_admin(user.id):
         await message.answer("⛔ Доступ запрещён.")
         return
     if not runtime.SENTRY_ENABLED:
@@ -2177,8 +2189,8 @@ async def sentry_test_command(message: types.Message) -> None:
         raise ValueError("Sentry probe: captured bot exception")
     except ValueError as e:
         # намеренно: ошибка аргумента уходит в Sentry как probe
-        capture_exception(e, source="probe", user_id=message.from_user.id)
-    capture_message("Sentry probe: bot message", level="info", source="probe", user_id=message.from_user.id)
+        capture_exception(e, source="probe", user_id=user.id)
+    capture_message("Sentry probe: bot message", level="info", source="probe", user_id=user.id)
     import sentry_sdk
     sentry_sdk.flush(10)
     await message.answer("✅ Отправлено в Sentry: message + exception (source=probe).")
@@ -3203,11 +3215,14 @@ async def send_exam_question(message: types.Message, pool: list, idx: int) -> No
 
 async def start_exam(message: types.Message, state: FSMContext) -> None:
     """Запускает экзамен: собирает пул слов и сбрасывает состояние."""
+    user = message.from_user
+    if user is None:
+        return
     await state.clear()
     async with runtime.db_pool.acquire() as conn:
         rows = await conn.fetch(
             "SELECT word, translation FROM vocabulary WHERE user_id=$1 AND interval>=4 ORDER BY random() LIMIT $2",
-            message.from_user.id, EXAM_SIZE)
+            user.id, EXAM_SIZE)
     if len(rows) < EXAM_MIN_LEARNED:
         await message.answer(
             f"🎓 Для экзамена нужно минимум {EXAM_MIN_LEARNED} выученных слов (interval≥4). Сейчас: {len(rows)}. Поднакопи и возвращайся!")
@@ -3430,8 +3445,11 @@ async def group_quiz_answer(message: types.Message) -> None:
 @dp.message(F.text, lambda msg: match_context(msg.text or "") is not None, StateFilter(None))
 async def context_word_handler(message: types.Message, state: FSMContext) -> None:
     """Повторяет слово из недавнего контекста по запросу."""
+    user = message.from_user
+    if user is None:
+        return
     idx = match_context(message.text or "")
-    words = await db.get_context_words(message.from_user.id)
+    words = await db.get_context_words(user.id)
     if not words:
         await message.answer("🧠 Пока нечего вспоминать — сначала переведи пару слов.")
         return
@@ -3451,7 +3469,10 @@ async def context_word_handler(message: types.Message, state: FSMContext) -> Non
 @dp.message(Command("context"))
 async def context_list(message: types.Message) -> None:
     """Показывает последние слова из контекста по /context."""
-    words = await db.get_context_words(message.from_user.id)
+    user = message.from_user
+    if user is None:
+        return
+    words = await db.get_context_words(user.id)
     if not words:
         await message.answer("🧠 Память контекста пуста.")
         return
@@ -3462,6 +3483,9 @@ async def context_list(message: types.Message) -> None:
 @dp.message(StateFilter(BotStates.waiting_for_translation), F.text)
 async def translate_word_handler(message: types.Message, state: FSMContext) -> None:
     """Переводит введённое слово и сохраняет его в словарь."""
+    user = message.from_user
+    if user is None:
+        return
     if await _menu_escape(message, state):
         return
     data = await state.get_data()
@@ -3483,7 +3507,7 @@ async def translate_word_handler(message: types.Message, state: FSMContext) -> N
             parse_mode="HTML", reply_markup=kb
         )
         return
-    await process_and_reply(message, message.from_user.id, user_text, is_translation=True, word_to_save=user_text)
+    await process_and_reply(message, user.id, user_text, is_translation=True, word_to_save=user_text)
 
 
 @dp.callback_query(F.data.startswith("sense:"))
@@ -3521,8 +3545,11 @@ async def sense_callback(cb: types.CallbackQuery, state: FSMContext) -> None:
 @dp.message(lambda msg: msg.text == "📚 Мои слова")
 async def my_words_handler(message: types.Message, state: FSMContext) -> None:
     """Показывает сводку словаря пользователя."""
+    user = message.from_user
+    if user is None:
+        return
     await state.clear()
-    user_id = message.from_user.id
+    user_id = user.id
     async with runtime.db_pool.acquire() as conn:
         rows = await conn.fetch(
             "SELECT word, translation, next_review FROM vocabulary WHERE user_id = $1 ORDER BY id DESC LIMIT 15",
@@ -3540,9 +3567,12 @@ async def my_words_handler(message: types.Message, state: FSMContext) -> None:
 @dp.message(lambda msg: msg.text == "🔄 Повторить слова")
 async def start_quiz(message: types.Message, state: FSMContext) -> None:
     """Запускает повторение карточек."""
+    user = message.from_user
+    if user is None:
+        return
     await state.clear()
     await message.answer("Запускаю карточки...")
-    await send_next_quiz(message, message.from_user.id)
+    await send_next_quiz(message, user.id)
 
 
 async def send_next_quiz(message: types.Message, user_id: int) -> None:
@@ -3562,6 +3592,9 @@ async def send_next_quiz(message: types.Message, user_id: int) -> None:
 @dp.message(StateFilter(BotStates.waiting_for_quiz_answer), F.text)
 async def quiz_answer_handler(message: types.Message, state: FSMContext) -> None:
     """Проверяет ответ карточки и обновляет SRS."""
+    user = message.from_user
+    if user is None:
+        return
     if await _menu_escape(message, state):
         return
     user_answer = (message.text or "").strip()
@@ -3582,18 +3615,21 @@ async def quiz_answer_handler(message: types.Message, state: FSMContext) -> None
         )
     else:
         await message.answer(f"❌ <b>Ошибка.</b> Правильный ответ:\n{data['translation']}", parse_mode="HTML")
-    res = await db.update_srs(message.from_user.id, data['word_id'], quality)
+    res = await db.update_srs(user.id, data['word_id'], quality)
     await state.clear()
     if res:
         await message.answer(f"⏭ Интервал: {res['interval']} дн · EF {res['ef']}")
-    await send_next_quiz(message, message.from_user.id)
+    await send_next_quiz(message, user.id)
 
 
 @dp.message(lambda msg: msg.text == "✍️ Диктант")
 async def start_dictation(message: types.Message, state: FSMContext) -> None:
     """Запускает диктант с нового раунда."""
+    user = message.from_user
+    if user is None:
+        return
     await state.clear()
-    await send_dictation_round(message, message.from_user.id, state, fresh=True)
+    await send_dictation_round(message, user.id, state, fresh=True)
 
 
 async def send_dictation_round(message: types.Message, user_id: int, state: FSMContext, fresh: bool = False) -> None:
@@ -3621,6 +3657,9 @@ async def send_dictation_round(message: types.Message, user_id: int, state: FSMC
 @dp.message(StateFilter(BotStates.waiting_for_dictation), F.text)
 async def dictation_answer(message: types.Message, state: FSMContext) -> None:
     """Проверяет ответ диктанта и продолжает раунд."""
+    user = message.from_user
+    if user is None:
+        return
     text = (message.text or "").strip()
     data = await state.get_data()
     if await _menu_escape(
@@ -3646,17 +3685,20 @@ async def dictation_answer(message: types.Message, state: FSMContext) -> None:
             parse_mode="HTML"
         )
     await state.update_data(score=score, streak=streak)
-    await send_dictation_round(message, message.from_user.id, state)
+    await send_dictation_round(message, user.id, state)
 
 
 @dp.message(lambda msg: msg.text == "🗂 Темы")
 async def topics_menu(message: types.Message, state: FSMContext) -> None:
     """Открывает меню тем словаря."""
+    user = message.from_user
+    if user is None:
+        return
     await state.clear()
     async with runtime.db_pool.acquire() as conn:
         rows = await conn.fetch(
             "SELECT topic, COUNT(*) c FROM vocabulary WHERE user_id=$1 GROUP BY topic",
-            message.from_user.id
+            user.id
         )
     counts = {r["topic"]: r["c"] for r in rows}
     lines = ["🗂 <b>Темы словаря</b>\n"]
@@ -3710,15 +3752,21 @@ async def topics_callback(cb: types.CallbackQuery) -> None:
 @dp.message(lambda msg: msg.text == "🎧 Аудио-повторы")
 async def audio_menu(message: types.Message, state: FSMContext) -> None:
     """Открывает настройки аудио-повторов и отправляет пробную подборку."""
+    user = message.from_user
+    if user is None:
+        return
     await state.clear()
-    s = await db.get_settings(message.from_user.id)
+    s = await db.get_settings(user.id)
     await message.answer(audio_text(s), parse_mode="HTML", reply_markup=audio_keyboard(s))
 
 
 @dp.message(Command("audio_now"))
 async def audio_now(message: types.Message) -> None:
     """Ручной тест: прислать подборку прямо сейчас."""
-    n = await send_audio_repeats_for(message.from_user.id, "morning")
+    user = message.from_user
+    if user is None:
+        return
+    n = await send_audio_repeats_for(user.id, "morning")
     await message.answer(f"🎧 Отправлено слов: {n}")
 
 
@@ -3844,8 +3892,11 @@ async def dialog_answer(message: types.Message, state: FSMContext) -> None:
 @dp.message(lambda msg: msg.text == "📝 Частицы")
 async def particles_menu(message: types.Message, state: FSMContext) -> None:
     """Запускает упражнение на частицы."""
+    user = message.from_user
+    if user is None:
+        return
     await state.clear()
-    items = await particle_quiz_items(message.from_user.id, 6)
+    items = await particle_quiz_items(user.id, 6)
     await state.set_state(BotStates.waiting_for_particle)
     await state.update_data(items=items, idx=0, score=0)
     await send_particle_question(message, items, 0)
@@ -3909,8 +3960,11 @@ async def particle_answer(cb: types.CallbackQuery, state: FSMContext) -> None:
 @dp.message(lambda msg: msg.text == "👂 Аудирование")
 async def listening_menu(message: types.Message, state: FSMContext) -> None:
     """Запускает аудирование."""
+    user = message.from_user
+    if user is None:
+        return
     await state.clear()
-    q = await build_listening_question(message.from_user.id)
+    q = await build_listening_question(user.id)
     await state.set_state(BotStates.waiting_for_listening)
     await state.update_data(question=q, idx=1, score=0)
     await send_listening_question(message, q, 1)
@@ -4024,11 +4078,14 @@ async def listening_text_guard(message: types.Message, state: FSMContext) -> Non
 @dp.message(lambda msg: msg.text == "📕 Ошибки")
 async def mistakes_menu(message: types.Message, state: FSMContext) -> None:
     """Открывает разбор ошибок."""
+    user = message.from_user
+    if user is None:
+        return
     await state.clear()
     async with runtime.db_pool.acquire() as conn:
         rows = await conn.fetch(
             "SELECT word, translation, mistakes FROM vocabulary WHERE user_id=$1 AND mistakes>=2 ORDER BY mistakes DESC",
-            message.from_user.id
+            user.id
         )
     if not rows:
         await message.answer("📕 Словарь ошибок пуст — отличная работа! Слово попадает сюда после двух ошибок.")
@@ -4074,6 +4131,9 @@ async def send_mistake_question(message: types.Message, pool: list, idx: int) ->
 @dp.message(StateFilter(BotStates.waiting_for_mistakes_review), F.text)
 async def mistakes_review_answer(message: types.Message, state: FSMContext) -> None:
     """Проверяет ответ в разборе ошибок."""
+    user = message.from_user
+    if user is None:
+        return
     text = (message.text or "").strip()
     if text in MENU_LABELS:
         await state.clear()
@@ -4097,7 +4157,7 @@ async def mistakes_review_answer(message: types.Message, state: FSMContext) -> N
         await message.answer(f"🤔 Почти. Точно: {it['translation']}")
     else:
         await message.answer(f"❌ Неверно. Правильно: {it['translation']}")
-    await db.update_srs(message.from_user.id, it["id"], quality)
+    await db.update_srs(user.id, it["id"], quality)
     idx += 1
     await state.update_data(idx=idx, score=score)
     if idx < len(pool):
@@ -4140,8 +4200,11 @@ def wordday_keyboard(s: dict) -> InlineKeyboardMarkup:
 @dp.message(lambda msg: msg.text == "🌅 Слово дня")
 async def wordday_menu(message: types.Message, state: FSMContext) -> None:
     """Открывает настройки слова дня."""
+    user = message.from_user
+    if user is None:
+        return
     await state.clear()
-    s = await db.get_settings(message.from_user.id)
+    s = await db.get_settings(user.id)
     await message.answer(wordday_text(s), parse_mode="HTML", reply_markup=wordday_keyboard(s))
 
 
@@ -4179,11 +4242,14 @@ async def wordday_callback(cb: types.CallbackQuery, state: FSMContext) -> None:
 @dp.message(lambda msg: msg.text == "🏅 Рейтинг")
 async def circles_menu(message: types.Message, state: FSMContext) -> None:
     """Открывает меню кругов друзей."""
+    user = message.from_user
+    if user is None:
+        return
     await state.clear()
     async with runtime.db_pool.acquire() as conn:
         rows = await conn.fetch(
             "SELECT c.id, c.title, c.code FROM circle_members m JOIN friend_circles c ON c.id=m.circle_id WHERE m.user_id=$1",
-            message.from_user.id)
+            user.id)
     kb = [[InlineKeyboardButton(text=f"📊 {r['title']}", callback_data=f"circle:top:{r['id']}")] for r in rows]
     kb.append([
         InlineKeyboardButton(text="🆕 Создать круг", callback_data="circle:create"),
@@ -4257,17 +4323,23 @@ async def circle_code_handler(message: types.Message, state: FSMContext) -> None
 @dp.message(Command("forecast"))
 async def forecast_command(message: types.Message) -> None:
     """Показывает прогноз достижения цели по /forecast."""
-    await message.answer(await reports.forecast_line(message.from_user.id), parse_mode="HTML")
+    user = message.from_user
+    if user is None:
+        return
+    await message.answer(await reports.forecast_line(user.id), parse_mode="HTML")
 
 
 @dp.message(Command("report"))
 async def report_command(message: types.Message) -> None:
     """Показывает отчёт за неделю или месяц по /report."""
+    user = message.from_user
+    if user is None:
+        return
     parts = (message.text or "").split()
     days = 30 if (len(parts) > 1 and parts[1].lower().startswith("month")) else 7
-    rep = await reports.compute_report(message.from_user.id, days)
+    rep = await reports.compute_report(user.id, days)
     await message.answer(
-        reports.build_report_text(rep, "Месячный отчёт" if days == 30 else "Недельный отчёт") + "\n\n" + await reports.forecast_line(message.from_user.id),
+        reports.build_report_text(rep, "Месячный отчёт" if days == 30 else "Недельный отчёт") + "\n\n" + await reports.forecast_line(user.id),
         parse_mode="HTML"
     )
 
@@ -4300,8 +4372,11 @@ def report_settings_keyboard(s: dict) -> InlineKeyboardMarkup:
 @dp.message(lambda msg: msg.text == "📊 Отчёт")
 async def report_menu(message: types.Message, state: FSMContext) -> None:
     """Открывает настройки отчётов."""
+    user = message.from_user
+    if user is None:
+        return
     await state.clear()
-    s = await db.get_settings(message.from_user.id)
+    s = await db.get_settings(user.id)
     await message.answer(
         report_settings_text(s), parse_mode="HTML", reply_markup=report_settings_keyboard(s))
 
@@ -4425,9 +4500,12 @@ async def inline_handler(inline_query: types.InlineQuery) -> None:
 # ============================================
 async def send_random_word(message: types.Message, topic: str | None = None, level: int | None = None) -> None:
     """Отправляет случайное слово с учётом фильтров темы и уровня."""
+    user = message.from_user
+    if user is None:
+        return
     async with runtime.db_pool.acquire() as conn:
         q = "SELECT word, translation, topic, level FROM vocabulary WHERE user_id=$1"
-        args = [message.from_user.id]
+        args = [user.id]
         i = 2
         if topic:
             q += f" AND topic=${i}"
@@ -4490,7 +4568,10 @@ def _culture_text(d: dict) -> str:
 @dp.message(Command("stats"))
 async def admin_stats(message: types.Message) -> None:
     """Показывает сводную статистику бота (админ)."""
-    if not is_admin(message.from_user.id):
+    user = message.from_user
+    if user is None:
+        return
+    if not is_admin(user.id):
         await message.answer("⛔ Доступ запрещён.")
         return
     parts = (message.text or "").split()
@@ -4533,7 +4614,10 @@ async def admin_stats(message: types.Message) -> None:
 @dp.message(Command("reset_srs"))
 async def admin_reset_srs(message: types.Message) -> None:
     """Сбрасывает SRS: /reset_srs <id> — предупреждение, <id> confirm — необратимый сброс."""
-    if not is_admin(message.from_user.id):
+    user = message.from_user
+    if user is None:
+        return
+    if not is_admin(user.id):
         await message.answer("⛔ Доступ запрещён.")
         return
     parts = (message.text or "").split()
@@ -4543,16 +4627,19 @@ async def admin_reset_srs(message: types.Message) -> None:
     try:
         uid = int(parts[1])
     except ValueError:
-        # намеренно: невалидный user_id — отвечаем админу, лог не нужен
         await message.answer("⚠️ Неверный user_id.")
         return
     confirmed = len(parts) > 2 and parts[2].lower() == "confirm"
     async with runtime.db_pool.acquire() as conn:
-        user = await conn.fetchrow("SELECT user_id FROM user_settings WHERE user_id=$1", uid)
-        if not user:
+        db_user = await conn.fetchrow(                       # ← было user
+            "SELECT user_id FROM user_settings WHERE user_id=$1", uid
+        )
+        if not db_user:                                      # ← было user
             await message.answer(f"Пользователь {uid} не найден.")
             return
-        total = await conn.fetchval("SELECT COUNT(*) FROM vocabulary WHERE user_id=$1", uid) or 0
+        total = await conn.fetchval(
+            "SELECT COUNT(*) FROM vocabulary WHERE user_id=$1", uid
+        ) or 0
         if not confirmed:
             await message.answer(
                 f"⚠️ Сброс SRS для <b>{uid}</b>: {total} слов потеряют интервалы, EF и прогресс повторений.\n"
@@ -4565,13 +4652,16 @@ async def admin_reset_srs(message: types.Message) -> None:
                WHERE user_id=$1""",
             uid)
     await message.answer(f"✅ SRS сброшен для пользователя {uid} ({total} слов).")
-    logging.info(f"admin {message.from_user.id} reset SRS for {uid} ({total} words)")
+    logging.info(f"admin {user.id} reset SRS for {uid} ({total} words)")
 
 
 @dp.message(Command("monitor"))
 async def monitor_command(message: types.Message) -> None:
     """Показывает состояние мониторинга (админ)."""
-    if not is_admin(message.from_user.id):
+    user = message.from_user
+    if user is None:
+        return
+    if not is_admin(user.id):
         await message.answer("⛔ Доступ запрещён.")
         return
     db_state = "✅" if runtime.MON["db_ok"] else "❌"
@@ -4588,7 +4678,10 @@ async def monitor_command(message: types.Message) -> None:
 @dp.message(Command("broadcast"))
 async def admin_broadcast(message: types.Message) -> None:
     """Рассылает сообщение всем пользователям (админ)."""
-    if not is_admin(message.from_user.id):
+    user = message.from_user
+    if user is None:
+        return
+    if not is_admin(user.id):
         await message.answer("⛔ Доступ запрещён.")
         return
     text = (message.text or "").split(maxsplit=1)
@@ -4625,7 +4718,7 @@ async def admin_broadcast(message: types.Message) -> None:
             f"✅ Рассылка завершена: {sent} отправлено, {failed} ошибок, {blocked} заблокировали бота.")
     except TelegramBadRequest as e:
         logging.debug(f"broadcast: итог не отредактирован: {e}")
-    logging.info(f"admin {message.from_user.id} broadcast to {sent}/{len(users)} users")
+    logging.info(f"admin {user.id} broadcast to {sent}/{len(users)} users")
 
 
 @dp.message(Command("packs"))
@@ -4718,7 +4811,10 @@ async def videos_channels_cb(cb: types.CallbackQuery) -> None:
 @dp.message(Command("addvideo"))
 async def addvideo_command(message: types.Message, state: FSMContext) -> None:
     """Закрепляет видео за уроком (админ)."""
-    if not is_admin(message.from_user.id):
+    user = message.from_user
+    if user is None:
+        return
+    if not is_admin(user.id):
         await message.answer("⛔ Доступ запрещён.")
         return
     parts = (message.text or "").split(maxsplit=2)
@@ -4734,7 +4830,7 @@ async def addvideo_command(message: types.Message, state: FSMContext) -> None:
         await message.answer("⚠️ Неверный lesson_id или URL.")
         return
     title = lesson["title"]
-    await db.pin_video(lid, url, title, message.from_user.id)
+    await db.pin_video(lid, url, title, user.id)
     await message.answer(f"✅ Закреплено видео для «{title}».")
 
 
@@ -4792,8 +4888,11 @@ async def drama_callback(cb: types.CallbackQuery) -> None:
 @dp.message(Command("season"))
 async def season_command(message: types.Message) -> None:
     """Показывает сезонные темы по /season."""
+    user = message.from_user
+    if user is None:
+        return
     async with runtime.db_pool.acquire() as conn:
-        day = await db.user_local_day(conn, message.from_user.id)
+        day = await db.user_local_day(conn, user.id)
     active = holiday_today(day)
     nxt = next_holiday(day)
     kb = [[InlineKeyboardButton(text=f"{h['emoji']} {h['title']}", callback_data=f"season:learn:{hid}")]
@@ -4833,7 +4932,10 @@ async def season_learn_cb(cb: types.CallbackQuery) -> None:
 @dp.message(F.text)
 async def chat_handler(message: types.Message, state: FSMContext) -> None:
     """Обработчик обычных сообщений."""
-    user_id = message.from_user.id
+    user = message.from_user
+    if user is None:
+        return
+    user_id = user.id
     user_text = message.text
     if not user_text:
         return
@@ -5017,14 +5119,20 @@ async def audio_callback(cb: types.CallbackQuery) -> None:
 # ============================================
 async def send_voice_of(message: types.Message, korean: str) -> None:
     """Озвучивает слово и запоминает его для команды «повтори»."""
-    runtime.LAST_VOICE[message.from_user.id] = korean
+    user = message.from_user
+    if user is None:
+        return
+    runtime.LAST_VOICE[user.id] = korean
     await _send_voice(message, korean)
 
 
 async def voice_repeat(message: types.Message, state: FSMContext) -> None:
     """Повторяет последнее озвученное слово."""
+    user = message.from_user
+    if user is None:
+        return
     data = await state.get_data()
-    korean = data.get("korean") or data.get("word") or runtime.LAST_VOICE.get(message.from_user.id)
+    korean = data.get("korean") or data.get("word") or runtime.LAST_VOICE.get(user.id)
     if not korean:
         await message.answer("🔁 Пока нечего повторять — переведи слово или скажи «следующее».")
         return
@@ -5033,13 +5141,19 @@ async def voice_repeat(message: types.Message, state: FSMContext) -> None:
 
 async def voice_next(message: types.Message, state: FSMContext) -> None:
     """Переключает на следующую карточку по голосовой команде."""
+    user = message.from_user
+    if user is None:
+        return
     await state.clear()
-    await send_next_quiz(message, message.from_user.id)
+    await send_next_quiz(message, user.id)
 
 
 @dp.message(F.voice)
 async def voice_command_handler(message: types.Message, state: FSMContext) -> None:
     """Распознаёт голос: команды или проверка произношения."""
+    user = message.from_user
+    if user is None:
+        return
     await bot.send_chat_action(message.chat.id, "typing")
     try:
         file = await bot.get_file(message.voice.file_id)
@@ -5066,9 +5180,9 @@ async def voice_command_handler(message: types.Message, state: FSMContext) -> No
         return
     if cmd == "translate":
         target = (phrase or transcript) if cmd == "translate" else transcript
-        await process_and_reply(message, message.from_user.id, target, is_translation=True, word_to_save=target)
+        await process_and_reply(message, user.id, target, is_translation=True, word_to_save=target)
         return
-    await process_and_reply(message, message.from_user.id, transcript, is_translation=True, word_to_save=transcript)
+    await process_and_reply(message, user.id, transcript, is_translation=True, word_to_save=transcript)
 
 
 # ============================================
