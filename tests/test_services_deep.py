@@ -30,13 +30,13 @@ def test_dsn_ok_and_backend():
 
 
 def test_quota_rollover_and_cap():
-    runtime._sentry_quota.update({"day": "", "count": 0})
+    runtime.SENTRY_QUOTA.update({"day": "", "count": 0})
     assert main.sentry_quota_take("2026-01-01")
     for _ in range(main.SENTRY_DAILY_CAP):
         main.sentry_quota_take("2026-01-01")
     assert not main.sentry_quota_take("2026-01-01")
     assert main.sentry_quota_take("2026-01-02")
-    runtime._sentry_quota.update({"day": "", "count": 0})
+    runtime.SENTRY_QUOTA.update({"day": "", "count": 0})
 
 
 def test_before_send_scrubs_and_ignores():
@@ -81,7 +81,7 @@ def test_init_sentry_real_sdk_smoke(monkeypatch):
 def test_health_ok(conn):
     from fastapi import Response
     conn.fetchval_result = 1
-    runtime._health_failures = 0
+    runtime.HEALTH_FAILURES = 0
     assert run(main.health_check(Response()))["db"] is True
 
 
@@ -94,7 +94,7 @@ def test_health_degraded_recreates_pool(conn, monkeypatch):
     conn.fetchval = boom
     init = AsyncMock()
     monkeypatch.setattr(main, "init_db", init)
-    runtime._health_failures = 0
+    runtime.HEALTH_FAILURES = 0
     for _ in range(3):
         assert run(main.health_check(Response()))["db"] is False
     init.assert_awaited()

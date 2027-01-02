@@ -23,7 +23,7 @@ class ImportWord(BaseModel):
     word: str
     translation: str
     # legacy-импорт (CSV/старые JSON) шлёт числа строками ("1", "2.5", "да") —
-    # нормализацию делает _parse_import_word, поэтому типы мягкие
+    # нормализацию делает parse_import_word, поэтому типы мягкие
     interval: int | str | None = None
     next_review: str | None = None
     topic: str | None = None

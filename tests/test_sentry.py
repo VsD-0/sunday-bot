@@ -35,7 +35,7 @@ def test_before_send_scrubs_secrets():
 
 
 def test_client_error_rate_limit():
-    runtime._client_err_hits.clear()
+    runtime.CLIENT_ERR_HITS.clear()
     for i in range(main.CLIENT_ERR_LIMIT):
         assert main.client_error_allowed("u1", now=1000.0 + i) is True
     assert main.client_error_allowed("u1", now=1000.0 + main.CLIENT_ERR_LIMIT) is False

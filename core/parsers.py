@@ -13,7 +13,7 @@ from llm_prompts import (
 )
 
 
-def _parse_import_word(item: dict) -> dict | None:
+def parse_import_word(item: dict) -> dict | None:
     """Нормализует одну запись импорта; None = брак (пустое слово/перевод)."""
     word = str(item.get("word") or "").strip()
     translation = str(item.get("translation") or "").strip()

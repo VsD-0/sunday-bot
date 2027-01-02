@@ -67,10 +67,10 @@ def test_llm_cache_key_normalizes():
 
 
 def test_import_word_parsing():
-    p = main._parse_import_word({"word": "물", "translation": "вода", "interval": "99", "level": "2"})
+    p = main.parse_import_word({"word": "물", "translation": "вода", "interval": "99", "level": "2"})
     assert p["interval"] == 30 and p["level"] == 2
-    assert main._parse_import_word({"word": "", "translation": "x"}) is None
-    bad = main._parse_import_word({"word": "물", "translation": "вода", "interval": "abc", "ef": "xx"})
+    assert main.parse_import_word({"word": "", "translation": "x"}) is None
+    bad = main.parse_import_word({"word": "물", "translation": "вода", "interval": "abc", "ef": "xx"})
     assert bad["interval"] == 1 and bad["ef"] == 2.5
 
 

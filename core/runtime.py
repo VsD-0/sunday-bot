@@ -11,13 +11,13 @@ from typing import Any
 
 db_pool: Any = None
 
-_RATE: dict = defaultdict(deque)
-_SESSION_CACHE: dict[str, tuple[int, float]] = {}  # token -> (user_id, monotonic expiry)
-_client_err_hits: dict[str, list[float]] = {}  # key -> timestamps последних клиентских ошибок
-_sentry_quota: dict = {"day": "", "count": 0}
-_flags_cache: dict = {"ts": 0.0, "data": {}}
-_metrics_cache: dict = {"ts": 0.0}
-_health_failures: int = 0
+RATE: dict = defaultdict(deque)
+SESSION_CACHE: dict[str, tuple[int, float]] = {}  # token -> (user_id, monotonic expiry)
+CLIENT_ERR_HITS: dict[str, list[float]] = {}  # key -> timestamps последних клиентских ошибок
+SENTRY_QUOTA: dict = {"day": "", "count": 0}
+FLAGS_CACHE: dict = {"ts": 0.0, "data": {}}
+METRICS_CACHE: dict = {"ts": 0.0}
+HEALTH_FAILURES: int = 0
 
 DICTATION_ROUNDS: dict = {}
 GROUP_QUIZ: dict = {}

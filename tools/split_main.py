@@ -18,7 +18,7 @@ MAIN = ROOT / "main.py"
 
 PHASE1: dict[str, list[str]] = {
     "data/content.py": [
-        "TOPICS", "TOPIC_KEYWORDS", "_TOPIC_SEED_LOOKUP", "TOPIC_ALIASES",
+        "TOPICS", "TOPIC_KEYWORDS", "TOPIC_SEED_LOOKUP", "TOPIC_ALIASES",
         "WORD_PACKS", "DRAMA_PACKS", "HOLIDAYS", "HOLIDAY_CALENDAR", "HOLIDAY_FIXED",
         "VIDEO_LESSONS", "VIDEO_CHANNELS", "CULTURE_SEED", "LEVEL_SEED",
         "DICTATION_POOL", "LISTENING_PHRASES", "PARTICLE_SEED_NOUNS",
@@ -42,7 +42,7 @@ PHASE1: dict[str, list[str]] = {
         "parse_relations", "format_relations", "parse_word_list", "format_word_list",
         "relations_to_text", "parse_relations_payload", "parse_senses",
         "parse_examples_payload", "parse_wordday_payload", "parse_dialog_reply",
-        "_parse_import_word", "parse_random_filters",
+        "parse_import_word", "parse_random_filters",
     ],
     "core/particles.py": [
         "particle_correct_form", "particle_explanation", "build_particle_item",

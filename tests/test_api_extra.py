@@ -15,7 +15,7 @@ def test_metrics_token(client, monkeypatch):
 def test_rate_limit_429(client, monkeypatch):
     monkeypatch.setattr(main, "ADMIN_IDS", set())
     monkeypatch.setattr(main, "RATE_LIMITS", {k: (1, 60) for k in main.RATE_LIMITS})
-    runtime._RATE.clear()
+    runtime.RATE.clear()
     assert client.get("/api/version").status_code == 200
     r = client.get("/api/config")
     assert r.status_code == 429 and "Retry-After" in r.headers
@@ -43,7 +43,7 @@ def test_client_error_forwarded(client, monkeypatch):
     import sentry_sdk
     monkeypatch.setattr(runtime, "SENTRY_ENABLED", True)
     monkeypatch.setattr(sentry_sdk, "capture_event", lambda ev: "id")
-    runtime._client_err_hits.clear()
+    runtime.CLIENT_ERR_HITS.clear()
     assert client.post("/api/client-error", json={"message": "boom", "user_id": UID}).json()["forwarded"] is True
 
 
@@ -54,7 +54,7 @@ def test_monitor_endpoints(client):
 
 def test_flags_endpoints(client, conn):
     conn.fetch_result = [{"key": "experiment_hello", "description": "d", "enabled": True, "rollout": 50}]
-    runtime._flags_cache.update({"ts": 0.0, "data": {}})
+    runtime.FLAGS_CACHE.update({"ts": 0.0, "data": {}})
     assert client.get(f"/api/flags?user_id={UID}").json()[0]["key"] == "experiment_hello"
     assert "experiment_hello" in client.get(f"/api/flags/me?user_id={UID}").json()
     assert client.post("/api/flags", json={"key": "new_ui", "rollout": 10}).json()["ok"]

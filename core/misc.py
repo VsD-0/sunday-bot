@@ -4,12 +4,12 @@ import random
 import re
 
 from data.content import (
-    _TOPIC_SEED_LOOKUP,
     AUDIO_WORDS_COUNT,
     CIRCLE_CODE_CHARS,
     CONTEXT_CUES,
     ORDINAL_WORDS,
     TOPIC_KEYWORDS,
+    TOPIC_SEED_LOOKUP,
     TOPICS,
     VOICE_NEXT,
     VOICE_REPEAT,
@@ -37,10 +37,10 @@ def make_circle_code() -> str:
 def guess_topic(word: str, translation: str) -> str | None:
     w = (word or "").strip()
     t = (translation or "").strip().lower()
-    if w in _TOPIC_SEED_LOOKUP:
-        return _TOPIC_SEED_LOOKUP[w]
-    if t in _TOPIC_SEED_LOOKUP:
-        return _TOPIC_SEED_LOOKUP[t]
+    if w in TOPIC_SEED_LOOKUP:
+        return TOPIC_SEED_LOOKUP[w]
+    if t in TOPIC_SEED_LOOKUP:
+        return TOPIC_SEED_LOOKUP[t]
     for key, kws in TOPIC_KEYWORDS.items():
         if any(k in w for k in kws) or any(k in t for k in kws):
             return key

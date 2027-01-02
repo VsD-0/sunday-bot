@@ -21,7 +21,7 @@ def test_backend_name():
 
 
 def test_quota_cap_and_daily_reset():
-    runtime._sentry_quota.update({"day": "", "count": 0})
+    runtime.SENTRY_QUOTA.update({"day": "", "count": 0})
     for _ in range(main.SENTRY_DAILY_CAP):
         assert main.sentry_quota_take(day="2026-12-13") is True
     assert main.sentry_quota_take(day="2026-12-13") is False

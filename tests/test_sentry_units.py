@@ -4,7 +4,7 @@ from core import runtime
 
 def test_capture_respects_enabled_flag(monkeypatch):
     monkeypatch.setattr(runtime, "SENTRY_ENABLED", False)
-    runtime._sentry_quota.update({"day": "", "count": 0})
+    runtime.SENTRY_QUOTA.update({"day": "", "count": 0})
     main.capture_exception(ValueError("x"), source="t")
     main.capture_message("x", source="t")
     assert main.sentry_quota_left() == main.SENTRY_DAILY_CAP
@@ -12,7 +12,7 @@ def test_capture_respects_enabled_flag(monkeypatch):
 
 def test_capture_consumes_quota(monkeypatch):
     monkeypatch.setattr(runtime, "SENTRY_ENABLED", True)
-    runtime._sentry_quota.update({"day": "", "count": 0})
+    runtime.SENTRY_QUOTA.update({"day": "", "count": 0})
     main.capture_exception(ValueError("x"), source="t")
     main.capture_message("hello", level="info", source="t")
     assert main.sentry_quota_left() == main.SENTRY_DAILY_CAP - 2
@@ -32,9 +32,9 @@ def test_parse_js_stack_and_event():
 
 
 def test_client_error_window():
-    runtime._client_err_hits.clear()
+    runtime.CLIENT_ERR_HITS.clear()
     for _ in range(main.CLIENT_ERR_LIMIT):
         assert main.client_error_allowed("k", now=1000)
     assert not main.client_error_allowed("k", now=1001)
     assert main.client_error_allowed("k", now=1000 + main.CLIENT_ERR_WINDOW + 1)
-    runtime._client_err_hits.clear()
+    runtime.CLIENT_ERR_HITS.clear()

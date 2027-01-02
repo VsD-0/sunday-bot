@@ -115,11 +115,11 @@ from core.misc import (  # noqa: F401
     select_audio_words,
 )
 from core.parsers import (  # noqa: F401
-    _parse_import_word,
     format_relations,
     format_word_list,
     parse_dialog_reply,
     parse_examples_payload,
+    parse_import_word,
     parse_random_filters,
     parse_relations,
     parse_relations_payload,
@@ -167,7 +167,6 @@ from core.text import (  # noqa: F401
     word_has_final,
 )
 from data.content import (  # noqa: F401
-    _TOPIC_SEED_LOOKUP,
     AUDIO_WORDS_COUNT,
     CHALLENGE_GOAL,
     CHALLENGE_POINTS_PER_TASK,
@@ -185,6 +184,7 @@ from data.content import (  # noqa: F401
     PARTICLE_SEED_NOUNS,
     SPEECH_LABELS,
     TOPIC_ALIASES,
+    TOPIC_SEED_LOOKUP,
     TOPICS,
     VIDEO_CHANNELS,
     VIDEO_LESSONS,
@@ -524,21 +524,21 @@ def sentry_backend_name(dsn: str) -> str:
 def sentry_quota_take(day: str | None = None) -> bool:
     """Списывает единицу дневной квоты событий; False при исчерпании."""
     today = day or datetime.now(UTC).date().isoformat()
-    if runtime._sentry_quota["day"] != today:
-        runtime._sentry_quota["day"] = today
-        runtime._sentry_quota["count"] = 0
-    if runtime._sentry_quota["count"] >= SENTRY_DAILY_CAP:
+    if runtime.SENTRY_QUOTA["day"] != today:
+        runtime.SENTRY_QUOTA["day"] = today
+        runtime.SENTRY_QUOTA["count"] = 0
+    if runtime.SENTRY_QUOTA["count"] >= SENTRY_DAILY_CAP:
         return False
-    runtime._sentry_quota["count"] += 1
+    runtime.SENTRY_QUOTA["count"] += 1
     return True
 
 
 def sentry_quota_left(day: str | None = None) -> int:
     """Возвращает остаток дневной квоты событий."""
     today = datetime.now(UTC).date().isoformat()
-    if runtime._sentry_quota["day"] != today:
+    if runtime.SENTRY_QUOTA["day"] != today:
         return SENTRY_DAILY_CAP
-    return max(0, SENTRY_DAILY_CAP - runtime._sentry_quota["count"])
+    return max(0, SENTRY_DAILY_CAP - runtime.SENTRY_QUOTA["count"])
 
 
 def sentry_dsn_problem(dsn: str) -> str:
@@ -672,12 +672,12 @@ def parse_js_stack(stack: str) -> list:
 def client_error_allowed(key: str, now: float | None = None) -> bool:
     """Ограничивает частоту клиентских ошибок по пользователю или IP."""
     now = time.time() if now is None else now
-    hits = [t for t in runtime._client_err_hits.get(key, []) if now - t < CLIENT_ERR_WINDOW]
+    hits = [t for t in runtime.CLIENT_ERR_HITS.get(key, []) if now - t < CLIENT_ERR_WINDOW]
     if len(hits) >= CLIENT_ERR_LIMIT:
-        runtime._client_err_hits[key] = hits
+        runtime.CLIENT_ERR_HITS[key] = hits
         return False
     hits.append(now)
-    runtime._client_err_hits[key] = hits
+    runtime.CLIENT_ERR_HITS[key] = hits
     return True
 
 
@@ -758,17 +758,17 @@ HEAVY_PREFIXES = (
 
 def cache_session(token: str, uid: int) -> None:
     """Кэширует сессию в памяти, чтобы не проверять подпись на каждом запросе."""
-    runtime._SESSION_CACHE[token] = (uid, time.monotonic() + SESSION_CACHE_TTL)
+    runtime.SESSION_CACHE[token] = (uid, time.monotonic() + SESSION_CACHE_TTL)
 
 
 def session_uid(token: str) -> int | None:
     """Возвращает user_id из кэша сессий либо None, если записи нет или она истекла."""
-    e = runtime._SESSION_CACHE.get(token)
+    e = runtime.SESSION_CACHE.get(token)
     if e is None:
         return None
     uid, exp = e
     if time.monotonic() > exp:
-        runtime._SESSION_CACHE.pop(token, None)
+        runtime.SESSION_CACHE.pop(token, None)
         return None
     return uid
 
@@ -786,7 +786,7 @@ def rate_check(key: str, bucket: str, limit: int, window: int,
                now: float | None = None) -> tuple[bool, int, int]:
     """Проверяет скользящее окно лимита и возвращает (ok, retry_after, remaining)."""
     now = time.monotonic() if now is None else now
-    dq = runtime._RATE[(key, bucket)]
+    dq = runtime.RATE[(key, bucket)]
     while dq and dq[0] <= now - window:
         dq.popleft()
     if len(dq) >= limit:
@@ -799,15 +799,15 @@ def rate_check(key: str, bucket: str, limit: int, window: int,
 def prune_rate() -> None:
     """Удаляет устаревшие ключи лимитов, чтобы словарь не рос."""
     now = time.monotonic()
-    for k in list(runtime._RATE):
-        dq = runtime._RATE[k]
+    for k in list(runtime.RATE):
+        dq = runtime.RATE[k]
         while dq and dq[0] <= now - RATE_PRUNE_WINDOW:
             dq.popleft()
         if not dq:
-            del runtime._RATE[k]
-    for t in list(runtime._SESSION_CACHE):
-        if runtime._SESSION_CACHE[t][1] < now:
-            runtime._SESSION_CACHE.pop(t, None)
+            del runtime.RATE[k]
+    for t in list(runtime.SESSION_CACHE):
+        if runtime.SESSION_CACHE[t][1] < now:
+            runtime.SESSION_CACHE.pop(t, None)
 
 
 # ============================================
@@ -898,9 +898,9 @@ def streak_bucket(n: int) -> str:
 async def refresh_db_metrics(force: bool = False) -> None:
     """Обновляет gauge-метрики по БД не чаще заданного интервала."""
     now = time.time()
-    if not force and now - runtime._metrics_cache["ts"] < METRICS_TTL:
+    if not force and now - runtime.METRICS_CACHE["ts"] < METRICS_TTL:
         return
-    runtime._metrics_cache["ts"] = now
+    runtime.METRICS_CACHE["ts"] = now
     try:
         async with runtime.db_pool.acquire() as conn:
             db_size = await conn.fetchval("SELECT pg_database_size(current_database())") or 0
@@ -941,17 +941,17 @@ def row_dict(row: Any) -> dict[str, Any]:
 async def load_flags(force: bool = False) -> dict:
     """Загружает feature-флаги из БД с кэшем; force обновляет немедленно."""
     now = time.time()
-    if not force and now - runtime._flags_cache["ts"] < FLAGS_TTL and runtime._flags_cache["data"]:
-        return runtime._flags_cache["data"]
+    if not force and now - runtime.FLAGS_CACHE["ts"] < FLAGS_TTL and runtime.FLAGS_CACHE["data"]:
+        return runtime.FLAGS_CACHE["data"]
     try:
         async with runtime.db_pool.acquire() as conn:
             rows = await conn.fetch("SELECT key, description, enabled, rollout FROM feature_flags")
         data = {r["key"]: {"description": r["description"], "enabled": r["enabled"], "rollout": r["rollout"]} for r in rows}
     except Exception as e: # cбoй кэша флагов не дοлжен pонять прилoжeние
         logging.error(f"load_flags: {e}")
-        return runtime._flags_cache["data"] or {}
-    runtime._flags_cache["ts"] = now
-    runtime._flags_cache["data"] = data
+        return runtime.FLAGS_CACHE["data"] or {}
+    runtime.FLAGS_CACHE["ts"] = now
+    runtime.FLAGS_CACHE["data"] = data
     return data
 
 
@@ -1043,10 +1043,10 @@ async def init_db() -> None:
 
 async def _reset_pool_if_needed() -> None:
     """Три провала подряд — пересоздаём пул (лечит протухшие соединения после сна Supabase/Render)."""
-    runtime._health_failures += 1
-    if runtime._health_failures < POOL_RECREATE_THRESHOLD:
+    runtime.HEALTH_FAILURES += 1
+    if runtime.HEALTH_FAILURES < POOL_RECREATE_THRESHOLD:
         return
-    runtime._health_failures = 0
+    runtime.HEALTH_FAILURES = 0
     logging.warning("health: recreating db pool after repeated failures")
     try:
         if runtime.db_pool:
@@ -1067,7 +1067,7 @@ async def health_check(response: Response) -> dict:
             async with runtime.db_pool.acquire() as conn:
                 await conn.fetchval("SELECT 1")
         db_ok = True
-        runtime._health_failures = 0
+        runtime.HEALTH_FAILURES = 0
     except Exception as e:
         err = f"{type(e).__name__}: {e}"[:200]
         logging.error(f"health db error: {err}")
@@ -2213,8 +2213,8 @@ async def monitor_ratelimit(user_id: int = Depends(require_user)) -> dict:
     """Отдаёт срез активных лимитов (админ)."""
     if not is_admin(user_id):
         raise HTTPException(status_code=403, detail="admin only")
-    top = sorted(((k, len(v)) for k, v in runtime._RATE.items()), key=lambda x: -x[1])[:20]
-    return {"limits": RATE_LIMITS, "active_keys": len(runtime._RATE), "top": [{"key": k, "count": c} for k, c in top]}
+    top = sorted(((k, len(v)) for k, v in runtime.RATE.items()), key=lambda x: -x[1])[:20]
+    return {"limits": RATE_LIMITS, "active_keys": len(runtime.RATE), "top": [{"key": k, "count": c} for k, c in top]}
 
 
 # --- Слово дня ---
@@ -2406,7 +2406,7 @@ async def import_vocabulary(req: ImportRequest, identity: int = Depends(require_
 
     parsed, seen, skipped = [], set(), 0
     for item in req.words:
-        p = _parse_import_word(item.model_dump())
+        p = parse_import_word(item.model_dump())
         if not p or p["word"] in seen:
             skipped += 1
             continue
@@ -2603,8 +2603,8 @@ async def cached_chat(messages: list[dict], cache_parts: tuple | None = None, **
 # ============================================
 for _k, _t in TOPICS.items():
     for _kr, _ru in _t["words"]:
-        _TOPIC_SEED_LOOKUP[_kr] = _k
-        _TOPIC_SEED_LOOKUP[_ru.lower()] = _k
+        TOPIC_SEED_LOOKUP[_kr] = _k
+        TOPIC_SEED_LOOKUP[_ru.lower()] = _k
 
 
 async def learn_topic(user_id: int, topic: str) -> dict:

@@ -111,18 +111,18 @@ def test_tts_russian_voice(client, monkeypatch):
 def test_client_error_daily_cap(client, monkeypatch):
     monkeypatch.setattr(runtime, "SENTRY_ENABLED", True)
     monkeypatch.setattr(main, "sentry_quota_take", lambda: False)
-    runtime._client_err_hits.clear()
+    runtime.CLIENT_ERR_HITS.clear()
     r = client.post("/api/client-error", json={"message": "x", "user_id": 1}).json()
     assert r["forwarded"] is False and r["reason"] == "daily_cap"
 
 
 def test_client_error_per_user_window(client):
-    runtime._client_err_hits.clear()
+    runtime.CLIENT_ERR_HITS.clear()
     for _ in range(main.CLIENT_ERR_LIMIT):
         client.post("/api/client-error", json={"message": "x", "user_id": 77})
     r = client.post("/api/client-error", json={"message": "x", "user_id": 77}).json()
     assert r["reason"] == "rate_limited"
-    runtime._client_err_hits.clear()
+    runtime.CLIENT_ERR_HITS.clear()
 
 
 def test_seasonal_push_idempotent(conn, tg, monkeypatch):

@@ -36,8 +36,8 @@ os.environ.setdefault("DATABASE_URL", "postgresql://user:pass@localhost:5432/db"
 _MAIN_GLOBALS = ("ADMIN_IDS", "USE_WEBHOOK", "WEBHOOK_SECRET", "METRICS_TOKEN",
                  "MODEL_NAME", "MINI_APP_URL", "PUBLIC_URL", "PORT")
 _RUNTIME_GLOBALS = ("db_pool", "SENTRY_ENABLED", "SENTRY_STATUS", "MON",
-                    "_RATE", "_SESSION_CACHE", "_client_err_hits", "_sentry_quota",
-                    "_flags_cache", "_metrics_cache", "_health_failures",
+                    "RATE", "SESSION_CACHE", "CLIENT_ERR_HITS", "SENTRY_QUOTA",
+                    "FLAGS_CACHE", "METRICS_CACHE", "HEALTH_FAILURES",
                     "DICTATION_ROUNDS", "GROUP_QUIZ", "LAST_VOICE", "INLINE_CACHE")
 
 def _snap(mod, names):
@@ -144,15 +144,15 @@ UID = 952190739
 @pytest.fixture(autouse=True)
 def _clean_global_state():
     """Очищает глобальные словари rate-limit и сессий между тестами, чтобы не было 429."""
-    runtime._RATE.clear()
-    runtime._SESSION_CACHE.clear()
-    if hasattr(main, "_client_err_hits"):
-        runtime._client_err_hits.clear()
-    if hasattr(main, "_sentry_quota"):
-        runtime._sentry_quota.update({"day": "", "count": 0})
+    runtime.RATE.clear()
+    runtime.SESSION_CACHE.clear()
+    if hasattr(main, "CLIENT_ERR_HITS"):
+        runtime.CLIENT_ERR_HITS.clear()
+    if hasattr(main, "SENTRY_QUOTA"):
+        runtime.SENTRY_QUOTA.update({"day": "", "count": 0})
     yield
-    runtime._RATE.clear()
-    runtime._SESSION_CACHE.clear()
+    runtime.RATE.clear()
+    runtime.SESSION_CACHE.clear()
 
 
 @pytest.fixture

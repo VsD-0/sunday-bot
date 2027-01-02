@@ -23,11 +23,11 @@ from core.misc import (  # noqa: F401
     select_audio_words,
 )
 from core.parsers import (  # noqa: F401
-    _parse_import_word,
     format_relations,
     format_word_list,
     parse_dialog_reply,
     parse_examples_payload,
+    parse_import_word,
     parse_random_filters,
     parse_relations,
     parse_relations_payload,
@@ -76,7 +76,6 @@ from core.text import (  # noqa: F401
     word_has_final,
 )
 from data.content import (  # noqa: F401
-    _TOPIC_SEED_LOOKUP,
     AUDIO_WORDS_COUNT,
     CHALLENGE_GOAL,
     CHALLENGE_POINTS_PER_TASK,
@@ -102,6 +101,7 @@ from data.content import (  # noqa: F401
     SPEECH_LABELS,
     TOPIC_ALIASES,
     TOPIC_KEYWORDS,
+    TOPIC_SEED_LOOKUP,
     TOPICS,
     VIDEO_CHANNELS,
     VIDEO_LESSONS,

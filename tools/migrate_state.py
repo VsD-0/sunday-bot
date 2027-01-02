@@ -13,8 +13,8 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 STATE = {
-    "db_pool", "_RATE", "_SESSION_CACHE", "_client_err_hits", "_sentry_quota",
-    "_flags_cache", "_metrics_cache", "_health_failures", "DICTATION_ROUNDS",
+    "db_pool", "RATE", "SESSION_CACHE", "CLIENT_ERR_HITS", "SENTRY_QUOTA",
+    "FLAGS_CACHE", "METRICS_CACHE", "HEALTH_FAILURES", "DICTATION_ROUNDS",
     "GROUP_QUIZ", "LAST_VOICE", "INLINE_CACHE", "MON",
     "SENTRY_ENABLED", "SENTRY_STATUS",
 }

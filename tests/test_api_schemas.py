@@ -19,7 +19,7 @@ def test_update_srs_requires_is_correct():
 
 def test_import_word_legacy_strings():
     w = ImportWord(word="물", translation="вода", interval="3", ef="2.7", fav="1", level="2")
-    p = main._parse_import_word(w.model_dump())
+    p = main.parse_import_word(w.model_dump())
     assert p["interval"] == 3 and p["ef"] == 2.7 and p["fav"] is True and p["level"] == 2
 
 
