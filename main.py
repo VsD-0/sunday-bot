@@ -495,9 +495,10 @@ def _sentry_before_send(event: "Event", hint: "Hint") -> "Event | None":
         values = exc_block.get("values") if isinstance(exc_block, dict) else None
         if isinstance(values, list):
             for exc in values:
-                if not isinstance(exc, dict):
-                    continue
-                value = str(exc.get("value") or "")
+                try:
+                    value = str(exc.get("value") or "")
+                except AttributeError:
+                    continue  # элемент не словарь: пропускаем, не прерывая проверку остальных
                 if any(token in value for token in SENTRY_IGNORE):
                     return None
     except Exception:
@@ -927,6 +928,15 @@ async def refresh_db_metrics(force: bool = False) -> None:
 # ============================================
 # 5. API ENDPOINTS
 # ============================================
+def row_dict(row: Any) -> dict[str, Any]:
+    """Граница типизации asyncpg: Record → словарь со строковыми ключами.
+
+    PyCharm выводит у dict(Record) bytes-ключи; cast фиксирует реальную
+    форму данных (ключи — имена колонок), рантайм не меняется.
+    """
+    return cast("dict[str, Any]", dict(row))
+
+
 # --- Feature Flags ---
 async def load_flags(force: bool = False) -> dict:
     """Загружает feature-флаги из БД с кэшем; force обновляет немедленно."""
@@ -1322,7 +1332,7 @@ async def get_vocabulary(user_id: int = Depends(require_user), topic: str | None
             )
     out = []
     for r in rows:
-        d = dict(r)
+        d = row_dict(r)
         out.append({
             "id": d.get("id"),
             "word": d.get("word"),
@@ -1350,7 +1360,7 @@ async def get_due_words_api(user_id: int = Depends(require_user)) -> list[dict]:
         )
     out = []
     for r in rows:
-        d = dict(r)
+        d = row_dict(r)
         out.append({
             "id": d.get("id"),
             "word": d.get("word"),
@@ -1372,7 +1382,7 @@ async def get_mistakes(user_id: int = Depends(require_user)) -> list[dict]:
         )
     out = []
     for r in rows:
-        d = dict(r)
+        d = row_dict(r)
         out.append({
             "id": d.get("id"), "word": d.get("word"), "translation": d.get("translation"),
             "mistakes": d.get("mistakes"), "level": d.get("level"),
