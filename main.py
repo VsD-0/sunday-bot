@@ -484,7 +484,7 @@ async def require_user(request: Request, user_id: int | None = Query(None)) -> i
     return uid
 
 
-def _sentry_before_send(event: "Event", hint: "Hint") -> "Event | None":
+def _sentry_before_send(event: "Event", _hint: "Hint") -> "Event | None":
     """Вычищает PII из события и отбрасывает шумные ошибки «message is not modified»."""
     try:
         req = event.get("request")
@@ -541,7 +541,7 @@ def sentry_quota_take(day: str | None = None) -> bool:
     return True
 
 
-def sentry_quota_left(day: str | None = None) -> int:
+def sentry_quota_left() -> int:
     """Возвращает остаток дневной квоты событий."""
     today = datetime.now(UTC).date().isoformat()
     if runtime.SENTRY_QUOTA["day"] != today:
@@ -1408,7 +1408,7 @@ async def get_mistakes(user_id: int = Depends(require_user)) -> list[dict]:
 
 @api.post("/api/pronunciation/compare")
 async def pronunciation_compare(
-    user_id: int = Depends(require_user),
+    _user_id: int = Depends(require_user),
     target: str = Form(...),
     file: UploadFile = File(...),
 ) -> dict:
@@ -1863,7 +1863,7 @@ async def _add_pack_words(conn, user_id: int, words: list[tuple]) -> int:
 
 # --- Видео-разборы ---
 @api.get("/api/videos")
-async def api_videos(user_id: int = Depends(require_user), level: int = Query(0)) -> list[dict]:
+async def api_videos(_user_id: int = Depends(require_user), level: int = Query(0)) -> list[dict]:
     """Отдаёт видео-разборы с закреплёнными ссылками."""
     async with runtime.db_pool.acquire() as conn:
         pin_rows = [row_dict(r) for r in await conn.fetch(
@@ -2023,7 +2023,7 @@ async def learn_season(req: SeasonLearnRequest, user_id: int = Depends(require_u
 
 # --- Культурные справки (api, этикет, уровни вежливости) ---
 @api.get("/api/culture")
-async def api_culture(word: str = Query(...), user_id: int = Depends(require_user)) -> dict:
+async def api_culture(word: str = Query(...), _user_id: int = Depends(require_user)) -> dict:
     """Отдаёт культурную справку о слове и уровне речи."""
     d = await get_culture(word)
     d["speech_label"] = _speech_label(d)
@@ -3453,7 +3453,7 @@ async def group_quiz_answer(message: types.Message) -> None:
 
 
 @dp.message(F.text, lambda msg: match_context(msg.text or "") is not None, StateFilter(None))
-async def context_word_handler(message: types.Message, state: FSMContext) -> None:
+async def context_word_handler(message: types.Message, _state: FSMContext) -> None:
     """Повторяет слово из недавнего контекста по запросу."""
     user = message.from_user
     if user is None:
@@ -3780,7 +3780,7 @@ async def audio_now(message: types.Message) -> None:
     await message.answer(f"🎧 Отправлено слов: {n}")
 
 
-async def send_dialog_line(message, sc, kr, ru, corr="") -> None:
+async def send_dialog_line(message, kr, ru, corr="") -> None:
     """Отправляет реплику диалога с переводом и правкой."""
     text = f"<b>{kr}</b>"
     if ru:
@@ -3828,7 +3828,7 @@ async def dialog_start(cb: types.CallbackQuery, state: FSMContext) -> None:
         f"Отвечай на корейском. «💡 Подсказка» даст фразу, «🛑 Завершить диалог» выйдет.",
         parse_mode="HTML", reply_markup=get_dialog_keyboard()
     )
-    await send_dialog_line(msg, sc, sc["opening_kr"], sc["opening_ru"])
+    await send_dialog_line(msg, sc["opening_kr"], sc["opening_ru"])
     await cb.answer()
 
 
@@ -3891,7 +3891,7 @@ async def dialog_answer(message: types.Message, state: FSMContext) -> None:
     history += [{"role": "user", "content": text}, {"role": "assistant", "content": raw}]
     turns += 1
     await state.update_data(history=history[-12:], turns=turns)
-    await send_dialog_line(message, sc, kr, ru, corr)
+    await send_dialog_line(message, kr, ru, corr)
     if turns >= 10:
         await state.clear()
         await message.answer(
@@ -4219,7 +4219,7 @@ async def wordday_menu(message: types.Message, state: FSMContext) -> None:
 
 
 @dp.callback_query(F.data.startswith("wordday:"))
-async def wordday_callback(cb: types.CallbackQuery, state: FSMContext) -> None:
+async def wordday_callback(cb: types.CallbackQuery, _state: FSMContext) -> None:
     """Обрабатывает настройки и показ слова дня."""
     uid = cb.from_user.id
     parts = _cb_data(cb).split(":")
@@ -4392,7 +4392,7 @@ async def report_menu(message: types.Message, state: FSMContext) -> None:
 
 
 @dp.callback_query(F.data.startswith("report:"))
-async def report_callback(cb: types.CallbackQuery, state: FSMContext) -> None:
+async def report_callback(cb: types.CallbackQuery, _state: FSMContext) -> None:
     """Обрабатывает показ отчёта и настройки расписания."""
     msg = _cb_message(cb)
     if msg is None:
@@ -4819,7 +4819,7 @@ async def videos_channels_cb(cb: types.CallbackQuery) -> None:
 
 
 @dp.message(Command("addvideo"))
-async def addvideo_command(message: types.Message, state: FSMContext) -> None:
+async def addvideo_command(message: types.Message, _state: FSMContext) -> None:
     """Закрепляет видео за уроком (админ)."""
     user = message.from_user
     if user is None:
@@ -4940,7 +4940,7 @@ async def season_learn_cb(cb: types.CallbackQuery) -> None:
 
 
 @dp.message(F.text)
-async def chat_handler(message: types.Message, state: FSMContext) -> None:
+async def chat_handler(message: types.Message, _state: FSMContext) -> None:
     """Обработчик обычных сообщений."""
     user = message.from_user
     if user is None:
