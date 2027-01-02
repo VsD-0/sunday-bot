@@ -4788,10 +4788,14 @@ def _parse_hour(parts: list[str], allowed: tuple[int, ...]) -> int | None:
 
 async def _refresh_settings_message(cb: types.CallbackQuery, user_id: int, text_fn, kb_fn) -> None:
     """Перерисовывает сообщение настроек после изменения."""
+    msg = _cb_message(cb)
+    if msg is None:
+        await cb.answer("Сообщение устарело — открой настройки заново.")
+        return
     s = await db.get_settings(user_id)
     await cb.answer("Сохранено")
     try:
-        await cb.message.edit_text(text_fn(s), parse_mode="HTML", reply_markup=kb_fn(s))
+        await msg.edit_text(text_fn(s), parse_mode="HTML", reply_markup=kb_fn(s))
     except TelegramBadRequest:
         # намеренно глушим: сообщение уже изменено или удалено (Telegram 400)
         pass
