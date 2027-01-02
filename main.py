@@ -3166,10 +3166,13 @@ async def _chat_action(message: types.Message, action: str) -> None:
 @dp.message(CommandStart())
 async def command_start_handler(message: types.Message, state: FSMContext) -> None:
     """Обрабатывает /start: сбрасывает состояние и показывает главное меню."""
+    user = message.from_user
+    if user is None:
+        return  # каналы не стартуют бота
     await state.clear()
-    await db.get_settings(message.from_user.id) # создаёт user_settings при первом запуске
+    await db.get_settings(user.id)
     await message.answer(
-        WELCOME_TEXT.format(name=message.from_user.full_name),
+        WELCOME_TEXT.format(name=user.full_name),
         parse_mode="HTML",
         reply_markup=get_main_keyboard()
     )
@@ -3269,7 +3272,11 @@ async def exam_answer_handler(message: types.Message, state: FSMContext) -> None
     total = len(pool)
     percent = exam_percent(score, total)
     grade = exam_grade(percent)
-    uid = message.from_user.id
+    user = message.from_user
+    if user is None:
+        await message.answer("Не удалось определить пользователя.")
+        return
+    uid = user.id
     async with runtime.db_pool.acquire() as conn:
         await conn.execute(
             "INSERT INTO exam_results (user_id, score, total, percent) VALUES ($1,$2,$3,$4)",
@@ -3277,7 +3284,7 @@ async def exam_answer_handler(message: types.Message, state: FSMContext) -> None
         name = await conn.fetchval("SELECT display_name FROM user_settings WHERE user_id=$1", uid)
         learned = await conn.fetchval("SELECT COUNT(*) FROM vocabulary WHERE user_id=$1 AND interval>=4", uid)
         streak = await db.active_streak(conn, uid)
-    name = name or message.from_user.first_name or "Ученик"
+    name = name or user.first_name or "Ученик"
     date_str = datetime.now(UTC).strftime("%d.%m.%Y")
     await message.answer(
         f"🎓 <b>Экзамен завершён!</b>\n"
@@ -3388,6 +3395,9 @@ async def group_quiz_stop(message: types.Message) -> None:
 @dp.message(lambda m: m.chat.type in ("group", "supergroup") and m.chat.id in runtime.GROUP_QUIZ, F.text)
 async def group_quiz_answer(message: types.Message) -> None:
     """Засчитывает ответ участника групповой викторины."""
+    user = message.from_user
+    if user is None:
+        return
     cid = message.chat.id
     async with runtime.GROUP_LOCKS.setdefault(cid, asyncio.Lock()):
         g = runtime.GROUP_QUIZ.get(cid)
@@ -3398,8 +3408,8 @@ async def group_quiz_answer(message: types.Message) -> None:
             return
         it = g["pool"][g["idx"]]
         kind = match_quality(text, it["translation"])
-        uid = message.from_user.id
-        name = message.from_user.first_name or "Игрок"
+        uid = user.id
+        name = user.first_name or "Игрок"
         rec = g["scores"].setdefault(uid, {"name": name, "pts": 0.0})
         if kind == "correct":
             rec["pts"] += 1
@@ -4219,25 +4229,29 @@ async def circle_callback(cb: types.CallbackQuery, state: FSMContext) -> None:
 @dp.message(StateFilter(BotStates.waiting_for_circle_code), F.text)
 async def circle_code_handler(message: types.Message, state: FSMContext) -> None:
     """Присоединяет к кругу по введённому коду."""
+    user = message.from_user
+    if user is None:
+        await state.clear()
+        await message.answer("Не удалось определить пользователя.")
+        return
     code = (message.text or "").strip().upper()
     await state.clear()
-    await db.ensure_display_name(message.from_user.id, message.from_user.first_name or "")
+    await db.ensure_display_name(user.id, user.first_name or "")
     async with runtime.db_pool.acquire() as conn:
-        row = await conn.fetchrow("SELECT id, title FROM friend_circles WHERE code=$1", code)
         await conn.execute(
             """INSERT INTO user_settings (user_id, display_name) VALUES ($1,$2)
                ON CONFLICT (user_id) DO UPDATE SET display_name=COALESCE(NULLIF(user_settings.display_name,''), EXCLUDED.display_name)""",
-            message.from_user.id, message.from_user.first_name or "")
+            user.id, user.first_name or "")
         row = await conn.fetchrow("SELECT id, title FROM friend_circles WHERE code=$1", code)
         if not row:
             await message.answer("❌ Круг с таким кодом не найден.")
             return
         await conn.execute(
             "INSERT INTO circle_members (circle_id, user_id) VALUES ($1,$2) ON CONFLICT DO NOTHING",
-            row["id"], message.from_user.id)
+            row["id"], user.id)
     await message.answer(f"✅ Ты в круге «{row['title']}»!")
     await message.answer(
-        await reports.build_leaderboard_text(row["id"], message.from_user.id, "week"), parse_mode="HTML")
+        await reports.build_leaderboard_text(row["id"], user.id, "week"), parse_mode="HTML")
 
 
 @dp.message(Command("forecast"))
@@ -4702,7 +4716,7 @@ async def videos_channels_cb(cb: types.CallbackQuery) -> None:
 
 
 @dp.message(Command("addvideo"))
-async def addvideo_command(message: types.Message) -> None:
+async def addvideo_command(message: types.Message, state: FSMContext) -> None:
     """Закрепляет видео за уроком (админ)."""
     if not is_admin(message.from_user.id):
         await message.answer("⛔ Доступ запрещён.")
@@ -4712,15 +4726,16 @@ async def addvideo_command(message: types.Message) -> None:
         await message.answer("Использование: /addvideo <lesson_id> <https://youtube…>")
         return
     lid, url = parts[1], parts[2]
-    lesson = next((lsn for lsn in VIDEO_LESSONS if lsn["id"] == lid), None)
+    lesson: dict[str, Any] | None = next((lsn for lsn in VIDEO_LESSONS if lsn["id"] == lid), None)
     if lesson is None:
         await message.answer("⚠️ Неверный lesson_id или URL.")
         return
     if not (url.startswith("https://") and is_youtube_url(url)):
         await message.answer("⚠️ Неверный lesson_id или URL.")
         return
-    await db.pin_video(lid, url, lesson["title"], message.from_user.id)
-    await message.answer(f"✅ Закреплено видео для «{lesson['title']}».")
+    title = lesson["title"]
+    await db.pin_video(lid, url, title, message.from_user.id)
+    await message.answer(f"✅ Закреплено видео для «{title}».")
 
 
 @dp.message(Command("drama"))

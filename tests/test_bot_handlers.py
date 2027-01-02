@@ -200,7 +200,7 @@ def test_videos_command(settings, tg):
 def test_addvideo_denied(tg, monkeypatch):
     monkeypatch.setattr(main, "ADMIN_IDS", set())
     m = msg("/addvideo topic-subject https://youtu.be/x")
-    run(main.addvideo_command(m))
+    run(main.addvideo_command(m, FakeState()))
     assert "запрещён" in m.answers[0]
 
 

@@ -1,6 +1,4 @@
-"""Вынесено из main.py (фича 68, фаза 1)."""
-
-
+from typing import Any
 
 CHALLENGE_GOAL = 3
 
@@ -50,7 +48,7 @@ VIDEO_CHANNELS = {
 }
 
 
-VIDEO_LESSONS = [
+VIDEO_LESSONS: list[dict[str, Any]] = [
     {"id": "topic-subject", "title": "은/는 vs 이/가 — тема и подлежащее", "level": 1, "channel": "ttmik",
      "desc": "Главная путаница новичков: когда тема, когда подлежащее.", "query": "Korean 은 는 vs 이 가 topic subject particle explained"},
     {"id": "object", "title": "을/를 — объектные частицы", "level": 1, "channel": "gobilly",

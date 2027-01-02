@@ -152,10 +152,10 @@ def test_videos_level_filter_and_channels(conn, tg):
 def test_addvideo_flow(conn, tg, monkeypatch):
     monkeypatch.setattr(main, "ADMIN_IDS", {UID})
     bad = FakeMessage("/addvideo topic-subject ftp://x")
-    run(main.addvideo_command(bad))
+    run(main.addvideo_command(bad, FakeState()))
     assert "Неверный" in bad.answers[0]
     ok = FakeMessage("/addvideo topic-subject https://youtu.be/abc")
-    run(main.addvideo_command(ok))
+    run(main.addvideo_command(ok, FakeState()))
     assert "Закреплено" in ok.answers[0]
 
 
