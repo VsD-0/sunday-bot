@@ -184,6 +184,10 @@ def client(conn, monkeypatch, _clean_global_state):
 def _restore_globals():
     saved_m = _snap(main, _MAIN_GLOBALS)
     saved_r = _snap(runtime, _RUNTIME_GLOBALS)
+    import sentry_sdk
+    # глобальный клиент без транспорта: тесты не доставляют события в сеть,
+    # даже если DSN пришёл из окружения машины или из init в соседнем тесте
+    sentry_sdk.init(dsn="")
     yield
     for n, v in saved_m.items():
         setattr(main, n, v)
