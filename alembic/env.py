@@ -25,6 +25,9 @@ def _build_url() -> str:
         raise RuntimeError("DATABASE_URL or MIGRATION_DATABASE_URL is required")
     # убираем ?sslmode=... и прочие query-params — alembic сам добавит что нужно
     url = re.sub(r"\?.*$", "", url)
+    # SQLAlchemy 2.1 для postgresql:// по умолчанию выбирает psycopg3,
+    # которого нет в requirements.txt — фиксируем установленный psycopg2
+    url = re.sub(r"^postgres(?:ql)?://", "postgresql+psycopg2://", url)
     # pooler:6543 → direct:5432, если host содержит .pooler.
     if ".pooler." in url:
         url = re.sub(r":6543/", ":5432/", url)

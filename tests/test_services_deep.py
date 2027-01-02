@@ -210,9 +210,14 @@ def test_inline_translate_and_handler(tg, monkeypatch):
     monkeypatch.setattr(main, "cached_chat", AsyncMock(return_value="무언가"))
     assert run(main.inline_translate("что-то")) == ("무언가", "что-то")
     runtime.INLINE_CACHE.clear()
+    monkeypatch.setattr(main, "PUBLIC_URL", "https://example.com")
     q = FakeInlineQuery("물")
     run(main.inline_handler(q))
     assert len(q.results) == 2
+    monkeypatch.setattr(main, "PUBLIC_URL", "")
+    q_no_url = FakeInlineQuery("물")
+    run(main.inline_handler(q_no_url))
+    assert len(q_no_url.results) == 1
 
 
 def test_admin_broadcast_and_reset(conn, tg, monkeypatch):

@@ -26,7 +26,7 @@ import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
 from contextlib import asynccontextmanager, contextmanager
 from datetime import UTC, date, datetime, timedelta
-from typing import TYPE_CHECKING, Any, TypedDict, cast
+from typing import TYPE_CHECKING, Any, Literal, TypedDict, cast
 
 if TYPE_CHECKING:
     from sentry_sdk.types import Event, Hint
@@ -589,8 +589,8 @@ def init_sentry() -> None:
             debug=settings.sentry_debug,
             before_send=_sentry_before_send,
             integrations=[
-                StarletteIntegration(transaction_style="endpoint"),
-                FastApiIntegration(transaction_style="endpoint"),
+                StarletteIntegration(),
+                FastApiIntegration(),
                 AsyncPGIntegration(),
                 LoggingIntegration(level=logging.INFO, event_level=logging.ERROR),
             ],
@@ -612,10 +612,10 @@ def _sentry_scope() -> Iterator[None]:
         yield scope
 
 
-def _push_tags(scope, tags: dict) -> None:
-    """Ставит теги в scope с обрезкой значений до SENTRY_TAG_MAX_LEN."""
-    for key, value in tags.items():
-        scope.set_tag(key, str(value)[:SENTRY_TAG_MAX_LEN])
+def _push_tags(scope, tags: dict[str, object]) -> None:
+    """Ставит теги на scope, приводя значения к строке и обрезая по лимиту."""
+    for k, v in tags.items():
+        scope.set_tag(k, str(v)[:SENTRY_TAG_MAX_LEN])
 
 
 def capture_exception(exc, **tags) -> None:
@@ -632,10 +632,16 @@ def capture_exception(exc, **tags) -> None:
         pass
 
 
-def capture_message(message, level="error", **tags) -> None:
+SentryLevel = Literal["fatal", "critical", "error", "warning", "info", "debug"]
+SENTRY_LEVELS: tuple[SentryLevel, ...] = ("fatal", "critical", "error", "warning", "info", "debug")
+
+
+def capture_message(message: object, level: str = "error", **tags: object) -> None:
     """Отправляет сообщение в Sentry, если он включён."""
     if not runtime.SENTRY_ENABLED or not sentry_quota_take():
         return
+    if level not in SENTRY_LEVELS:
+        level = "error"
     try:
         import sentry_sdk
         with _sentry_scope() as scope:

@@ -15,10 +15,8 @@ from services import jobs, reports
 def test_init_db_applies_migrations_and_seed(monkeypatch):
     conn = FakeConn()
     conn.fetch_result = []
-    had_migrations = hasattr(main, "run_migrations")
     migrated = AsyncMock()
-    if had_migrations:
-        monkeypatch.setattr(main, "run_migrations", migrated)
+    monkeypatch.setattr(main.db, "run_migrations", migrated)
 
     async def fake_pool(*a, **kw):
         return FakePool(conn)
@@ -28,8 +26,7 @@ def test_init_db_applies_migrations_and_seed(monkeypatch):
     run(main.init_db())
     assert runtime.db_pool is not None
     assert any("feature_flags" in q for _, q, _ in conn.queries)
-    if had_migrations:
-        migrated.assert_awaited()
+    migrated.assert_awaited()
 
 
 def test_get_or_create_wordday_cached(settings):
