@@ -912,7 +912,7 @@ async def refresh_db_metrics(force: bool = False) -> None:
 
             counts = {label: 0 for label, _, _ in STREAK_BUCKETS}
             for uid in uids:
-                counts[streak_bucket(await db._active_streak(conn, uid))] += 1
+                counts[streak_bucket(await db.active_streak(conn, uid))] += 1
 
         DB_SIZE_BYTES.set(db_size)
         USERS_TOTAL.set(users)
@@ -1550,9 +1550,9 @@ ACHIEVEMENTS: dict[str, AchievementMeta] = {
     "words_100": {"emoji": "📚", "title": "100 слов", "desc": "Накопите 100 слов в словаре",
                   "target": 100, "compute": _val_words},
     "streak_7": {"emoji": "🔥", "title": "7 дней подряд", "desc": "Занимайтесь 7 дней без пропуска",
-                 "target": 7, "compute": db._active_streak},
+                 "target": 7, "compute": db.active_streak},
     "streak_30": {"emoji": "🌋", "title": "30 дней подряд", "desc": "Месяц ежедневных занятий",
-                  "target": 30, "compute": db._active_streak},
+                  "target": 30, "compute": db.active_streak},
     "topik1_first": {"emoji": "🥇", "title": "Первый TOPIK-1", "desc": "Выучите первое слово уровня TOPIK 1",
                      "target": 1, "compute": _val_topik1},
     "dict_perfect_10": {"emoji": "✍️", "title": "10 диктантов без ошибок",
@@ -1798,7 +1798,7 @@ async def api_widget(user_id: int = Depends(require_user)) -> dict:
     wd = await get_or_create_wordday(user_id, day)
     mastered, total = await db.snapshot_today(user_id)
     async with runtime.db_pool.acquire() as conn:
-        streak = await db._active_streak(conn, user_id)
+        streak = await db.active_streak(conn, user_id)
         due = await conn.fetchval(
             "SELECT COUNT(*) FROM vocabulary WHERE user_id=$1 AND next_review <= now()", user_id)
         goal = await conn.fetchval(
@@ -2275,7 +2275,7 @@ async def get_stats(user_id: int = Depends(require_user)) -> dict:
         due = await conn.fetchval("SELECT COUNT(*) FROM vocabulary WHERE user_id = $1 AND next_review <= now()",
                                   user_id) or 0
         # Streak
-        streak = await db._active_streak(conn, user_id)
+        streak = await db.active_streak(conn, user_id)
         today = datetime.now(UTC).date()
 
         # Прогресс за неделю
@@ -3245,7 +3245,7 @@ async def exam_answer_handler(message: types.Message, state: FSMContext) -> None
             uid, score, total, percent)
         name = await conn.fetchval("SELECT display_name FROM user_settings WHERE user_id=$1", uid)
         learned = await conn.fetchval("SELECT COUNT(*) FROM vocabulary WHERE user_id=$1 AND interval>=4", uid)
-        streak = await db._active_streak(conn, uid)
+        streak = await db.active_streak(conn, uid)
     name = name or message.from_user.first_name or "Ученик"
     date_str = datetime.now(UTC).strftime("%d.%m.%Y")
     await message.answer(
@@ -4452,7 +4452,7 @@ async def admin_stats(message: types.Message) -> None:
             return
         words = await conn.fetchval("SELECT COUNT(*) FROM vocabulary WHERE user_id=$1", uid)
         learned = await conn.fetchval("SELECT COUNT(*) FROM vocabulary WHERE user_id=$1 AND interval>=4", uid)
-        streak = await db._active_streak(conn, uid)
+        streak = await db.active_streak(conn, uid)
         actions = await conn.fetchval(
             "SELECT COALESCE(SUM(actions),0) FROM activity WHERE user_id=$1", uid)
         last_activity = await conn.fetchval(

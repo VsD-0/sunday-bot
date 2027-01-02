@@ -195,7 +195,7 @@ def test_sentry_probe_message_mode(client, monkeypatch):
 def test_refresh_db_metrics(conn, monkeypatch):
     conn.fetchval_result = 1
     conn.fetch_result = [{"user_id": 1}]
-    monkeypatch.setattr(db_service, "_active_streak", AsyncMock(return_value=5))
+    monkeypatch.setattr(db_service, "active_streak", AsyncMock(return_value=5))
     run(main.refresh_db_metrics(force=True))
     assert main.USERS_TOTAL._value.get() == 1
     assert main.STREAK_DIST.labels(bucket="04-07")._value.get() == 1

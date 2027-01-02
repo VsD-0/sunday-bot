@@ -211,10 +211,10 @@ async def bump_skill(user_id: int, skill: str, correct: bool | None = None, scor
                WHERE user_id=$3 AND skill=$4""",
             1 if correct else 0, score or 0, user_id, skill)
 
-
-async def _active_streak(conn, uid: int) -> int:
+async def active_streak(conn, user_id: int) -> int:
+    """Считает текущую серию дней занятий подряд (не прерванную пропусками)."""
     rows = await conn.fetch(
-        "SELECT DISTINCT day FROM activity WHERE user_id=$1 ORDER BY day DESC LIMIT 120", uid
+        "SELECT DISTINCT day FROM activity WHERE user_id=$1 ORDER BY day DESC LIMIT 120", user_id
     )
     if not rows:
         return 0

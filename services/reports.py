@@ -127,7 +127,7 @@ async def compute_report(user_id: int, days: int) -> dict:
         active_days = await conn.fetchval(
             "SELECT COUNT(*) FROM activity WHERE user_id=$1 AND day >= (now() - make_interval(days => $2))::date AND actions>0",
             user_id, days)
-        streak = await db._active_streak(conn, user_id)
+        streak = await db.active_streak(conn, user_id)
         topics = await conn.fetch(
             "SELECT topic, COUNT(*) AS words, COALESCE(SUM(mistakes),0) AS mistakes, "
             "COUNT(*) FILTER (WHERE interval>=4) AS learned "

@@ -56,18 +56,18 @@ def test_bump_activity_upserts(conn):
 def test_active_streak_counts_consecutive(conn):
     today = datetime.now(UTC).date()
     conn.fetch_result = [{"day": today}, {"day": today - timedelta(days=1)}]
-    assert run(db._active_streak(conn, 1)) == 2
+    assert run(db.active_streak(conn, 1)) == 2
 
 
 def test_active_streak_zero_when_gap(conn):
     old = datetime.now(UTC).date() - timedelta(days=5)
     conn.fetch_result = [{"day": old}]
-    assert run(db._active_streak(conn, 1)) == 0
+    assert run(db.active_streak(conn, 1)) == 0
 
 
 def test_active_streak_empty(conn):
     conn.fetch_result = []
-    assert run(db._active_streak(conn, 1)) == 0
+    assert run(db.active_streak(conn, 1)) == 0
 
 
 def test_context_words_roundtrip(conn):
