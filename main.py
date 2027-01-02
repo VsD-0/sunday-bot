@@ -509,8 +509,8 @@ def _sentry_before_send(event: "Event", _hint: "Hint") -> "Event | None":
                     continue  # элемент не словарь: пропускаем, не прерывая проверку остальных
                 if any(token in value for token in SENTRY_IGNORE):
                     return None
-    except Exception:
-        # намеренно глушим: сбой очистки не блокирует событие; лог здесь дал бы рекурсию
+    except (KeyError, TypeError, AttributeError, ValueError):
+        # намеренно глушим типичные ошибки разбора: сбой очистки не блокирует событие
         pass
     return event
 
@@ -622,7 +622,7 @@ def _sentry_scope() -> Iterator["Scope"]:
         yield scope
 
 
-def _push_tags(scope: "Scope", tags: dict[str, object]) -> None:
+def _push_tags(scope: "Scope", tags: dict[str, Any]) -> None:
     """Ставит теги на scope, приводя значения к строке и обрезая по лимиту."""
     for k, v in tags.items():
         scope.set_tag(k, str(v)[:SENTRY_TAG_MAX_LEN])
@@ -646,11 +646,10 @@ SentryLevel = Literal["fatal", "critical", "error", "warning", "info", "debug"]
 SENTRY_LEVELS: tuple[SentryLevel, ...] = ("fatal", "critical", "error", "warning", "info", "debug")
 
 
-def capture_message(message: object, level: str = "error", **tags: object) -> None:
+def capture_message(message: Any, level: str = "error", **tags: Any) -> None:
     """Отправляет сообщение в Sentry, если он включён."""
     if not runtime.SENTRY_ENABLED or not sentry_quota_take():
         return
-    # валидируем в рантайме; cast лишь сообщает чекеру уже проверенный факт
     safe_level = cast(SentryLevel, level if level in SENTRY_LEVELS else "error")
     try:
         import sentry_sdk
@@ -941,10 +940,10 @@ async def refresh_db_metrics(force: bool = False) -> None:
 def row_dict(row: Any) -> dict[str, Any]:
     """Граница типизации asyncpg: Record → словарь со строковыми ключами.
 
-    PyCharm выводит у dict(Record) bytes-ключи; cast фиксирует реальную
-    форму данных (ключи — имена колонок), рантайм не меняется.
+    PyCharm выводит у dict(Record) bytes-ключи; явная аннотация возврата
+    фиксирует реальную форму данных (ключи — имена колонок).
     """
-    return cast("dict[str, Any]", dict(row))
+    return dict(row)  # type: ignore[return-value]
 
 
 # --- Feature Flags ---
