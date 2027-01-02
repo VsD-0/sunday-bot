@@ -3137,6 +3137,15 @@ def _cb_message(cb: types.CallbackQuery) -> types.Message | None:
     return cast(types.Message, msg)
 
 
+def _cb_data(cb: types.CallbackQuery) -> str:
+    """Данные кнопки строкой: фильтры диспетчера (F.data…) гарантируют наличие.
+
+    Фолбэк нужен только тип-чекеру; если data всё же None (вне фильтров),
+    parts будет [''] и IndexError поймает dp.errors — как раньше AttributeError.
+    """
+    return cb.data if cb.data is not None else ""
+
+
 async def _chat_action(message: types.Message, action: str) -> None:
     """Показывает статус typing/record_voice; вне диспетчера bot может быть None."""
     bot_instance = message.bot
@@ -3441,7 +3450,7 @@ async def translate_word_handler(message: types.Message, state: FSMContext) -> N
     data = await state.get_data()
     skip_homonym = bool(data.get("skip_homonym"))
     await state.clear()
-    user_text = message.text.strip()
+    user_text = (message.text or "").strip()
     m = HANGUL_RE.search(user_text)
     korean = m.group(0) if m else ""
     if not skip_homonym and needs_sense_clarification(korean, user_text):
@@ -3467,7 +3476,7 @@ async def sense_callback(cb: types.CallbackQuery, state: FSMContext) -> None:
     if msg is None:
         await cb.answer("Сообщение устарело — открой режим заново из меню.")
         return
-    parts = cb.data.split(":")
+    parts = _cb_data(cb).split(":")
     action = parts[1]
     data = await state.get_data()
     word = data.get("word")
@@ -3653,7 +3662,7 @@ async def topics_callback(cb: types.CallbackQuery) -> None:
     if msg is None:
         await cb.answer("Сообщение устарело — открой темы заново из меню.")
         return
-    parts = cb.data.split(":")
+    parts = _cb_data(cb).split(":")
     action, key = parts[1], parts[2]
     uid = cb.from_user.id
     if action == "learn":
@@ -3731,7 +3740,7 @@ async def dialog_start(cb: types.CallbackQuery, state: FSMContext) -> None:
     if msg is None:
         await cb.answer("Сообщение устарело — открой режим заново из меню.")
         return
-    key = cb.data.split(":")[2]
+    key = _cb_data(cb).split(":")[2]
     sc = DIALOG_SCENARIOS.get(key)
     if not sc:
         await cb.answer("Сцена не найдена")
@@ -3856,7 +3865,7 @@ async def particle_answer(cb: types.CallbackQuery, state: FSMContext) -> None:
         await msg.answer("Сессия завершена.", reply_markup=get_main_keyboard())
         return
     it = items[idx]
-    chosen = it["options"][int(cb.data.split(":")[2])]
+    chosen = it["options"][int(_cb_data(cb).split(":")[2])]
     ok = chosen == it["correct"]
     if ok:
         score += 1
@@ -3923,7 +3932,8 @@ async def listening_callback(cb: types.CallbackQuery, state: FSMContext) -> None
         return
     data = await state.get_data()
     q = data.get("question")
-    action = cb.data.split(":")[1]
+    payload = _cb_data(cb)
+    action = payload.split(":")[1]
     if action == "stop":
         await state.clear()
         try:
@@ -3947,7 +3957,7 @@ async def listening_callback(cb: types.CallbackQuery, state: FSMContext) -> None
             logging.error(f"listening repeat tts: {e}")
         await cb.answer("Повторяю…")
         return
-    choice = int(cb.data.split(":")[2])
+    choice = int(payload.split(":")[2])
     idx = int(data.get("idx") or 1)
     score = int(data.get("score") or 0)
     ok = choice == q["correct"]
@@ -4122,7 +4132,7 @@ async def wordday_menu(message: types.Message, state: FSMContext) -> None:
 async def wordday_callback(cb: types.CallbackQuery, state: FSMContext) -> None:
     """Обрабатывает настройки и показ слова дня."""
     uid = cb.from_user.id
-    parts = cb.data.split(":")
+    parts = _cb_data(cb).split(":")
     action = parts[1]
     if action == "show":
         async with runtime.db_pool.acquire() as conn:
@@ -4177,7 +4187,7 @@ async def circle_callback(cb: types.CallbackQuery, state: FSMContext) -> None:
     if msg is None:
         await cb.answer("Сообщение устарело — открой круги заново из меню.")
         return
-    parts = cb.data.split(":")
+    parts = _cb_data(cb).split(":")
     action = parts[1]
     uid = cb.from_user.id
     if action == "create":
@@ -4283,7 +4293,7 @@ async def report_callback(cb: types.CallbackQuery, state: FSMContext) -> None:
         await cb.answer("Сообщение устарело — открой отчёты заново из меню.")
         return
     uid = cb.from_user.id
-    parts = cb.data.split(":")
+    parts = _cb_data(cb).split(":")
     action = parts[1]
     if action in ("week", "month"):
         days = 30 if action == "month" else 7
@@ -4616,7 +4626,7 @@ async def pack_learn_cb(cb: types.CallbackQuery) -> None:
     if msg is None:
         await cb.answer("Сообщение устарело — открой пакеты заново из меню.")
         return
-    pid = cb.data.split(":")[2]
+    pid = _cb_data(cb).split(":")[2]
     p = WORD_PACKS.get(pid)
     if not p:
         await cb.answer("Нет такого пакета")
@@ -4636,7 +4646,7 @@ async def culture_cb(cb: types.CallbackQuery) -> None:
     if msg is None:
         await cb.answer("Сообщение устарело — запроси справку заново.")
         return
-    word = cb.data.split(":", 1)[1]
+    word = _cb_data(cb).split(":", 1)[1]
     d = await get_culture(word)
     await msg.answer(_culture_text(d), parse_mode="HTML")
     await cb.answer()
@@ -4725,7 +4735,7 @@ async def drama_callback(cb: types.CallbackQuery) -> None:
     if msg is None:
         await cb.answer("Сообщение устарело — открой дорамы заново из меню.")
         return
-    parts = cb.data.split(":")
+    parts = _cb_data(cb).split(":")
     action, did = parts[1], parts[2]
     d = DRAMA_PACKS.get(did)
     if not d:
@@ -4781,7 +4791,7 @@ async def season_learn_cb(cb: types.CallbackQuery) -> None:
     if msg is None:
         await cb.answer("Сообщение устарело — открой праздники заново.")
         return
-    hid = cb.data.split(":")[2]
+    hid = _cb_data(cb).split(":")[2]
     h = HOLIDAYS.get(hid)
     if not h:
         await cb.answer("Праздник не найден")
@@ -4881,7 +4891,7 @@ def settings_keyboard(s: dict) -> InlineKeyboardMarkup:
 async def reminders_callback(cb: types.CallbackQuery) -> None:
     """Обрабатывает настройки напоминаний."""
     user_id = cb.from_user.id
-    parts = cb.data.split(":")
+    parts = _cb_data(cb).split(":")
     action = parts[1]
     if action == "noop":
         await cb.answer()
@@ -4948,7 +4958,7 @@ def audio_keyboard(s: dict) -> InlineKeyboardMarkup:
 async def audio_callback(cb: types.CallbackQuery) -> None:
     """Обрабатывает настройки аудио-повторов."""
     user_id = cb.from_user.id
-    parts = cb.data.split(":")
+    parts = _cb_data(cb).split(":")
     action = parts[1]
     if action == "noop":
         await cb.answer()
